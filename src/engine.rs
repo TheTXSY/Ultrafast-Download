@@ -1,0 +1,205 @@
+use crate::{
+    Asset, CrawlOptions, CrawlResult, Discovery, LinkResolution, Store, discovery,
+    net::Http,
+    protocols,
+    storage::{read_json, sha256, unix_time, write_json},
+    transfer::Transfer,
+};
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+use std::{path::PathBuf, sync::Arc};
+use tokio::sync::Semaphore;
+use tokio_util::sync::CancellationToken;
+use url::Url;
+
+mod delivery;
+mod input;
+mod job;
+mod mirroring;
+mod preview;
+mod progress;
+
+pub use mirroring::MirrorResult;
+
+/// One engine can serve the GUI, CLI and integrations with a shared connection budget.
+#[derive(Clone)]
+pub struct Engine {
+    store: Store,
+    http: Http,
+    transfer: Transfer,
+    slots: Arc<Semaphore>,
+    scan_slots: Arc<Semaphore>,
+    resolver_slots: Arc<Semaphore>,
+    inspector: Option<PathBuf>,
+}
+
+impl Engine {
+    pub fn new(store: Store) -> Result<Self> {
+        let http = Http::new()?;
+        let transfer = Transfer::new(http.clone());
+        Ok(Self {
+            store,
+            http,
+            transfer,
+            slots: Arc::new(Semaphore::new(8)),
+            scan_slots: Arc::new(Semaphore::new(2)),
+            resolver_slots: Arc::new(Semaphore::new(2)),
+            inspector: None,
+        })
+    }
+
+    pub fn with_inspection_worker(mut self, executable: PathBuf) -> Self {
+        self.inspector = Some(executable);
+        self
+    }
+
+    pub fn store(&self) -> &Store {
+        &self.store
+    }
+
+    pub async fn discover(&self, source: &Url, allow_private: bool) -> Result<Discovery> {
+        Ok(self
+            .inspect_link(source, allow_private)
+            .await?
+            .into_discovery())
+    }
+
+    pub async fn inspect_link(&self, source: &Url, allow_private: bool) -> Result<LinkResolution> {
+        self.inspect_link_with_formats(source, allow_private, false)
+            .await
+    }
+
+    pub async fn inspect_link_with_formats(
+        &self,
+        source: &Url,
+        allow_private: bool,
+        more_formats: bool,
+    ) -> Result<LinkResolution> {
+        self.store.require_consent()?;
+        let native = self.inspect_native(source, allow_private).await;
+        if matches!(&native, Ok(LinkResolution::File(_)))
+            || (!more_formats
+                && matches!(&native, Ok(LinkResolution::Page(page)) if page.assets.iter().any(discovery::is_media)))
+            || allow_private
+            || source.scheme() != "https"
+            || !self.media_resolver_available()
+        {
+            return native;
+        }
+        match (self.discover_media(source).await, native) {
+            (Ok(mut media), Ok(LinkResolution::Page(page))) => {
+                for asset in page.assets {
+                    if !media.assets.iter().any(|item| item.url == asset.url) {
+                        media.assets.push(asset);
+                    }
+                }
+                Ok(LinkResolution::Page(media))
+            }
+            (Ok(media), _) => Ok(LinkResolution::Page(media)),
+            (Err(error), Ok(LinkResolution::Page(mut page))) => {
+                if !more_formats && page.assets.is_empty() {
+                    page.note
+                        .get_or_insert_with(|| format!("{error} 可在原网页用 UFD 扩展框选。"));
+                }
+                Ok(LinkResolution::Page(page))
+            }
+            (Err(_), native) => native,
+        }
+    }
+
+    pub async fn install_media_support(
+        &self,
+        cancel: &CancellationToken,
+        notify: &(dyn Fn(&str, u64, u64) + Send + Sync),
+    ) -> Result<()> {
+        self.install_media_pack(crate::MediaPack::All, cancel, notify)
+            .await
+    }
+    pub async fn install_media_pack(
+        &self,
+        pack: crate::MediaPack,
+        cancel: &CancellationToken,
+        notify: &(dyn Fn(&str, u64, u64) + Send + Sync),
+    ) -> Result<()> {
+        crate::media_support::install(&self.store, self.inspector.as_deref(), pack, cancel, notify)
+            .await
+    }
+
+    pub fn media_resolver_available(&self) -> bool {
+        crate::media_resolver::available(&self.store)
+    }
+
+    pub async fn discover_media(&self, source: &Url) -> Result<Discovery> {
+        self.store.require_consent()?;
+        let _permit = self.resolver_slots.acquire().await?;
+        crate::media_resolver::resolve(&self.http, &self.store, source).await
+    }
+
+    async fn inspect_native(&self, source: &Url, allow_private: bool) -> Result<LinkResolution> {
+        let public = !allow_private
+            && matches!(source.scheme(), "http" | "https")
+            && source.query().is_none()
+            && source.host_str() != Some("drive.google.com");
+        let cache = self.store.root().join("cache").join(format!(
+            "page-v6-{}.json",
+            sha256(source.as_str().as_bytes())
+        ));
+        if public
+            && let Ok(saved) = read_json::<CachedDiscovery>(&cache)
+            && unix_time().saturating_sub(saved.saved_at) < 300
+        {
+            return Ok(LinkResolution::Page(saved.discovery));
+        }
+        let resolution = discovery::discover(&self.http, source, allow_private).await?;
+        if public
+            && let LinkResolution::Page(discovery) = &resolution
+            && !discovery.assets.is_empty()
+            && discovery.assets.iter().all(|asset| {
+                asset.url.query().is_none()
+                    && asset
+                        .companion_audio
+                        .as_ref()
+                        .is_none_or(|a| a.query().is_none())
+            })
+            && self
+                .store
+                .cache_bytes()
+                .is_ok_and(|bytes| bytes < 24 * 1024 * 1024)
+        {
+            let saved = CachedDiscovery {
+                saved_at: unix_time(),
+                discovery: discovery.clone(),
+            };
+            let _ = write_json(&cache, &saved);
+        }
+        Ok(resolution)
+    }
+
+    pub async fn crawl(&self, source: &Url, options: CrawlOptions) -> Result<CrawlResult> {
+        self.store.require_consent()?;
+        discovery::crawl(&self.http, source, options).await
+    }
+
+    pub async fn webdav(&self, source: &Url, allow_private: bool) -> Result<Vec<Asset>> {
+        self.store.require_consent()?;
+        protocols::dav_list(source, allow_private).await
+    }
+
+    #[cfg(feature = "plugins")]
+    pub async fn discover_with_plugin(
+        &self,
+        name: &str,
+        source: &Url,
+        allow_private: bool,
+    ) -> Result<Discovery> {
+        self.store.require_consent()?;
+        let _permit = self.resolver_slots.acquire().await?;
+        crate::plugin::resolve(&self.store, name, source, allow_private).await
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+struct CachedDiscovery {
+    saved_at: u64,
+    discovery: Discovery,
+}

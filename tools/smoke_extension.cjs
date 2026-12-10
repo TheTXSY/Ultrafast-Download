@@ -1,0 +1,201 @@
+/* Load the shipped popup in a disposable Chromium profile and click Download.
+ * The test harness supplies its own desktop pairing code over stdin. */
+const { spawn } = require("node:child_process");
+const fs = require("node:fs");
+const path = require("node:path");
+const { pathToFileURL } = require("node:url");
+const { setTimeout: delay } = require("node:timers/promises");
+const [browserPath, extensionPath, outputDirectory, address, snapshotPage] = process.argv.slice(2);
+const visual = snapshotPage === "--visual";
+const code = fs.readFileSync(0, "utf8").trim();
+if (!/^[a-f0-9]{32}$/.test(code)) throw new Error("Expected test desktop pairing code on stdin.");
+const profile = fs.mkdtempSync(path.join(outputDirectory, "extension-profile-"));
+const unpacked = snapshotPage && !visual ? fs.mkdtempSync(path.join(outputDirectory, "extension-fixture-")) : extensionPath;
+if (snapshotPage && !visual) {
+  fs.cpSync(extensionPath, unpacked, {recursive: true});
+  const manifest = path.join(unpacked, "manifest.json");
+  const data = JSON.parse(fs.readFileSync(manifest, "utf8"));
+  data.host_permissions.push("http://127.0.0.1/*");
+  fs.writeFileSync(manifest, JSON.stringify(data));
+}
+const browser = spawn(browserPath, ["--headless=new", "--no-first-run", "--no-default-browser-check",
+  "--disable-background-networking", "--disable-sync", "--remote-debugging-pipe",
+  "--enable-unsafe-extension-debugging", "--user-data-dir=" + profile, "about:blank"],
+  {windowsHide: true, stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"]});
+
+let seq = 0, buffer = "";
+const pending = new Map();
+function call(method, params = {}, sessionId) {
+  return new Promise((resolve, reject) => {
+    const id = ++seq;
+    const timer = setTimeout(() => { pending.delete(id); reject(new Error(method + " timed out")); }, 8000);
+    pending.set(id, packet => {
+      clearTimeout(timer);
+      if (packet.error) reject(new Error(method + ": " + packet.error.message));
+      else resolve(packet.result);
+    });
+    browser.stdio[3].write(JSON.stringify({id, method, params, sessionId}) + "\0");
+  });
+}
+browser.stdio[4].setEncoding("utf8");
+browser.stdio[4].on("data", chunk => {
+  buffer += chunk;
+  let end;
+  while ((end = buffer.indexOf("\0")) >= 0) {
+    const packet = JSON.parse(buffer.slice(0, end));
+    buffer = buffer.slice(end + 1);
+    pending.get(packet.id)?.(packet);
+    pending.delete(packet.id);
+  }
+});
+(async () => {
+  try {
+    const {id} = await call("Extensions.loadUnpacked", {path: path.resolve(unpacked)});
+    if (visual) {
+      await visualSelection(id);
+      return;
+    }
+    const {targetId} = await call("Target.createTarget", {url: "chrome-extension://" + id + "/popup.html"});
+    const {sessionId} = await call("Target.attachToTarget", {targetId, flatten: true});
+    async function evaluate(expression) {
+      const response = await call("Runtime.evaluate", {expression, returnByValue: true, awaitPromise: true}, sessionId);
+      if (response.exceptionDetails) throw new Error("Extension popup script failed");
+      return response.result.value;
+    }
+    let ready = false;
+    for (let i = 0; i < 50 && !ready; i++) {
+      ready = await evaluate('document.readyState === "complete" && !!document.getElementById("download") && typeof act === "function"');
+      if (!ready) await delay(100);
+    }
+    if (!ready) throw new Error("Extension popup did not load");
+    await evaluate("document.getElementById('link').value=" + JSON.stringify(address) +
+      ";document.getElementById('token').value=" + JSON.stringify(code) +
+      ";document.getElementById('download').click();void 0");
+    for (let i = 0; i < 65; i++) {
+      if (!await evaluate("busy")) break;
+      await delay(100);
+    }
+    const status = await evaluate("document.getElementById('status').textContent");
+    if (!status?.includes("UFD 已接收")) throw new Error("Extension did not complete handoff: " + status);
+    console.log("PASS packaged browser popup handed a file URL to the paired desktop");
+    if (snapshotPage) {
+      const page = await call("Target.createTarget", {url: snapshotPage});
+      const attached = await call("Target.attachToTarget", {targetId: page.targetId, flatten: true});
+      let rendered = false;
+      for (let i = 0; i < 60 && !rendered; i++) {
+        const state = await call("Runtime.evaluate", {expression: "Boolean(document.querySelector('dynamic-card')?.shadowRoot?.querySelector('p'))", returnByValue: true}, attached.sessionId);
+        rendered = state.result.value;
+        if (!rendered) await delay(100);
+      }
+      if (!rendered) throw new Error("Dynamic fixture failed to render");
+      await evaluate(`activeTab = async () => (await chrome.tabs.query({})).find(t => t.url === ${JSON.stringify(snapshotPage)}); document.getElementById('snapshot').click(); void 0`);
+      for (let i = 0; i < 65 && await evaluate("busy"); i++) await delay(100);
+      const ready = await evaluate("document.getElementById('status').textContent");
+      if (!ready?.includes("已收到快照")) throw new Error("Rendered page did not reach UFD: " + ready);
+      console.log("PASS Chromium extension captured an asynchronous, open-shadow DOM with the snapshot button");
+      const downloads = path.join(outputDirectory, "Downloads", "网页快照");
+      let local;
+      for (let i = 0; i < 60 && !local; i++) {
+        if (fs.existsSync(downloads)) {
+          for (const name of fs.readdirSync(downloads)) {
+            const folder = path.join(downloads, name);
+            if (!fs.existsSync(path.join(folder, "index.html"))) continue;
+            const document = fs.readdirSync(folder).find(file => /^page-.*\.html$/.test(file));
+            if (document) { local = path.join(folder, document); break; }
+          }
+        }
+        if (!local) await delay(100);
+      }
+      if (!local) throw new Error("UFD did not publish the offline file");
+      const replay = await call("Target.createTarget", {url: "about:blank"});
+      const offline = (await call("Target.attachToTarget", {targetId: replay.targetId, flatten: true})).sessionId;
+      await call("Network.enable", {}, offline);
+      await call("Network.setBlockedURLs", {urls: ["http://*", "https://*"]}, offline);
+      await call("Page.navigate", {url: pathToFileURL(local).href}, offline);
+      let works = false;
+      for (let i = 0; i < 50 && !works; i++) {
+        const state = await call("Runtime.evaluate", {expression: `(() => {
+          const image = document.querySelector('img');
+          return image?.naturalWidth === 1 && document.querySelector('details')?.open &&
+            document.querySelector('.demo')?.textContent.includes('Notes for the presentation');
+        })()`, returnByValue: true}, offline);
+        works = state.result.value;
+        if (!works) await delay(100);
+      }
+      if (!works) throw new Error("Saved page failed to display its text and image with the network blocked");
+      console.log("PASS archived content and local image displayed in Chromium with network URLs blocked");
+    }
+  } finally {
+    try { await call("Browser.close"); } catch { browser.kill(); }
+  }
+})().catch(error => {console.error(error.message); process.exitCode = 1;});
+
+async function visualSelection(id) {
+  async function until(read, description) {
+    for (let i = 0; i < 65; i++) {
+      const value = await read();
+      if (value) return value;
+      await delay(100);
+    }
+    throw new Error("Timed out waiting for " + description);
+  }
+  function findNode(node, id) {
+    if (node.attributes?.some((attribute, i) => i % 2 === 0 && attribute === "id" && node.attributes[i+1] === id)) return node;
+    for (const child of [...(node.children || []), ...(node.shadowRoots || [])]) {
+      const found = findNode(child, id);
+      if (found) return found;
+    }
+  }
+  const {targetId} = await call("Target.createTarget", {url:address, forTab:true});
+  const page = await until(async () => (await call("Target.getTargets")).targetInfos
+    .find(target => target.type === "page" && target.url === address), "visual fixture page");
+  const {sessionId} = await call("Target.attachToTarget", {targetId:page.targetId, flatten:true});
+  await until(async () => (await call("Runtime.evaluate", {
+    expression:"Boolean(document.querySelector('article')?.shadowRoot?.querySelector('video') && document.querySelector('iframe')?.contentDocument?.querySelector('a'))",
+    returnByValue:true
+  }, sessionId)).result.value, "dynamic video and same-origin iframe");
+  await call("Target.activateTarget", {targetId:page.targetId});
+  await call("Extensions.triggerAction", {id, targetId});
+  const popup = await until(async () => (await call("Target.getTargets")).targetInfos
+    .find(target => target.url === "chrome-extension://" + id + "/popup.html"), "the real extension action popup");
+  const {sessionId: popupId} = await call("Target.attachToTarget", {targetId:popup.targetId, flatten:true});
+  await until(async () => (await call("Runtime.evaluate", {
+    expression:"Boolean(document.getElementById('visual') && typeof act === 'function' && document.getElementById('pairing')?.open)",
+    returnByValue:true
+  }, popupId)).result.value, "paired visual picker action");
+  await call("Runtime.evaluate", {expression:`document.getElementById('token').value=${JSON.stringify(code)}; document.getElementById('visual').click()`}, popupId).catch(() => {});
+
+  const document = async () => (await call("DOM.getDocument", {depth:-1, pierce:true}, sessionId)).root;
+  const node = async name => findNode(await document(), name);
+  await until(() => node("surface"), "the website selection layer");
+  const mouse = (type, x, y, buttons) =>
+    call("Input.dispatchMouseEvent", {type, x, y, buttons, button:type === "mouseMoved" ? "none" : "left", clickCount:1}, sessionId);
+  async function drag(x1, y1, x2, y2) {
+    await mouse("mousePressed", x1, y1, 1);
+    await mouse("mouseMoved", x2, y2, 1);
+    await mouse("mouseReleased", x2, y2, 0);
+  }
+  async function click(name) {
+    const {backendNodeId} = await node(name);
+    const {model} = await call("DOM.getBoxModel", {backendNodeId}, sessionId);
+    const [left, top, , , right, bottom] = model.content;
+    const x = (left+right)/2, y = (top+bottom)/2;
+    await mouse("mousePressed", x, y, 1);
+    await mouse("mouseReleased", x, y, 0);
+  }
+  await drag(22, 54, 322, 338);
+  const pressed = async name => (await node(name))?.attributes?.join(" ").includes("aria-pressed true");
+  if (!await pressed("original")) throw new Error("The video did not reveal its format choices.");
+  await click("original-audio");
+  if (!await pressed("original-audio")) throw new Error("The video choice did not update.");
+  await drag(359, 52, 498, 128);
+  await drag(359, 188, 523, 293);
+  await click("send");
+  await until(async () => {
+    const status = await node("status");
+    if (status?.attributes?.includes("data-error"))
+      throw new Error("Visual handoff failed: " + status.children?.[0]?.nodeValue);
+    return !status;
+  }, "the activeTab capture and local handoff");
+  console.log("PASS packaged Chromium extension boxed rendered media and sent a clean viewport using activeTab");
+}

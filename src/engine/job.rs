@@ -1,0 +1,554 @@
+use super::{
+    Engine,
+    delivery::{finish_staging, recover_published},
+    input::HeldMedia,
+    progress::Tracker,
+};
+use crate::{
+    DownloadRequest, JobRecord, MediaAction, Phase, ProgressHandler, ResumeAccess, ScanPolicy,
+    SecurityLevel,
+    cancel::operation,
+    discovery, media,
+    net::source_label,
+    protocols,
+    storage::hash_file,
+    storage::{read_json, sha256, unix_time, write_json},
+};
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::{fs, path::Path};
+use tokio_util::sync::CancellationToken;
+use url::Url;
+
+impl Engine {
+    pub fn id(&self, request: &DownloadRequest) -> Result<String> {
+        let destination = self.store.expand_path(&request.destination);
+        let mut source = request.source.clone();
+        source.set_fragment(None);
+        let identity = request
+            .expected_sha256
+            .as_ref()
+            .map(|value| value.to_ascii_lowercase())
+            .unwrap_or_else(|| source.as_str().to_owned());
+        let mut identifier = serde_json::to_vec(&(
+            identity,
+            self.store.portable_path(&destination),
+            &request.media,
+        ))?;
+        if request.manifest && !media::is_manifest(&request.source) {
+            identifier.extend_from_slice(b"/manifest");
+        }
+        Ok(sha256(&identifier))
+    }
+
+    pub async fn download(
+        &self,
+        request: DownloadRequest,
+        cancel: CancellationToken,
+        handler: ProgressHandler,
+    ) -> Result<JobRecord> {
+        self.store.require_consent()?;
+        let id = self.id(&request)?;
+        self.run(id, request, cancel, handler).await
+    }
+
+    pub async fn resume(
+        &self,
+        id: &str,
+        source: Option<Url>,
+        cancel: CancellationToken,
+        handler: ProgressHandler,
+    ) -> Result<JobRecord> {
+        self.resume_with_access(id, source, ResumeAccess::default(), cancel, handler)
+            .await
+    }
+
+    pub async fn resume_with_access(
+        &self,
+        id: &str,
+        source: Option<Url>,
+        access: ResumeAccess,
+        cancel: CancellationToken,
+        handler: ProgressHandler,
+    ) -> Result<JobRecord> {
+        self.store.require_consent()?;
+        let old = self.store.job(id)?;
+        let mut request = old
+            .request
+            .context("re-enter the original media and source options to resume this task")?;
+        if let Some(mut source) = source {
+            source.set_fragment(None);
+            ensure!(
+                request.expected_sha256.is_some()
+                    || request.source == source
+                    || (request.source.scheme() == "ufd-session"
+                        && old.source_label == source_label(&source)),
+                "a different resource requires a new task or a trusted SHA-256"
+            );
+            request.source = source;
+        }
+        request.allow_private = access.allow_private;
+        request.allow_peer_upload = access.allow_peer_upload;
+        request.security = request.security.max(self.store.settings()?.security);
+        ensure!(
+            request.source.scheme() != "ufd-session",
+            "this link must be entered again because it was not stored"
+        );
+        self.run(id.to_owned(), request, cancel, handler).await
+    }
+
+    async fn run(
+        &self,
+        id: String,
+        mut request: DownloadRequest,
+        cancel: CancellationToken,
+        handler: ProgressHandler,
+    ) -> Result<JobRecord> {
+        request.source.set_fragment(None);
+        validate(&request)?;
+        let _lock = self.store.task_lock(&id)?;
+        let mut previous = self.store.existing_job(&id)?;
+        let quarantined = match fs::symlink_metadata(self.quarantine_path(&id)) {
+            Ok(_) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => return Err(error.into()),
+        };
+        if quarantined
+            && let Some(record) = previous.as_mut()
+            && record.phase != Phase::Quarantined
+        {
+            record.phase = Phase::Quarantined;
+            record.detail = "recovered an existing quarantine entry".into();
+            record.updated_at = unix_time();
+            self.store.save_job(record)?;
+        }
+        ensure!(
+            !quarantined
+                && !previous
+                    .as_ref()
+                    .is_some_and(|job| job.phase == Phase::Quarantined),
+            "this task is quarantined"
+        );
+        if let Some(old) = &previous {
+            request.security =
+                request
+                    .security
+                    .max(old.scan_policy.map(|p| p.security).unwrap_or_else(|| {
+                        old.request
+                            .as_ref()
+                            .map_or(SecurityLevel::Enhanced, |r| r.security)
+                    }));
+        }
+        let enabled = ScanPolicy::for_level(request.security, &self.store.settings()?);
+        let policy = previous
+            .as_ref()
+            .and_then(|j| j.scan_policy)
+            .map_or(enabled, |old| enabled.combined(old));
+        request.destination = self.store.expand_path(&request.destination);
+        let directory = self.store.job_dir(&id)?;
+        let final_path = self.output_path(&request.destination)?;
+        let destination_identity = final_path.to_string_lossy();
+        #[cfg(windows)]
+        let destination_identity = destination_identity.to_lowercase();
+        let _destination_lock = self
+            .store
+            .task_lock(&sha256(
+                format!("UFD destination\n{destination_identity}").as_bytes(),
+            ))
+            .context("another task is using this destination")?;
+        let mut progress = Tracker::new(id.clone(), handler);
+        let mut record = JobRecord {
+            id,
+            source_label: source_label(&request.source),
+            destination: self.store.portable_path(&final_path),
+            request: self.saved_request(&request),
+            scan_policy: Some(policy),
+            phase: Phase::Queued,
+            received: 0,
+            total: None,
+            sha256: None,
+            detail: String::new(),
+            updated_at: unix_time(),
+            elapsed_ms: previous
+                .as_ref()
+                .map(|old| old.elapsed_ms.clone())
+                .unwrap_or_default(),
+        };
+        if final_path.exists() {
+            let (expected, size) = recover_published(
+                &final_path,
+                &directory,
+                previous,
+                policy,
+                request.max_bytes,
+                &cancel,
+            )
+            .await?;
+            record.sha256 = Some(expected);
+            progress.received = size;
+            progress.total = Some(size);
+            progress.phase(
+                &mut record,
+                Phase::Complete,
+                "file already committed",
+                &self.store,
+            )?;
+            finish_staging(&directory);
+            return Ok(record);
+        }
+        if !enabled.covers(policy) {
+            progress.phase(
+                &mut record,
+                Phase::AwaitingScan,
+                "本任务原先要求的扫描器已关闭。请重新启用后重试。",
+                &self.store,
+            )?;
+            return Ok(record);
+        }
+        progress.phase(
+            &mut record,
+            Phase::Queued,
+            "waiting for a download slot",
+            &self.store,
+        )?;
+        let outcome = self
+            .run_job(
+                &request,
+                &directory,
+                policy,
+                &mut record,
+                &mut progress,
+                &cancel,
+            )
+            .await;
+        if let Err(error) = outcome {
+            let error = match error.downcast::<HeldMedia>() {
+                Ok(held) => {
+                    if held.quarantine {
+                        self.quarantine(&held.path, &mut record, &mut progress, &held.reason)?;
+                    } else {
+                        progress.phase(
+                            &mut record,
+                            Phase::AwaitingScan,
+                            &held.reason,
+                            &self.store,
+                        )?;
+                    }
+                    return Ok(record);
+                }
+                Err(error) => error,
+            };
+            let phase = if cancel.is_cancelled() {
+                Phase::Paused
+            } else {
+                Phase::Failed
+            };
+            let detail = if phase == Phase::Paused {
+                "download paused".to_owned()
+            } else {
+                format!("{error:#}")
+            };
+            progress.phase(&mut record, phase, &detail, &self.store)?;
+            if phase == Phase::Failed {
+                return Err(error);
+            }
+        }
+        Ok(record)
+    }
+
+    async fn run_job(
+        &self,
+        request: &DownloadRequest,
+        directory: &Path,
+        policy: ScanPolicy,
+        record: &mut JobRecord,
+        progress: &mut Tracker,
+        cancel: &CancellationToken,
+    ) -> Result<()> {
+        let transfer_slot = operation(cancel, self.slots.acquire()).await??;
+        let mut input = request.clone();
+        input.source = protocols::transfer_url(&self.store, &request.source)?;
+        let ready_path = directory.join("verified.json");
+        let ready_identity = request
+            .expected_sha256
+            .clone()
+            .unwrap_or_else(|| sha256(request.source.as_str().as_bytes()))
+            .to_ascii_lowercase();
+        let ready = read_json::<Ready>(&ready_path).ok().filter(|ready| {
+            let raw_download = request.media == MediaAction::Original
+                && !request.manifest
+                && !media::is_manifest(&request.source);
+            (raw_download || ready.policy.covers(policy))
+                && ready.identity == ready_identity
+                && request
+                    .max_bytes
+                    .is_none_or(|limit| ready.input_bytes.is_some_and(|received| received <= limit))
+        });
+        let ready_kind = if matches!(request.media, MediaAction::Original) {
+            "source.part"
+        } else {
+            "export.part"
+        };
+        let candidate = directory.join(ready_kind);
+        let mut input_bytes;
+        let final_hash = if let Some(ready) = ready
+            && candidate.is_file()
+            && hash_file(&candidate, cancel).await? == ready.sha256
+        {
+            input_bytes = ready.input_bytes;
+            progress.received = ready.received;
+            progress.total = ready.total;
+            ready.sha256
+        } else {
+            let source = directory.join("source.part");
+            progress.phase(record, Phase::Downloading, "receiving source", &self.store)?;
+            self.receive(&input, &source, policy, cancel, |received, total| {
+                progress.bytes(received, total)
+            })
+            .await?;
+            let primary_bytes = fs::metadata(&source)?.len().max(progress.received);
+            input_bytes = Some(primary_bytes);
+            progress.phase(
+                record,
+                Phase::Verifying,
+                "checking source integrity",
+                &self.store,
+            )?;
+            let input_hash = hash_file(&source, cancel).await?;
+            if request
+                .expected_sha256
+                .as_ref()
+                .is_some_and(|expected| !input_hash.eq_ignore_ascii_case(expected))
+            {
+                return self.quarantine(
+                    &source,
+                    record,
+                    progress,
+                    "SHA-256 differs from the trusted checksum",
+                );
+            }
+
+            if matches!(request.media, MediaAction::Original) {
+                input_hash
+            } else {
+                let input_label = discovery::asset(request.source.clone(), None).title;
+                self.check_media_input(&source, &input_label, policy, cancel)
+                    .await?;
+                let audio = if let MediaAction::Merge { audio } = &request.media {
+                    let audio_path = directory.join("audio.part");
+                    let mut audio_request = DownloadRequest::new(audio.clone(), audio_path.clone());
+                    audio_request.allow_private = request.allow_private;
+                    audio_request.performance = request.performance;
+                    audio_request.security = request.security;
+                    if let Some(limit) = request.max_bytes {
+                        audio_request.max_bytes = Some(
+                            limit
+                                .checked_sub(primary_bytes)
+                                .filter(|remaining| *remaining > 0)
+                                .context("no byte budget remains for the audio track")?,
+                        );
+                    }
+                    progress.total = None;
+                    progress.phase(
+                        record,
+                        Phase::Downloading,
+                        "receiving companion audio",
+                        &self.store,
+                    )?;
+                    let mut audio_received = 0;
+                    self.receive(
+                        &audio_request,
+                        &audio_path,
+                        policy,
+                        cancel,
+                        |received, total| {
+                            audio_received = received;
+                            progress.bytes(
+                                primary_bytes.saturating_add(received),
+                                total.and_then(|n| primary_bytes.checked_add(n)),
+                            );
+                        },
+                    )
+                    .await?;
+                    let audio_bytes = fs::metadata(&audio_path)?.len().max(audio_received);
+                    let total = primary_bytes
+                        .checked_add(audio_bytes)
+                        .context("media byte count overflow")?;
+                    ensure!(
+                        request.max_bytes.is_none_or(|limit| total <= limit),
+                        "media tracks exceed the download byte limit"
+                    );
+                    input_bytes = Some(total);
+                    progress.bytes(total, Some(total));
+                    progress.phase(
+                        record,
+                        Phase::Verifying,
+                        "checking companion audio",
+                        &self.store,
+                    )?;
+                    self.check_media_input(
+                        &audio_path,
+                        &discovery::asset(audio.clone(), None).title,
+                        policy,
+                        cancel,
+                    )
+                    .await?;
+                    Some(audio_path)
+                } else {
+                    None
+                };
+                progress.phase(
+                    record,
+                    Phase::Processing,
+                    if matches!(request.media, MediaAction::NvidiaVsr { .. }) {
+                        "正在运行 NVIDIA RTX 超分辨率"
+                    } else {
+                        "preparing the selected media"
+                    },
+                    &self.store,
+                )?;
+                media::process_local(
+                    &self.store,
+                    &source,
+                    audio.as_deref(),
+                    &candidate,
+                    &request.media,
+                    &mut |fraction, remaining| {
+                        progress.emit(0, "正在运行 NVIDIA RTX 超分辨率", remaining, Some(fraction));
+                    },
+                    cancel,
+                )
+                .await?;
+                hash_file(&candidate, cancel).await?
+            }
+        };
+        if let Some(limit) = request.max_bytes {
+            ensure!(
+                fs::metadata(&candidate)?.len() <= limit,
+                "finished output exceeds the download byte limit"
+            );
+        }
+        record.sha256 = Some(final_hash.clone());
+        write_json(
+            &ready_path,
+            &Ready {
+                identity: ready_identity,
+                policy,
+                sha256: final_hash,
+                received: progress.received,
+                total: progress.total,
+                input_bytes,
+            },
+        )?;
+        drop(transfer_slot);
+        self.deliver(&candidate, policy, record, progress, cancel)
+            .await
+    }
+
+    fn saved_request(&self, request: &DownloadRequest) -> Option<DownloadRequest> {
+        let sensitive = |url: &Url| {
+            url.query().is_some() || !url.username().is_empty() || url.password().is_some()
+        };
+        if let MediaAction::Merge { audio } = &request.media
+            && sensitive(audio)
+        {
+            return None;
+        }
+        let mut copy = request.clone();
+        copy.allow_private = false;
+        copy.allow_peer_upload = false;
+        if sensitive(&copy.source) {
+            copy.source = Url::parse("ufd-session:source").ok()?;
+        }
+        copy.mirrors.retain(|url| !sensitive(url));
+        copy.destination = self.store.portable_path(&copy.destination);
+        Some(copy)
+    }
+}
+
+fn validate(request: &DownloadRequest) -> Result<()> {
+    discovery::require_file_url(&request.source)?;
+    for url in std::iter::once(&request.source)
+        .chain(request.mirrors.iter())
+        .chain(match &request.media {
+            MediaAction::Merge { audio } => Some(audio),
+            _ => None,
+        })
+    {
+        if matches!(url.scheme(), "http" | "https") {
+            crate::net::validate_url(url, request.allow_private)?;
+        } else if url.scheme() == "file" {
+            protocols::local_path(url)?;
+        }
+    }
+    if let MediaAction::Merge { audio } = &request.media {
+        discovery::require_file_url(audio)?;
+    }
+    if protocols::is_torrent(&request.source) {
+        protocols::validate_peer_scope(request)?;
+    }
+    ensure!(
+        request.max_bytes != Some(0),
+        "the download byte limit must be positive"
+    );
+    if matches!(request.media, MediaAction::NvidiaVsr { .. }) {
+        ensure!(
+            request.source.scheme() == "file" && !request.manifest,
+            "NVIDIA 超分辨率只处理已保存的本地视频"
+        );
+    }
+    if let Some(expected) = &request.expected_sha256 {
+        ensure!(
+            expected.len() == 64 && expected.bytes().all(|byte| byte.is_ascii_hexdigit()),
+            "expected SHA-256 must contain 64 hex digits"
+        );
+    }
+    ensure!(
+        !request.http3 || request.source.scheme() == "https",
+        "HTTP/3 requires HTTPS"
+    );
+    ensure!(
+        request.bind_addresses.len() <= 4
+            && request
+                .bind_addresses
+                .iter()
+                .all(|ip| !ip.is_unspecified() && !ip.is_multicast())
+            && (request.bind_addresses.is_empty()
+                || (matches!(request.source.scheme(), "http" | "https")
+                    && !request.http3
+                    && !request.manifest
+                    && !media::is_manifest(&request.source))),
+        "bind addresses require an ordinary HTTP download and at most four interface addresses"
+    );
+    ensure!(
+        request.mirrors.is_empty()
+            || (matches!(request.source.scheme(), "http" | "https")
+                && !request.http3
+                && !media::is_manifest(&request.source)
+                && request.expected_sha256.is_some()),
+        "mirrors require an HTTP byte-range download and a trusted SHA-256"
+    );
+    if let MediaAction::Clip { start, end, .. } = &request.media {
+        ensure!(
+            start.is_finite()
+                && end.is_finite()
+                && *start >= 0.0
+                && start < end
+                && *end <= 24.0 * 3600.0,
+            "invalid clip start/end time"
+        );
+    }
+    Ok(())
+}
+
+#[derive(Deserialize, Serialize)]
+struct Ready {
+    #[serde(flatten)]
+    policy: ScanPolicy,
+    identity: String,
+    sha256: String,
+    received: u64,
+    total: Option<u64>,
+    #[serde(default)]
+    input_bytes: Option<u64>,
+}

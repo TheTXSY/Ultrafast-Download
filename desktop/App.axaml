@@ -1,0 +1,128 @@
+<Application xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" x:Class="Ufd.Desktop.App">
+  <Application.Resources>
+    <SolidColorBrush x:Key="Ink">#172F32</SolidColorBrush>
+    <SolidColorBrush x:Key="Muted">#546E70</SolidColorBrush>
+    <SolidColorBrush x:Key="Line">#DCE5E3</SolidColorBrush>
+    <SolidColorBrush x:Key="Accent">#22675F</SolidColorBrush>
+  </Application.Resources>
+  <Application.Styles>
+    <FluentTheme><FluentTheme.Palettes><ColorPaletteResources x:Key="Light" Accent="#34786B"/></FluentTheme.Palettes></FluentTheme>
+    <Style Selector="Window"><Setter Property="Background" Value="#F7F8F5"/><Setter Property="Foreground" Value="{StaticResource Ink}"/><Setter Property="FontFamily" Value="Segoe UI, Microsoft YaHei UI, PingFang SC, Noto Sans CJK SC, sans-serif"/><Setter Property="FontSize" Value="14"/></Style>
+    <Style Selector="Button">
+      <Setter Property="Cursor" Value="Hand"/><Setter Property="CornerRadius" Value="9"/>
+      <Setter Property="Background" Value="#F6F9F7"/><Setter Property="Foreground" Value="{StaticResource Ink}"/>
+      <Setter Property="BorderBrush" Value="{StaticResource Line}"/><Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="Padding" Value="13,8"/><Setter Property="HorizontalContentAlignment" Value="Center"/>
+    </Style>
+    <Style Selector="Button.action:not(.nav)">
+      <Setter Property="Template">
+        <ControlTemplate>
+          <Border Background="Transparent">
+            <ContentPresenter Name="PART_ContentPresenter" Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
+              Padding="{TemplateBinding Padding}" CornerRadius="{TemplateBinding CornerRadius}" Background="{TemplateBinding Background}"
+              BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" Foreground="{TemplateBinding Foreground}"
+              HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"/>
+          </Border>
+        </ControlTemplate>
+      </Setter>
+    </Style>
+    <Style Selector="Window.motion Button.action /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="RenderTransform" Value="scale(1)"/>
+      <Setter Property="Transitions"><Transitions>
+        <BrushTransition Property="Background" Duration="0:0:0.16" Easing="CubicEaseOut"/>
+        <BrushTransition Property="BorderBrush" Duration="0:0:0.16" Easing="CubicEaseOut"/>
+        <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.16" Easing="CubicEaseOut"/>
+      </Transitions></Setter>
+    </Style>
+    <Style Selector="Window.motion Button.action:pressed /template/ ContentPresenter#PART_ContentPresenter"><Setter Property="RenderTransform" Value="scale(0.965)"/></Style>
+    <Style Selector="Window.motion Button.quick:pointerover /template/ ContentPresenter#PART_ContentPresenter"><Setter Property="RenderTransform" Value="translateY(-2px)"/></Style>
+    <Style Selector="Window.motion Button.quick:pressed /template/ ContentPresenter#PART_ContentPresenter"><Setter Property="RenderTransform" Value="translateY(1px)"/></Style>
+    <Style Selector="Button.quick"><Setter Property="MinHeight" Value="40"/><Setter Property="CornerRadius" Value="11"/><Setter Property="HorizontalContentAlignment" Value="Left"/><Setter Property="Background" Value="#9DFFFFFF"/><Setter Property="BorderBrush" Value="#C5DCD8"/></Style>
+    <Style Selector="Button:pointerover /template/ ContentPresenter"><Setter Property="Background" Value="#E4F0ED"/><Setter Property="Foreground" Value="#194C49"/><Setter Property="BorderBrush" Value="#B9D4CF"/></Style>
+    <Style Selector="Button:pressed /template/ ContentPresenter"><Setter Property="Background" Value="#CDDFDA"/></Style>
+    <Style Selector="Button.action:disabled /template/ ContentPresenter"><Setter Property="Opacity" Value=".66"/></Style>
+    <Style Selector="Button.primary"><Setter Property="Background" Value="#225E59"/><Setter Property="Foreground" Value="White"/><Setter Property="BorderThickness" Value="0"/><Setter Property="CornerRadius" Value="12"/><Setter Property="Padding" Value="21,12"/></Style>
+    <Style Selector="Button.primary:pointerover /template/ ContentPresenter"><Setter Property="Background" Value="#2D7870"/><Setter Property="Foreground" Value="White"/></Style>
+    <Style Selector="Button.primary:pressed /template/ ContentPresenter"><Setter Property="Background" Value="#174847"/></Style>
+    <Style Selector="Button.primary:disabled /template/ ContentPresenter"><Setter Property="Background" Value="#526F6C"/><Setter Property="Foreground" Value="White"/></Style>
+    <Style Selector="Button.flat"><Setter Property="Background" Value="Transparent"/><Setter Property="BorderThickness" Value="0"/><Setter Property="Foreground" Value="{StaticResource Muted}"/></Style>
+    <Style Selector="Button.selected"><Setter Property="Foreground" Value="#205C56"/><Setter Property="Background" Value="#E0EDE9"/><Setter Property="BorderThickness" Value="0"/></Style>
+    <Style Selector="Button.choice"><Setter Property="MinHeight" Value="40"/><Setter Property="MinWidth" Value="48"/><Setter Property="Padding" Value="11,6"/><Setter Property="BorderThickness" Value="1"/><Setter Property="BorderBrush" Value="#DCE8E4"/><Setter Property="Background" Value="#F6F9F7"/></Style>
+    <Style Selector="Button.choice.selected"><Setter Property="Background" Value="#D9EBE5"/><Setter Property="BorderBrush" Value="#A5CAC1"/><Setter Property="FontWeight" Value="SemiBold"/></Style>
+    <Style Selector="Button.choice.selected:pointerover /template/ ContentPresenter"><Setter Property="Background" Value="#CBE7DF"/><Setter Property="BorderBrush" Value="#85B8AC"/></Style>
+    <Style Selector="Button.choice:pressed /template/ ContentPresenter"><Setter Property="Background" Value="#B6D8CE"/><Setter Property="BorderBrush" Value="#70A99D"/></Style>
+    <Style Selector="Button.choice:disabled /template/ ContentPresenter"><Setter Property="Opacity" Value=".65"/></Style>
+    <Style Selector="Button.task"><Setter Property="MinHeight" Value="38"/><Setter Property="MinWidth" Value="55"/></Style>
+    <Style Selector="Button.task:disabled /template/ ContentPresenter"><Setter Property="Background" Value="#E9F1EF"/></Style>
+    <Style Selector="Button.surface"><Setter Property="MinHeight" Value="42"/></Style>
+    <Style Selector="Button.nav">
+      <Setter Property="Height" Value="48"/><Setter Property="Padding" Value="0"/>
+      <Setter Property="VerticalAlignment" Value="Stretch"/>
+      <Setter Property="Template">
+        <ControlTemplate>
+          <Border Background="Transparent">
+            <ContentPresenter Name="PART_ContentPresenter" Margin="4,6" CornerRadius="18" Background="Transparent"
+              HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+              Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"/>
+          </Border>
+        </ControlTemplate>
+      </Setter>
+    </Style>
+    <Style Selector="Button.nav:pointerover /template/ ContentPresenter"><Setter Property="Background" Value="#1EFFFFFF"/><Setter Property="Foreground" Value="{Binding Foreground, RelativeSource={RelativeSource TemplatedParent}}"/></Style>
+    <Style Selector="Button.nav:pressed /template/ ContentPresenter"><Setter Property="Background" Value="#45FFFFFF"/></Style>
+    <Style Selector="Button:focus-visible /template/ ContentPresenter"><Setter Property="BorderThickness" Value="2"/><Setter Property="BorderBrush" Value="#257D86"/></Style>
+    <Style Selector="CheckBox.surface">
+      <Setter Property="Cursor" Value="Hand"/><Setter Property="MinHeight" Value="44"/>
+      <Setter Property="HorizontalAlignment" Value="Stretch"/><Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+      <Setter Property="Template">
+        <ControlTemplate>
+          <Border Background="Transparent">
+            <Border Name="Surface" CornerRadius="10" Background="#F6F9F7" BorderBrush="#E3EDE9" BorderThickness="1" Padding="11,6">
+              <Grid ColumnDefinitions="20,*" ColumnSpacing="10">
+                <Border Name="Indicator" Width="19" Height="19" CornerRadius="5" VerticalAlignment="Center" Background="White" BorderBrush="#7F9D99" BorderThickness="1">
+                  <Path Name="Tick" Data="M0,5 L4,9 L12,1" Stroke="White" StrokeThickness="1.7"
+                        Width="11" Height="9" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center" Opacity="0"/>
+                </Border>
+                <ContentPresenter Name="PART_ContentPresenter" Grid.Column="1" Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
+                                  VerticalContentAlignment="Center" HorizontalContentAlignment="Stretch"/>
+              </Grid>
+            </Border>
+          </Border>
+        </ControlTemplate>
+      </Setter>
+    </Style>
+    <Style Selector="Window.motion CheckBox.surface /template/ Border#Surface">
+      <Setter Property="Transitions"><Transitions>
+        <BrushTransition Property="Background" Duration="0:0:0.15" Easing="CubicEaseOut"/>
+        <BrushTransition Property="BorderBrush" Duration="0:0:0.15" Easing="CubicEaseOut"/>
+      </Transitions></Setter>
+    </Style>
+    <Style Selector="Window.motion CheckBox.surface /template/ Path#Tick">
+      <Setter Property="Transitions"><Transitions><DoubleTransition Property="Opacity" Duration="0:0:0.14" Easing="CubicEaseOut"/></Transitions></Setter>
+    </Style>
+    <Style Selector="CheckBox.surface:checked /template/ Border#Surface"><Setter Property="Background" Value="#E4F1ED"/><Setter Property="BorderBrush" Value="#AED0C9"/></Style>
+    <Style Selector="CheckBox.surface:checked /template/ Border#Indicator"><Setter Property="Background" Value="#287469"/><Setter Property="BorderBrush" Value="#287469"/></Style>
+    <Style Selector="CheckBox.surface:checked /template/ Path#Tick"><Setter Property="Opacity" Value="1"/></Style>
+    <Style Selector="CheckBox.surface:pointerover /template/ Border#Surface"><Setter Property="Background" Value="#EAF4F1"/><Setter Property="BorderBrush" Value="#9DC5BC"/></Style>
+    <Style Selector="CheckBox.surface:checked:pointerover /template/ Border#Surface"><Setter Property="Background" Value="#D6EBE3"/><Setter Property="BorderBrush" Value="#8EBAAF"/></Style>
+    <Style Selector="CheckBox.surface:pressed /template/ Border#Surface"><Setter Property="Background" Value="#C0DED4"/><Setter Property="BorderBrush" Value="#75A99E"/></Style>
+    <Style Selector="CheckBox.surface:focus-visible /template/ Border#Surface"><Setter Property="BorderBrush" Value="#257D86"/></Style>
+    <Style Selector="CheckBox.surface:disabled /template/ Border#Surface"><Setter Property="Opacity" Value=".65"/></Style>
+    <Style Selector="Expander.disclosure /template/ ToggleButton">
+      <Setter Property="MinHeight" Value="44"/><Setter Property="Cursor" Value="Hand"/>
+    </Style>
+    <Style Selector="Expander.disclosure /template/ ToggleButton:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="#E4F0ED"/><Setter Property="BorderBrush" Value="#9DC5BC"/>
+    </Style>
+    <Style Selector="Expander.disclosure /template/ ToggleButton:pressed /template/ ContentPresenter">
+      <Setter Property="Background" Value="#B6D8CE"/><Setter Property="BorderBrush" Value="#70A99D"/>
+    </Style>
+    <Style Selector="MenuItem"><Setter Property="MinHeight" Value="36"/><Setter Property="Cursor" Value="Hand"/></Style>
+    <Style Selector="TextBox"><Setter Property="CornerRadius" Value="10"/><Setter Property="Padding" Value="12,9"/><Setter Property="Background" Value="#FBFCFA"/><Setter Property="BorderBrush" Value="{StaticResource Line}"/><Setter Property="BorderThickness" Value="1"/></Style>
+    <Style Selector="TextBox.composer"><Setter Property="Background" Value="Transparent"/><Setter Property="BorderThickness" Value="0"/><Setter Property="Padding" Value="4,6"/><Setter Property="FontSize" Value="16"/><Setter Property="VerticalContentAlignment" Value="Center"/></Style>
+    <Style Selector="TextBox.composer:focus /template/ Border#PART_BorderElement"><Setter Property="Background" Value="Transparent"/><Setter Property="BorderThickness" Value="0"/></Style>
+    <Style Selector="Border.card"><Setter Property="Background" Value="#FEFFFD"/><Setter Property="BorderBrush" Value="{StaticResource Line}"/><Setter Property="BorderThickness" Value="1"/><Setter Property="CornerRadius" Value="18"/><Setter Property="Padding" Value="20"/></Style>
+    <Style Selector="TextBlock.muted"><Setter Property="Foreground" Value="{StaticResource Muted}"/></Style>
+    <Style Selector="ToolTip"><Setter Property="MaxWidth" Value="460"/></Style>
+  </Application.Styles>
+</Application>

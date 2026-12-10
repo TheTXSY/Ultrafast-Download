@@ -1,0 +1,377 @@
+using System.Text.Json.Nodes;
+using Avalonia;
+using Avalonia.Automation;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Layout;
+using Avalonia.Media;
+using Avalonia.Media.Imaging;
+using Avalonia.Platform.Storage;
+using Avalonia.VisualTree;
+using SkiaSharp;
+using static Ufd.Desktop.Design;
+
+namespace Ufd.Desktop;
+
+public partial class MainWindow
+{
+    private JsonNode? visualCapture;
+    private VisualSelectionSurface? visualSurface;
+    private bool visualMode;
+    private readonly Dictionary<int, string> visualFormats = [];
+    private Action? updateVisualFormats;
+
+    private Control BuildVisualFormats(JsonArray assets)
+    {
+        var target = new ComboBox { MinWidth = 170, MaxWidth = 295, VerticalAlignment = VerticalAlignment.Center };
+        AutomationProperties.SetName(target, "要设置保存方式的视频");
+        var title = Text("", 13, Teal, true);
+        title.MaxWidth = 180;
+        title.TextWrapping = TextWrapping.NoWrap;
+        title.TextTrimming = TextTrimming.CharacterEllipsis;
+        var buttons = new Dictionary<string, Button>();
+        var choices = Actions(title, target);
+        int[] videos = [];
+        foreach (var (kind, label) in new[] { ("original", "完整视频"), ("original-audio", "原声"), ("clip", "截取片段") })
+        {
+            var button = Button(label, () =>
+            {
+                if (target.SelectedIndex < 0)
+                    return;
+                int index = videos[target.SelectedIndex];
+                if (kind == "original")
+                    visualFormats.Remove(index);
+                else
+                    visualFormats[index] = kind;
+                UpdateOptions();
+                UpdateFormatLabels();
+                UpdateSelectedButton();
+            }, "choice");
+            buttons[kind] = button;
+            choices.Children.Add(button);
+        }
+        var panel = new Border
+        {
+            Background = Brush.Parse("#EDF5F3"),
+            BorderBrush = Edge,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(14),
+            Padding = new Thickness(9, 4, 5, 4),
+            Child = choices
+        };
+        void UpdateOptions()
+        {
+            if (target.SelectedIndex < 0 || target.SelectedIndex >= videos.Length)
+                return;
+            int index = videos[target.SelectedIndex];
+            string format = visualFormats.GetValueOrDefault(index, "original");
+            foreach (var (kind, button) in buttons)
+            {
+                button.IsEnabled = kind != "clip" || assets[index]?["companion_audio"] == null;
+                SelectChoice(button, kind == format);
+            }
+        }
+        target.SelectionChanged += (_, _) => UpdateOptions();
+        updateVisualFormats = () =>
+        {
+            var next = chosen.Where(i => Str(assets[i], "kind") is "video" or "playlist").Order().ToArray();
+            if (next.SequenceEqual(videos))
+                return;
+            int previous = target.SelectedIndex >= 0 && target.SelectedIndex < videos.Length
+                ? videos[target.SelectedIndex] : -1;
+            videos = next;
+            target.ItemsSource = videos.Select(i => Str(assets[i], "title")).ToArray();
+            var keep = Array.IndexOf(videos, previous);
+            target.SelectedIndex = keep >= 0 ? keep : videos.Length - 1;
+            title.IsVisible = videos.Length == 1;
+            target.IsVisible = videos.Length > 1;
+            if (title.IsVisible)
+            {
+                title.Text = Str(assets[videos[0]], "title");
+                ToolTip.SetTip(title, title.Text);
+            }
+            panel.IsVisible = videos.Length > 0;
+            UpdateOptions();
+        };
+        panel.IsVisible = false;
+        updateVisualFormats();
+        return panel;
+    }
+
+    private void UpdateFormatLabels()
+    {
+        foreach (var (index, (label, text)) in formatLabels)
+        {
+            string? mode = chosen.Contains(index) ? visualFormats.GetValueOrDefault(index) : null;
+            label.Text = mode switch
+            {
+                "original-audio" => text + "   ·   原声",
+                "clip" => text + "   ·   截取片段",
+                _ => text
+            };
+        }
+    }
+
+    private (Control Preview, Button Save) BuildVisualPreview()
+    {
+        var capture = visualCapture!;
+        static Rect ReadBounds(JsonNode region) => new(region["x"]!.GetValue<double>(), region["y"]!.GetValue<double>(),
+            region["width"]!.GetValue<double>(), region["height"]!.GetValue<double>());
+        var regions = capture["regions"]!.AsArray().Select(region => new VisualRegion(
+            region!["index"]!.GetValue<int>(), ReadBounds(region)
+        )).ToArray();
+        var surface = new VisualSelectionSurface(capture["image"]!.GetValue<string>(),
+            new Size(capture["width"]!.GetValue<int>(), capture["height"]!.GetValue<int>()),
+            regions, capture["area"] is { } area ? ReadBounds(area) : null, chosen, SyncChecks);
+        visualSurface = surface;
+        AutomationProperties.SetName(visualSurface, "网页框选画面");
+        AutomationProperties.SetHelpText(visualSurface, "拖框添加素材，点按单项可选中或取消。键盘用户可切换到素材列表。");
+        var frame = new Border
+        {
+            CornerRadius = new CornerRadius(14),
+            ClipToBounds = true,
+            Background = Brush.Parse("#EAF1F0"),
+            Child = visualSurface
+        };
+        var save = BusyButton("保存框内画面", "正在保存…", async () =>
+        {
+            var png = new FilePickerFileType("PNG 图片") { Patterns = ["*.png"] };
+            var destination = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+            {
+                Title = "保存框内画面",
+                SuggestedFileName = "UFD 网页选区.png",
+                DefaultExtension = "png",
+                FileTypeChoices = [png]
+            });
+            if (destination == null)
+                return;
+            await using var output = await destination.OpenWriteAsync();
+            surface.SaveCrop(output);
+            Alert("框内画面已保存。", false);
+        }, "surface");
+        void UpdateSave() => save.IsEnabled = surface.CanSaveCrop;
+        UpdateSave();
+        surface.CropChanged += UpdateSave;
+        return (Stack(8, frame, Text(regions.Length > 0
+            ? "拖框选取 · 单击选中或取消"
+            : "拖框保存可见画面 · 素材列表可查看原件", 12, Muted)), save);
+    }
+}
+
+internal readonly record struct VisualRegion(int Index, Rect Bounds);
+
+internal sealed class VisualSelectionSurface : Control
+{
+    private static readonly IBrush Backdrop = Brush.Parse("#EAF1F0");
+    private static readonly IBrush Shade = Brush.Parse("#33162D33");
+    private static readonly IBrush Highlight = Brush.Parse("#428AD3C7");
+    private static readonly IBrush Badge = Brush.Parse("#295E61");
+    private static readonly IPen Outline = new Pen(Brush.Parse("#C4F8F1"), 1.5);
+    private static readonly IPen Underline = new Pen(Brush.Parse("#A01E4549"), 3);
+    private static readonly IPen Check = new Pen(Brush.Parse("#E8FFFA"), 1.5);
+    private static readonly IPen Crop = new Pen(Brush.Parse("#E1FAF4"), 1.5, DashStyle.Dash);
+    private readonly string encoded;
+    private readonly Size picture;
+    private readonly VisualRegion[] regions;
+    private readonly HashSet<int> selected;
+    private readonly Action changed;
+    private Bitmap? image;
+    private Point? anchor;
+    private Rect? crop;
+    private Point pointer;
+    private IPointer? captured;
+
+    public event Action? CropChanged;
+    public bool CanSaveCrop => crop.HasValue;
+
+    public VisualSelectionSurface(string encoded, Size picture, VisualRegion[] regions, Rect? area, HashSet<int> selected, Action changed)
+    {
+        this.encoded = encoded;
+        this.picture = picture;
+        this.regions = regions;
+        this.selected = selected;
+        this.changed = changed;
+        crop = area;
+        Cursor = new Cursor(StandardCursorType.Cross);
+        Focusable = true;
+    }
+
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        try
+        {
+            using var stream = new MemoryStream(Convert.FromBase64String(encoded), writable: false);
+            image = new Bitmap(stream);
+        }
+        catch (Exception error) when (error is ArgumentException or FormatException or IOException or InvalidOperationException)
+        {
+            AutomationProperties.SetHelpText(this, "无法显示网页画面，可切换到素材列表。");
+            Cursor = Cursor.Default;
+            crop = null;
+            CropChanged?.Invoke();
+        }
+        InvalidateVisual();
+    }
+
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        FinishDrag();
+        image?.Dispose();
+        image = null;
+        base.OnDetachedFromVisualTree(e);
+    }
+
+    protected override Size MeasureOverride(Size availableSize)
+    {
+        double width = double.IsFinite(availableSize.Width) ? availableSize.Width : picture.Width;
+        return new Size(width, Math.Min(520, width * picture.Height / picture.Width));
+    }
+
+    private Rect PictureRect()
+    {
+        double scale = Math.Min(Bounds.Width / picture.Width, Bounds.Height / picture.Height);
+        var size = picture * scale;
+        return new Rect((Bounds.Width - size.Width) / 2, (Bounds.Height - size.Height) / 2, size.Width, size.Height);
+    }
+
+    private static Rect Scale(Rect bounds, Rect page) => new(
+        page.X + bounds.X * page.Width, page.Y + bounds.Y * page.Height,
+        bounds.Width * page.Width, bounds.Height * page.Height);
+
+    public override void Render(DrawingContext context)
+    {
+        var page = PictureRect();
+        context.FillRectangle(Backdrop, new Rect(Bounds.Size));
+        if (image == null || page.Width <= 0 || page.Height <= 0)
+            return;
+        using var clip = context.PushClip(page);
+        context.DrawImage(image, page);
+        if (anchor == null && crop is { } previous)
+        {
+            var box = Scale(previous, page);
+            context.DrawRectangle(null, Underline, box, 6, 6);
+            context.DrawRectangle(null, Crop, box, 6, 6);
+        }
+        if (anchor is { } start && (Math.Abs(pointer.X - start.X) >= 5 || Math.Abs(pointer.Y - start.Y) >= 5))
+        {
+            var box = new Rect(start, pointer).Normalize();
+            context.FillRectangle(Shade, new Rect(page.TopLeft, new Point(page.Right, box.Top)));
+            context.FillRectangle(Shade, new Rect(new Point(page.Left, box.Bottom), page.BottomRight));
+            context.FillRectangle(Shade, new Rect(new Point(page.Left, box.Top), box.BottomLeft));
+            context.FillRectangle(Shade, new Rect(box.TopRight, new Point(page.Right, box.Bottom)));
+            context.DrawRectangle(Highlight, Outline, box, 7, 7);
+        }
+        foreach (var region in regions.Where(r => selected.Contains(r.Index)))
+        {
+            var box = Scale(region.Bounds, page);
+            context.DrawRectangle(null, Underline, box, 6, 6);
+            context.DrawRectangle(Highlight, Outline, box, 6, 6);
+            if (box.Width < 25 || box.Height < 25)
+                continue;
+            var center = new Point(box.Right - 11, box.Top + 11);
+            context.DrawEllipse(Badge, null, center, 8, 8);
+            context.DrawLine(Check, center + new Point(-4, 0), center + new Point(-1, 3));
+            context.DrawLine(Check, center + new Point(-1, 3), center + new Point(4, -3));
+        }
+    }
+
+    protected override void OnPointerPressed(PointerPressedEventArgs e)
+    {
+        base.OnPointerPressed(e);
+        var position = e.GetPosition(this);
+        if (image == null || captured != null || !PictureRect().Contains(position) ||
+            !e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
+            return;
+        anchor = pointer = position;
+        captured = e.Pointer;
+        e.Pointer.Capture(this);
+        Focus();
+        e.Handled = true;
+    }
+
+    protected override void OnPointerMoved(PointerEventArgs e)
+    {
+        base.OnPointerMoved(e);
+        if (captured != e.Pointer)
+            return;
+        pointer = Clamp(e.GetPosition(this), PictureRect());
+        InvalidateVisual();
+        e.Handled = true;
+    }
+
+    protected override void OnPointerReleased(PointerReleasedEventArgs e)
+    {
+        base.OnPointerReleased(e);
+        if (captured != e.Pointer || anchor is not { } start)
+            return;
+        var page = PictureRect();
+        pointer = Clamp(e.GetPosition(this), page);
+        var box = new Rect(start, pointer).Normalize();
+        var hits = regions.Select(region => (region.Index, Bounds: Scale(region.Bounds, page)));
+        if (box.Width < 5 && box.Height < 5)
+        {
+            var first = hits.Where(hit => hit.Bounds.Contains(pointer))
+                .OrderBy(hit => hit.Bounds.Width * hit.Bounds.Height).Select(hit => (int?)hit.Index).FirstOrDefault();
+            if (first is int index && !selected.Remove(index))
+                selected.Add(index);
+        }
+        else if (box.Width >= 5 && box.Height >= 5)
+        {
+            foreach (var hit in hits.Where(hit => hit.Bounds.Intersects(box)))
+                selected.Add(hit.Index);
+            crop = new Rect((box.X - page.X) / page.Width, (box.Y - page.Y) / page.Height,
+                box.Width / page.Width, box.Height / page.Height);
+            CropChanged?.Invoke();
+        }
+        FinishDrag();
+        changed();
+        e.Handled = true;
+    }
+
+    protected override void OnPointerCaptureLost(PointerCaptureLostEventArgs e)
+    {
+        base.OnPointerCaptureLost(e);
+        FinishDrag();
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        base.OnKeyDown(e);
+        if (e.Key != Key.Escape || captured == null)
+            return;
+        FinishDrag();
+        e.Handled = true;
+    }
+
+    private void FinishDrag()
+    {
+        var previous = captured;
+        captured = null;
+        anchor = null;
+        if (previous?.Captured == this)
+            previous.Capture(null);
+        InvalidateVisual();
+    }
+
+    private static Point Clamp(Point p, Rect page) => new(
+        Math.Clamp(p.X, page.Left, page.Right), Math.Clamp(p.Y, page.Top, page.Bottom));
+
+    public void SaveCrop(Stream output)
+    {
+        var bounds = crop ?? throw new IOException("请先拖框选取画面。");
+        using var source = SKBitmap.Decode(Convert.FromBase64String(encoded)) ?? throw new IOException("无法读取网页画面。");
+        SaveCrop(source, bounds, output);
+    }
+
+    internal static void SaveCrop(SKBitmap source, Rect bounds, Stream output)
+    {
+        var pixels = Scale(bounds, new Rect(0, 0, source.Width, source.Height));
+        var subset = new SKRectI((int)Math.Floor(pixels.Left), (int)Math.Floor(pixels.Top),
+            Math.Min(source.Width, (int)Math.Ceiling(pixels.Right)),
+            Math.Min(source.Height, (int)Math.Ceiling(pixels.Bottom)));
+        using var cropped = new SKBitmap();
+        if (!source.ExtractSubset(cropped, subset) || !cropped.Encode(output, SKEncodedImageFormat.Png, 100))
+            throw new IOException("无法保存框内画面。");
+    }
+}

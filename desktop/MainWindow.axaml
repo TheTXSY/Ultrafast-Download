@@ -1,0 +1,51 @@
+<Window xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="using:Ufd.Desktop" x:Class="Ufd.Desktop.MainWindow" Title="UFD · Ultrafast Download"
+        Width="1110" Height="758" MinWidth="460" MinHeight="420" WindowDecorations="BorderOnly" WindowStartupLocation="CenterScreen">
+  <Grid RowDefinitions="76,Auto,*,39">
+    <Grid x:Name="Caption" Background="Transparent" ColumnDefinitions="*,Auto,*" Margin="24,0,14,0">
+      <StackPanel Orientation="Horizontal" Spacing="11" VerticalAlignment="Center" IsHitTestVisible="False">
+        <Border Width="34" Height="34" Background="#203E40" CornerRadius="11">
+          <Path Width="22" Height="19" Stretch="Uniform" Fill="#C9EEE5" Data="M0,2 L5,2 L9,13 L6,18 Z M8,2 L13,2 L17,13 L14,18 Z M16,2 L21,2 L19,9 Z"/>
+        </Border>
+        <TextBlock Text="UFD" FontSize="22" FontWeight="SemiBold" LetterSpacing="0.8" VerticalAlignment="Center"/>
+      </StackPanel>
+      <Border x:Name="Island" Grid.Column="1" Height="48" CornerRadius="24" VerticalAlignment="Center" BoxShadow="0 3 8 0 #21263B39">
+        <Border.Background><LinearGradientBrush StartPoint="0%,0%" EndPoint="100%,100%"><GradientStop Offset="0" Color="#354D4D"/><GradientStop Offset="1" Color="#172D31"/></LinearGradientBrush></Border.Background>
+        <Grid>
+          <Border CornerRadius="24" BorderBrush="#627B77" BorderThickness="1" IsHitTestVisible="False"/>
+          <Border x:Name="Lens" Width="82" Height="36" HorizontalAlignment="Left" VerticalAlignment="Center" CornerRadius="18" BorderBrush="#EBFFFA" BorderThickness="1" IsHitTestVisible="False">
+            <Border.Background><LinearGradientBrush StartPoint="0%,0%" EndPoint="100%,100%"><GradientStop Offset="0" Color="#F2FCF7"/><GradientStop Offset="0.55" Color="#D4EDE5"/><GradientStop Offset="1" Color="#A8D8D9"/></LinearGradientBrush></Border.Background>
+          </Border>
+          <StackPanel x:Name="NavBar" Orientation="Horizontal"/>
+        </Grid>
+      </Border>
+      <StackPanel x:Name="WindowControls" Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" Spacing="2"/>
+    </Grid>
+    <Border x:Name="Notice" Grid.Row="1" IsVisible="False" CornerRadius="12" Padding="14,8" Margin="32,0,32,4" Background="#E2EFEB">
+      <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto" ColumnSpacing="12">
+        <ContentControl x:Name="NoticeIcon" VerticalAlignment="Center"/>
+        <ScrollViewer Grid.Column="1" MaxHeight="84" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+          <TextBlock x:Name="NoticeText" TextWrapping="Wrap" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
+        </ScrollViewer>
+        <Button x:Name="ShowQueue" Grid.Column="2" Classes="action selected" MinHeight="36" Content="查看队列" IsVisible="False" Padding="10,4"/>
+        <Button x:Name="CancelSetup" Grid.Column="3" Classes="action selected" MinHeight="36" Content="取消安装" IsVisible="False" Padding="10,4"/>
+        <Button x:Name="Dismiss" Grid.Column="4" Classes="action flat" MinHeight="36" Content="关闭" Padding="9,3" ToolTip.Tip="关闭提示 (Esc)"/>
+      </Grid>
+    </Border>
+    <ScrollViewer x:Name="Scroll" Grid.Row="2" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+      <ContentControl x:Name="PageHost" Margin="32,10,32,24" MaxWidth="1170" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Top"/>
+    </ScrollViewer>
+    <ContentControl x:Name="LiveHost" Grid.Row="2" IsVisible="False" Margin="24,2,24,12"
+                    HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
+    <Border Grid.Row="3" BorderBrush="#DCE4E0" BorderThickness="0,1,0,0" Background="#F4F6F2" Padding="23,0">
+      <Grid ColumnDefinitions="Auto,*,Auto">
+        <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+          <Ellipse x:Name="Led" Width="6" Height="6" Fill="#598D80"/>
+          <TextBlock x:Name="EngineLabel" Classes="muted" FontSize="12" Text="正在连接"/>
+        </StackPanel>
+        <Button x:Name="FolderButton" Grid.Column="1" Classes="action flat" MinHeight="34" HorizontalAlignment="Center" Padding="10,3" FontSize="12" IsVisible="False"/>
+        <TextBlock x:Name="Mode" Grid.Column="2" Classes="muted" VerticalAlignment="Center" FontSize="12" Text="便携版  0.3.3"/>
+      </Grid>
+    </Border>
+  </Grid>
+</Window>

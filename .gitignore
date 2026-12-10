@@ -1,0 +1,15 @@
+/target/
+/dist/
+/UFD Files/
+/.ufd-test/
+/.ufd-publish/
+/UFD-*/
+/UFD-*.zip
+/skills/ufd/installation.json
+__pycache__/
+*.pyc
+
+/desktop/bin/
+/desktop/obj/
+/tools/desktop-headless/bin/
+/tools/desktop-headless/obj/

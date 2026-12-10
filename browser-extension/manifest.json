@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "UFD 一键下载",
+  "description": "在原网页框选素材，或右键链接和媒体交给本机 UFD。",
+  "version": "0.3.3",
+  "permissions": ["activeTab", "scripting", "storage", "contextMenus"],
+  "host_permissions": ["http://127.0.0.1:47321/*"],
+  "background": { "service_worker": "background.js" },
+  "action": { "default_title": "发送到 UFD", "default_popup": "popup.html" }
+}

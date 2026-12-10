@@ -1,0 +1,32 @@
+name: Build and test
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build C# desktop frontend
+        run: |
+          dotnet restore desktop/Ufd.Desktop.csproj --locked-mode
+          dotnet build desktop/Ufd.Desktop.csproj -c Release --no-restore
+      - name: Format check
+        run: cargo fmt --all -- --check
+      - name: Build and run tests
+        run: cargo test --locked --all-features --all-targets
+      - name: Clippy
+        run: cargo clippy --locked --all-features --all-targets -- -D warnings
+      - name: Build without optional components
+        run: cargo check --locked --no-default-features --all-targets

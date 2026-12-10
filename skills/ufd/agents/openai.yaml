@@ -1,0 +1,4 @@
+interface:
+  display_name: "UFD"
+  short_description: "Fast native downloads and verified GitHub assets"
+  default_prompt: "Use $ufd to download this GitHub Release asset and verify its checksum."

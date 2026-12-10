@@ -1,0 +1,223 @@
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Avalonia.Automation;
+using Avalonia.Controls;
+using Avalonia.Interactivity;
+using Avalonia.VisualTree;
+
+namespace Ufd.DesktopSmoke;
+
+public sealed partial class SmokeApp
+{
+    private static void CloakTestWindow(Window window)
+    {
+        window.ShowActivated = false;
+        window.ShowInTaskbar = false;
+        var handle = window.TryGetPlatformHandle()?.Handle ?? 0;
+        // A cloaked window can host a real child window without drawing on the user's desktop.
+        int enabled = 1;
+        if (handle == 0 || DwmSetWindowAttribute(handle, 13, ref enabled, sizeof(int)) != 0)
+            throw new InvalidOperationException("Could not hide the native test window before opening it.");
+    }
+
+    private static async Task CheckLiveNative(Window window, string fixture, string data, bool checkStream)
+    {
+        var handle = window.TryGetPlatformHandle()!.Handle;
+        Require(DwmGetWindowAttribute(handle, 14, out int cloaked, sizeof(int)) == 0 && cloaked != 0,
+            "The native test window became visible.");
+        Task<T> Find<T>(string name) where T : Control => Until(() =>
+            window.GetVisualDescendants().OfType<T>().FirstOrDefault(c => c.IsEffectivelyVisible &&
+                (AutomationProperties.GetName(c) == name || c is Button b && Equals(b.Content, name))), name);
+        async Task ClickButton(string name)
+        {
+            var button = await Find<Button>(name);
+            await Until(() => button.IsEnabled ? button : null, name + " enabled");
+            button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        }
+
+        await ClickButton("我同意，开始使用");
+        await ClickButton("设置");
+        await ClickButton("传输与安全");
+        var options = await Until(() => window.GetVisualDescendants().OfType<Expander>()
+            .FirstOrDefault(e => e.IsEffectivelyVisible && Equals(e.Header, "扫描器与会话权限")), "session permissions");
+        options.IsExpanded = true;
+        (await Find<CheckBox>("允许本次会话访问本地网络")).IsChecked = true;
+        await ClickButton("下载");
+        (await Find<TextBox>("资源链接")).Text = new Uri(new Uri(fixture), "live.html").AbsoluteUri;
+        await ClickButton("识别链接");
+        await ClickButton("图形化查找素材");
+        var native = await Find<Control>("UFD 实时网页");
+        var web = await Until(() => native.GetType().GetProperty("Web")!.GetValue(native), "WebView2 controller", 25);
+        var call = web.GetType().GetMethod("CallDevToolsProtocolMethodAsync", [typeof(string), typeof(string)])!;
+        var evaluate = web.GetType().GetMethod("ExecuteScriptAsync", [typeof(string)])!;
+        async Task<JsonNode?> Command(string method, object args) =>
+            JsonNode.Parse(await (Task<string>)call.Invoke(web, [method, JsonSerializer.Serialize(args)])!);
+        async Task<JsonNode?> Eval(string script) =>
+            JsonNode.Parse(await (Task<string>)evaluate.Invoke(web, [script])!);
+        async Task Wait(Func<Task<bool>> condition, string name)
+        {
+            for (int i = 0; i < 100; i++)
+            {
+                if (await condition())
+                    return;
+                await Task.Delay(75);
+            }
+            throw new TimeoutException("Timed out waiting for " + name);
+        }
+        static JsonNode? FindNode(JsonNode? node, string name)
+        {
+            if (node == null)
+                return null;
+            if (node["attributes"] is JsonArray attributes)
+                for (int i = 0; i + 1 < attributes.Count; i += 2)
+                    if (attributes[i]?.ToString() == "id" && attributes[i+1]?.ToString() == name)
+                        return node;
+            foreach (var child in (node["children"]?.AsArray() ?? []).Concat(node["shadowRoots"]?.AsArray() ?? []))
+                if (FindNode(child, name) is { } result)
+                    return result;
+            return null;
+        }
+        async Task<JsonNode?> Element(string name) =>
+            FindNode((await Command("DOM.getDocument", new { depth = -1, pierce = true }))?["root"], name);
+        async Task<string> Attribute(string name, string attribute)
+        {
+            var attributes = (await Element(name))?["attributes"]?.AsArray() ?? [];
+            for (int i = 0; i + 1 < attributes.Count; i += 2)
+                if (attributes[i]?.ToString() == attribute)
+                    return attributes[i + 1]?.ToString() ?? "";
+            return "";
+        }
+        async Task Mouse(string type, double x, double y, int buttons) =>
+            await Command("Input.dispatchMouseEvent", new { type, x, y, buttons, button = type == "mouseMoved" ? "none" : "left", clickCount = 1 });
+        async Task ClickElement(string name)
+        {
+            var node = await Element(name) ?? throw new IOException("Missing DOM control " + name);
+            var box = (await Command("DOM.getBoxModel", new { backendNodeId = node["backendNodeId"]!.GetValue<int>() }))!["model"]!["content"]!;
+            double x = (box[0]!.GetValue<double>() + box[4]!.GetValue<double>()) / 2;
+            double y = (box[1]!.GetValue<double>() + box[5]!.GetValue<double>()) / 2;
+            await Mouse("mousePressed", x, y, 1);
+            await Mouse("mouseReleased", x, y, 0);
+        }
+        async Task Drag(JsonNode rect)
+        {
+            var left = rect["left"]!.GetValue<double>() + 2;
+            var top = rect["top"]!.GetValue<double>() + 2;
+            var right = rect["right"]!.GetValue<double>() - 2;
+            var bottom = rect["bottom"]!.GetValue<double>() - 2;
+            await Mouse("mousePressed", left, top, 1);
+            await Mouse("mouseMoved", right, bottom, 1);
+            await Mouse("mouseReleased", right, bottom, 0);
+        }
+        async Task SelectBoxMode()
+        {
+            await ClickElement("select");
+            await Wait(async () => await Attribute("select", "aria-pressed") == "true", "entering box selection");
+        }
+
+        await Wait(async () => await Element("surface") != null && await Element("film") != null, "live DOM and picker");
+        await Command("Input.dispatchMouseEvent", new { type = "mouseWheel", x = 170, y = 150, deltaX = 0, deltaY = 670 });
+        await Wait(async () => (await Eval("scrollY"))!.GetValue<int>() > 500, "native scrolling");
+        await ClickElement("start-film");
+        await Wait(async () => (await Eval("document.querySelector('#film').currentTime"))!.GetValue<double>() > .15, "actual media playback");
+        var position = (await Eval("scrollY"))!.GetValue<int>();
+        await SelectBoxMode();
+        var item = (await Eval("document.querySelector('#film').getBoundingClientRect().toJSON()"))!;
+        await Drag(item);
+        var read = native.GetType().GetMethod("PickerAsync")!;
+        var selection = await (Task<JsonNode?>)read.Invoke(native, ["read()"])!;
+        Require(selection?["selected"]?.AsArray().Count == 1,
+            $"Dragging the video at {item} did not select exactly one asset. Selected {selection?["selected"]}, regions {selection?["regions"]}.");
+        await ClickElement("original-audio");
+        await ClickButton("素材列表");
+        var film = await Find<CheckBox>("Live preview");
+        var audio = await Find<Button>("原声");
+        Require(film.IsChecked == true && audio.Classes.Contains("selected"), "The live selection or video choice was lost.");
+        var slides = await Find<CheckBox>("slides.pdf");
+        Require(slides.IsChecked == false, "A file outside the box was selected.");
+        slides.IsChecked = true;
+        await ClickButton("图形化查找素材");
+        Require((await Eval("scrollY"))!.GetValue<int>() == position && ReferenceEquals(native.GetType().GetProperty("Web")!.GetValue(native), web),
+            "Returning to the live webpage reloaded it.");
+        await ClickElement("browse");
+        await ClickElement("export-file");
+        await Until(() => window.GetVisualDescendants().OfType<TextBlock>()
+            .FirstOrDefault(label => label.IsEffectivelyVisible && label.Text?.StartsWith("网页附件已找到") == true), "attachment ready");
+        await ClickButton("素材列表");
+        Require((await Find<CheckBox>("slides.pdf")).IsChecked == true && (await Find<CheckBox>("Live preview")).IsChecked == true,
+            "The attachment action reset the existing selection.");
+        var attachment = await Find<CheckBox>("meeting-notes.txt");
+        var downloads = Path.Combine(data, "Downloads");
+        var exported = Path.Combine(downloads, "meeting-notes.txt");
+        Require(attachment.IsChecked == false && !File.Exists(exported), "The attachment was downloaded without confirmation.");
+        (await Find<CheckBox>("slides.pdf")).IsChecked = false;
+        (await Find<CheckBox>("Live preview")).IsChecked = false;
+        attachment.IsChecked = true;
+        await ClickButton("下载所选");
+        await Until(() => File.Exists(exported) ? new object() : null, "Rust downloaded the website attachment");
+        Console.WriteLine("PASS extensionless website attachment was confirmed in UFD, downloaded, and kept existing selections.");
+
+        if (checkStream)
+        {
+            await ClickButton("图形化查找素材");
+            (await Find<TextBox>("实时网页地址")).Text = new Uri(new Uri(fixture), "stream-host.html").AbsoluteUri;
+            await ClickButton("打开");
+            await Wait(async () => (await Eval("""
+                Boolean(document.querySelector('iframe')?.contentDocument?.querySelector('video')?.currentTime > .15)
+                """))?.GetValue<bool>() == true && await Element("surface") != null, "a MediaSource player in the iframe");
+            await SelectBoxMode();
+            var frameVideo = (await Eval("""
+                (() => {
+                    const frame = document.querySelector('iframe');
+                    const outer = frame.getBoundingClientRect();
+                    const video = frame.contentDocument.querySelector('video').getBoundingClientRect();
+                    const x = outer.left + frame.clientLeft, y = outer.top + frame.clientTop;
+                    return {left:x+video.left, top:y+video.top, right:x+video.right, bottom:y+video.bottom};
+                })()
+                """))!;
+            await Drag(frameVideo);
+            var stream = (await (Task<JsonNode?>)read.Invoke(native, ["read()"])!)!;
+            var marked = stream["selected"]!.AsArray();
+            Require(marked.Count == 1, $"The embedded player did not resolve to one stream: {stream}.");
+            var asset = stream["page"]!["assets"]![marked[0]!.GetValue<int>()];
+            Require(asset?["kind"]?.ToString() == "playlist" && asset["url"]?.ToString().EndsWith("/catalog/live") == true,
+                "The boxed player did not resolve to the extensionless HLS endpoint.");
+            await ClickButton("素材列表");
+            Require((await Find<CheckBox>("Nested live stream")).IsChecked == true, "The iframe stream selection was lost.");
+            Require(!window.GetVisualDescendants().OfType<CheckBox>().Any(box =>
+                box.IsEffectivelyVisible && AutomationProperties.GetName(box) == "meeting-notes.txt"), "The previous page's attachment leaked into this page.");
+            await ClickButton("下载所选");
+            var output = Path.Combine(downloads, "Nested live stream.mp4");
+            await Until(() => File.Exists(output) ? new object() : null, "native download of extensionless HLS");
+            Console.WriteLine("PASS extensionless HLS linked to a boxed MediaSource video in a same-origin frame and saved natively.");
+
+            await ClickButton("图形化查找素材");
+            await ClickElement("clear");
+            await Eval("(document.querySelector('iframe').contentWindow.fetch('/catalog/alternate').catch(() => {}), true)");
+            await Wait(async () =>
+            {
+                var candidates = await (Task<JsonNode?>)read.Invoke(native, ["read()"])!;
+                return candidates?["page"]?["assets"]?.AsArray().Any(entry =>
+                    entry?["url"]?.ToString().EndsWith("/catalog/alternate") == true) == true;
+            }, "the second observed manifest");
+            await Drag(frameVideo);
+            var ambiguous = await (Task<JsonNode?>)read.Invoke(native, ["read()"])!;
+            Require(ambiguous?["selected"]?.AsArray().Count == 0,
+                "A player with two observed manifests was assigned an arbitrary stream.");
+            Console.WriteLine("PASS ambiguous streams remain selectable in the list without a guessed player association.");
+            await ClickButton("关闭网页");
+        }
+        else
+        {
+            await ClickButton("图形化查找素材");
+            await ClickButton("关闭网页");
+        }
+        Require(native.GetType().GetProperty("Web")!.GetValue(native) == null, "Closing the page left its controller open.");
+        Console.WriteLine("PASS native in-app WebView2, actual scrolling and playback, drag selection, media choices, round-trip state and release.");
+    }
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmGetWindowAttribute(IntPtr window, int attribute, out int value, int size);
+}

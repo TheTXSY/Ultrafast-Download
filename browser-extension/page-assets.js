@@ -1,0 +1,161 @@
+// Chrome runs this function in the active tab's isolated world.
+function collectPageAssets(visual) {
+  const assets = new Map();
+  const kinds = {
+    video: /\.(mp4|m4v|webm|avi|mov|mkv|ogv|mpg|mpeg|3gp)$/i,
+    audio: /\.(mp3|m4a|wav|flac|opus|ogg|aac|oga|weba|aiff?)$/i,
+    image: /\.(png|jpe?g|bmp|gif|webp|avif|svg)$/i,
+    playlist: /\.(m3u8|mpd)$/i,
+    file: /\.(pdf|zip|tar|gz|7z|rar|txt|csv|json|xml|exe|msi|dmg|deb|iso|torrent|safetensors|pptx?|docx?|xlsx?|epub|srt|vtt)$/i,
+  };
+  let remaining = 53_000;
+  const roots = [document];
+  const renderable = [];
+  const documents = new Set(roots);
+  let visited = 0;
+  for (const root of roots) {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+    for (let element; visited < 18_000 && roots.length < 64 && (element = walker.nextNode()); visited++) {
+      if (element.shadowRoot) roots.push(element.shadowRoot);
+      if (element.localName === "iframe" && element.contentDocument && !documents.has(element.contentDocument)) {
+        documents.add(element.contentDocument);
+        roots.push(element.contentDocument);
+      }
+      if (visual && renderable.length < 4000 && element instanceof (element.ownerDocument.defaultView?.HTMLElement ?? HTMLElement))
+        renderable.push(element);
+    }
+    if (visited === 18_000 || roots.length === 64) break;
+  }
+  function* elements(selector, limit) {
+    for (const root of roots) {
+      for (const element of root.querySelectorAll(selector)) {
+        if (limit-- === 0) return;
+        yield element;
+      }
+    }
+  }
+  function address(raw, base) {
+    if (!raw || raw.length > 8192) return null;
+    try {
+      const url = new URL(raw, base);
+      if (!/^https?:$/.test(url.protocol) || url.username || url.password || url.href.length > 8192) return null;
+      url.hash = "";
+      return url;
+    } catch { return null; }
+  }
+  function mimeKind(type) {
+    const mime = type?.split(";", 1)[0].trim().toLowerCase();
+    if (["application/vnd.apple.mpegurl", "application/x-mpegurl", "application/mpegurl",
+      "audio/mpegurl", "audio/x-mpegurl", "application/dash+xml", "video/vnd.mpeg.dash.mpd"].includes(mime)) return "playlist";
+    if (mime?.startsWith("video/")) return "video";
+    if (mime?.startsWith("audio/")) return "audio";
+    if (mime?.startsWith("image/")) return "image";
+    if (mime === "application/pdf") return "file";
+  }
+  function add(raw, hint, name, element, mark = true) {
+    if (visual && (!element || !mark)) return false;
+    const url = address(raw, element?.baseURI || document.baseURI);
+    if (!url) return false;
+    const detected = Object.keys(kinds).find(kind => kinds[kind].test(url.pathname));
+    const kind = detected === "playlist" || hint === "playlist" ? "playlist"
+      : hint === "audio" && detected === "video" ? "audio" : detected ?? hint;
+    if (!kind) return false;
+    if (visual && !visual(element, url.href)) return false;
+    if (assets.has(url.href)) return true;
+    if (assets.size >= 96) return false;
+    const item = { url: url.href, kind, name: name?.slice(0, 240) };
+    // Allow three UTF-8 bytes per code unit after JSON escaping.
+    const size = JSON.stringify(item).length * 3 + 1;
+    if (size > remaining) return false;
+    remaining -= size;
+    assets.set(url.href, item);
+    return true;
+  }
+
+  const observed = new Map();
+  let timingBudget = 2400;
+  for (const doc of documents) {
+    if (!timingBudget) break;
+    const manifests = new Set();
+    const timing = doc.defaultView?.performance.getEntriesByType("resource") || [];
+    const recent = timing.slice(-Math.min(timingBudget, doc === document ? 1000 : 200));
+    timingBudget -= recent.length;
+    for (const entry of recent) {
+      const url = address(entry.name, doc.baseURI);
+      if (url && (mimeKind(entry.contentType) === "playlist" || kinds.playlist.test(url.pathname))) {
+        manifests.add(url.href);
+        // Keep an extra observation so a crowded document never appears to have one unique stream.
+        if (manifests.size === 32) break;
+      }
+    }
+    observed.set(doc, manifests);
+  }
+  const unresolved = new Map();
+  const players = [...elements("video, audio", 200)];
+  const counts = new Map();
+  for (const element of players) {
+    const doc = element.ownerDocument;
+    counts.set(doc, (counts.get(doc) ?? 0) + 1);
+    const kind = element.localName;
+    const name = element.getAttribute("aria-label") || element.title || undefined;
+    const current = address(element.currentSrc, element.baseURI);
+    let readable = add(current?.href, observed.get(doc)?.has(current?.href) ? "playlist" : kind, name, element);
+    for (const attribute of ["src", "data-src", "data-hls", "data-dash", "data-manifest"]) {
+      const raw = element.getAttribute(attribute);
+      const hint = attribute === "data-hls" || attribute === "data-dash" || attribute === "data-manifest" ? "playlist" : kind;
+      const added = add(raw, hint, name, element, !readable);
+      readable ||= added;
+    }
+    for (const source of Array.from(element.querySelectorAll("source")).slice(0, 20)) {
+      const added = add(source.getAttribute("src"), mimeKind(source.type) ?? kind, name, element, !readable);
+      readable ||= added;
+    }
+    for (const track of Array.from(element.querySelectorAll("track[src]")).slice(0, 20)) {
+      add(track.src, "file", track.label || undefined);
+    }
+    if (!readable && !element.mediaKeys && (element.currentSrc || element.src).startsWith("blob:"))
+      unresolved.set(doc, {element, name});
+  }
+  for (const [doc, manifests] of observed) {
+    const player = counts.get(doc) === 1 && manifests.size === 1 ? unresolved.get(doc) : undefined;
+    for (const url of manifests)
+      add(url, "playlist", player?.name, player?.element);
+  }
+  const cover = document.querySelector("meta[property='og:image'], meta[property='og:image:secure_url']");
+  add(cover?.content, "image");
+  for (const preload of Array.from(document.querySelectorAll("link[rel~=preload][href][as]")).slice(0, 150)) {
+    if (["image", "audio", "video"].includes(preload.as)) add(preload.href, preload.as);
+  }
+  for (const embed of elements("object[type][data], embed[type][src]", 150)) {
+    add(embed.data || embed.src, mimeKind(embed.type), undefined, embed);
+  }
+  for (const frame of elements("iframe[src]", 100)) {
+    add(frame.getAttribute("src"), undefined, frame.title || undefined, frame);
+  }
+  for (const anchor of elements("a[href]", 3000)) {
+    const label = (anchor.getAttribute("aria-label") || anchor.getAttribute("title") || anchor.textContent).trim().slice(0, 120);
+    const rel = anchor.getAttribute("rel")?.toLowerCase().split(/\s+/) ?? [];
+    const explicit = anchor.hasAttribute("download") || rel.includes("download") || rel.includes("attachment") ||
+      /^(?:download\b|(?:下载|导出|保存)(?:附件|文件|文档|素材|原图|音频|视频|[\s：:。、]|$))/i.test(label);
+    add(anchor.getAttribute("href"), mimeKind(anchor.getAttribute("type")) ?? (explicit ? "file" : undefined),
+      anchor.getAttribute("download") || (explicit ? label : undefined), anchor);
+  }
+  for (const image of elements("img", 1000)) {
+    const readable = add(image.currentSrc, "image", image.alt || undefined, image);
+    add(image.getAttribute("src"), "image", image.alt || undefined, image, !readable);
+    add(image.getAttribute("data-src"), "image", image.alt || undefined, image, !readable);
+  }
+  for (const video of elements("video[poster]", 200)) {
+    add(video.poster, "image");
+  }
+  for (const element of renderable) {
+    if (assets.size === 96) break;
+    if (!visual(element)) continue;
+    const background = element.ownerDocument.defaultView.getComputedStyle(element).backgroundImage;
+    for (const match of background.matchAll(/url\((?:"([^"]*)"|'([^']*)'|([^)]*))\)/g))
+      add(match[1] ?? match[2] ?? match[3], "image", element.getAttribute("aria-label") || undefined, element);
+  }
+  const url = new URL(location.href);
+  url.hash = "";
+  return { url: url.href, title: document.title.slice(0, 180), assets: [...assets.values()] };
+}

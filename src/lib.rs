@@ -1,0 +1,37 @@
+//! Shared engine for the UFD desktop app, CLI and Rust integrations.
+
+mod bilibili;
+mod boost;
+mod bridge;
+mod cancel;
+mod components;
+mod discovery;
+mod engine;
+mod media;
+mod media_resolver;
+mod media_support;
+mod mirror;
+mod model;
+mod native_mp4;
+mod net;
+#[cfg(feature = "plugins")]
+mod plugin;
+mod protocols;
+mod security;
+mod storage;
+mod transfer;
+mod update;
+
+pub use boost::{Hardware, hardware, power_helper, request_power_lease, request_power_restore};
+pub use bridge::{BROWSER_PORT, BrowserBridge, BrowserImport, discover_rendered_page};
+pub use components::{ComponentInfo, components};
+pub use discovery::{CrawlOptions, CrawlResult, CrawledPage, official_page_handoff};
+pub use engine::{Engine, MirrorResult};
+pub use media::{MediaPreview, destination_for};
+pub use media_support::{MediaPack, MediaSupport, media_support};
+pub use model::*;
+#[cfg(feature = "plugins")]
+pub use plugin::{Plugin, install_plugin};
+pub use security::launch_inspection_worker;
+pub use storage::{POLICY, POLICY_VERSION, Settings, Store, safe_filename};
+pub use update::{UpdateManifest, verify_update};
