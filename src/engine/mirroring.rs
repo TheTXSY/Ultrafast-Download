@@ -232,6 +232,6 @@ fn document(path: &Path, title: &str, content: &str) -> Result<()> {
         security::mark_download(path)?;
     }
     #[cfg(unix)]
-    fs::File::open(parent)?.sync_all()?;
+    std::fs::File::open(parent)?.sync_all()?;
     Ok(())
 }

@@ -30,7 +30,7 @@ pub fn hardware(store: &Store) -> Hardware {
     if std::arch::is_aarch64_feature_detected!("neon") {
         simd.push("NEON");
     }
-    let mut hardware = Hardware {
+    let hardware = Hardware {
         os: std::env::consts::OS,
         arch: std::env::consts::ARCH,
         logical_cpus: std::thread::available_parallelism().map_or(1, usize::from),
@@ -42,7 +42,7 @@ pub fn hardware(store: &Store) -> Hardware {
         boost_recovery_available: false,
     };
     #[cfg(windows)]
-    win::describe(store, &mut hardware);
+    let hardware = win::describe(store, hardware);
     #[cfg(not(windows))]
     let _ = store;
     hardware
@@ -115,7 +115,7 @@ mod win {
         owner_pid: u32,
     }
 
-    pub fn describe(store: &Store, hardware: &mut Hardware) {
+    pub(super) fn describe(store: &Store, mut hardware: Hardware) -> Hardware {
         let mut memory = MEMORYSTATUSEX {
             dwLength: size_of::<MEMORYSTATUSEX>() as u32,
             ..Default::default()
@@ -128,6 +128,7 @@ mod win {
         let plan = active().ok();
         hardware.active_power_scheme = plan.map(|plan| format!("{plan:032x}"));
         hardware.boost_recovery_available = plan == Some(HIGH) && journal(store).exists();
+        hardware
     }
 
     pub fn request(store: &Store, seconds: u32) -> Result<()> {
