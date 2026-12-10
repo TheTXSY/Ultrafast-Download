@@ -2,21 +2,21 @@
 <html lang="zh-CN">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>发送到 UFD</title>
+<title data-i18n="sendToUfd"></title>
 <link rel="stylesheet" href="popup.css">
 <main>
-  <h1>UFD 下载</h1>
-  <label for="link">链接</label>
-  <input id="link" type="url" autocomplete="off" spellcheck="false" placeholder="网页或文件链接">
-  <button id="download" type="button">用 UFD 下载</button>
-  <details id="pairing"><summary>本机配对</summary>
-  <label for="token">配对码</label>
-  <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="从 UFD 的设置复制">
-  <button id="pair" class="secondary" type="button">记住本次配对码</button></details>
-  <button class="secondary" id="visual" type="button">在网页上框选素材</button>
-  <button class="secondary" id="scan" type="button">识别当前网页素材</button>
-  <button class="secondary" id="snapshot" type="button">保存当前网页供离线浏览</button>
-  <button class="secondary" id="send" type="button">导入链接</button>
+  <h1 data-i18n="popupTitle"></h1>
+  <label for="link" data-i18n="link"></label>
+  <input id="link" type="url" autocomplete="off" spellcheck="false" data-placeholder="linkPlaceholder">
+  <button id="download" type="button" data-i18n="downloadWithUfd"></button>
+  <details id="pairing"><summary data-i18n="pairing"></summary>
+  <label for="token" data-i18n="pairingCode"></label>
+  <input id="token" type="password" autocomplete="off" spellcheck="false" data-placeholder="copyFromSettings">
+  <button id="pair" class="secondary" type="button" data-i18n="savePairingCode"></button></details>
+  <button class="secondary" id="visual" type="button" data-i18n="selectOnPage"></button>
+  <button class="secondary" id="scan" type="button" data-i18n="scanPage"></button>
+  <button class="secondary" id="snapshot" type="button" data-i18n="saveOffline"></button>
+  <button class="secondary" id="send" type="button" data-i18n="importLink"></button>
   <p id="status" role="status"></p>
 </main>
 <script src="bridge-client.js"></script>

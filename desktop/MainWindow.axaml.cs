@@ -33,11 +33,11 @@ public partial class MainWindow : Window
     private string? source;
     private readonly HashSet<int> chosen = [];
     private string category = "all", queueFilter = "all";
-    private readonly TextBox link = new() { PlaceholderText = "粘贴网页、分享链接或文件地址", Classes = { "composer" } };
-    private readonly TextBox batchText = new() { AcceptsReturn = true, Height = 115, PlaceholderText = "每行粘贴一个链接" };
-    private readonly TextBox siteUrl = new() { PlaceholderText = "站点入口链接" };
-    private readonly TextBlock heroStatus = Text("准备就绪", 12, Teal);
-    private readonly NetworkDashboard network = new();
+    private readonly TextBox link = new() { PlaceholderText = T("粘贴网页、分享链接或文件地址"), Classes = { "composer" } };
+    private readonly TextBox batchText = new() { AcceptsReturn = true, Height = 115, PlaceholderText = T("每行粘贴一个链接") };
+    private readonly TextBox siteUrl = new() { PlaceholderText = T("站点入口链接") };
+    private readonly TextBlock heroStatus = Text(T("准备就绪"), 12, Teal);
+    private NetworkDashboard network = new();
     private readonly StackPanel taskList = Stack(6);
     private readonly TextBlock queueCount = Text("", 13, Muted);
     private readonly Button[] queueTabs = new Button[3];
@@ -68,52 +68,31 @@ public partial class MainWindow : Window
         Lens.RenderTransformOrigin = new RelativePoint(0, .5, RelativeUnit.Relative);
         Lens.RenderTransform = lensTransform;
         PageHost.RenderTransform = pagePosition;
-        string[] labels = ["下载", "素材", "采集", "设置"];
         string[] icons = ["download", "assets", "batch", "settings"];
-        for (int i = 0; i < labels.Length; i++)
+        for (int i = 0; i < icons.Length; i++)
         {
             int index = i;
-            var b = Button(labels[i], () => Navigate(index), "nav");
-            var name = Text(labels[i], 13, Brushes.White, true);
+            var b = Button("", () => Navigate(index), "nav");
+            var name = Text("", 13, Brushes.White, true);
             var glyph = Icon(icons[i], i == 0 ? Ink : Brushes.White, 15);
             b.Content = Row(6, glyph, name);
-            b.Width = 82;
-            ToolTip.SetTip(b, $"{labels[i]}  (Alt+{i + 1})");
+            b.Width = LensBase;
             navGlyphs.Add((Avalonia.Controls.Shapes.Path)((Canvas)((Viewbox)glyph).Child!).Children[0]);
             tabs.Add(b);
             tabLabels.Add(name);
             NavBar.Children.Add(b);
         }
-        SizeChanged += (_, e) =>
-        {
-            double width = e.NewSize.Width < 640 ? 46 : LensBase;
-            if (width == tabWidth)
-                return;
-            tabWidth = width;
-            int inset = width == LensBase ? 32 : 16;
-            Notice.Margin = new Thickness(inset, 0, inset, 4);
-            PageHost.Margin = new Thickness(inset, 10, inset, 24);
-            for (int i = 0; i < tabs.Count; i++)
-            {
-                tabs[i].Width = width;
-                tabLabels[i].IsVisible = width == LensBase;
-            }
-            ++motionGeneration;
-            PositionLens(Math.Max(0, page) * width, width);
-            PageHost.Opacity = 1;
-            pagePosition.Y = 0;
-        };
+        SizeChanged += (_, e) => ResizeTabs(e.NewSize.Width);
         Island.IsEnabled = false;
         Island.IsVisible = false;
-        foreach (var (name, icon, act) in new (string, string, Action)[] {
-            ("最小化","min",()=>WindowState=WindowState.Minimized),("最大化或还原","max",Maximize),("关闭窗口","close",Close) })
+        foreach (var (icon, act) in new (string, Action)[] {
+            ("min",()=>WindowState=WindowState.Minimized),("max",Maximize),("close",Close) })
         {
-            var b = Button(name, act, "flat");
+            var b = Button("", act, "flat");
             b.Content = Icon(icon, Muted, 16);
             b.Width = 37;
             b.Height = 40;
             b.Padding = new Thickness(0);
-            ToolTip.SetTip(b, name);
             WindowControls.Children.Add(b);
             if (icon == "max")
                 PropertyChanged += (_, change) =>
@@ -122,9 +101,12 @@ public partial class MainWindow : Window
                         return;
                     bool maximized = WindowState == WindowState.Maximized;
                     b.Content = Icon(maximized ? "restore" : "max", Muted, 16);
-                    ToolTip.SetTip(b, maximized ? "还原" : "最大化");
+                    var label = maximized ? T("还原") : T("最大化");
+                    ToolTip.SetTip(b, label);
+                    Avalonia.Automation.AutomationProperties.SetName(b, label);
                 };
         }
+        RefreshLanguage();
         Caption.PointerPressed += (_, e) =>
         {
             if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed || e.Source is Visual v && v.GetSelfAndVisualAncestors().Any(a => a is Button || a == Island))
@@ -165,13 +147,67 @@ public partial class MainWindow : Window
         };
     }
 
+    private void ResizeTabs(double windowWidth)
+    {
+        double fullWidth = Language == DefaultLanguage ? LensBase : 113;
+        bool compact = windowWidth > 0 && windowWidth < Math.Max(640, fullWidth * 4 + 275);
+        double width = compact ? 46 : fullWidth;
+        if (width == tabWidth)
+            return;
+        tabWidth = width;
+        int inset = compact ? 16 : 32;
+        Notice.Margin = new Thickness(inset, 0, inset, 4);
+        PageHost.Margin = new Thickness(inset, 10, inset, 24);
+        for (int i = 0; i < tabs.Count; i++)
+        {
+            tabs[i].Width = width;
+            tabLabels[i].IsVisible = !compact;
+        }
+        ++motionGeneration;
+        PositionLens(Math.Max(0, page) * width, width);
+        PageHost.Opacity = 1;
+        pagePosition.Y = 0;
+    }
+
+    private void RefreshLanguage()
+    {
+        string[] labels = [T("下载"), T("素材"), T("采集"), T("设置")];
+        for (int i = 0; i < tabs.Count; i++)
+        {
+            tabLabels[i].Text = labels[i];
+            Avalonia.Automation.AutomationProperties.SetName(tabs[i], labels[i]);
+            ToolTip.SetTip(tabs[i], $"{labels[i]}  (Alt+{i + 1})");
+        }
+        string[] windowLabels =
+            [T("最小化"), WindowState == WindowState.Maximized ? T("还原") : T("最大化"), T("关闭窗口")];
+        for (int i = 0; i < windowLabels.Length; i++)
+        {
+            ToolTip.SetTip(WindowControls.Children[i], windowLabels[i]);
+            Avalonia.Automation.AutomationProperties.SetName(WindowControls.Children[i], windowLabels[i]);
+        }
+        link.PlaceholderText = T("粘贴网页、分享链接或文件地址");
+        batchText.PlaceholderText = T("每行粘贴一个链接");
+        siteUrl.PlaceholderText = T("站点入口链接");
+        heroStatus.Text = T("准备就绪");
+        ShowQueue.Content = T("查看队列");
+        CancelSetup.Content = T("取消安装");
+        Dismiss.Content = T("关闭");
+        ToolTip.SetTip(Dismiss, T("关闭提示 (Esc)"));
+        EngineLabel.Text = T("正在连接");
+        Mode.Text = T("便携版 {0}", typeof(MainWindow).Assembly.GetName().Version?.ToString(3));
+        ResizeTabs(Bounds.Width);
+    }
+
     private async Task InitializeCore()
     {
         core.Start(dataDir);
-        var init = await core.Call("init") ?? throw new IOException("核心没有返回状态");
+        var init = await core.Call("init") ?? throw new IOException(T("核心没有返回状态"));
         root = Str(init, "root");
         folder = ShellPath(Str(init, "folder"));
         settings = init["settings"];
+        SetLanguage(Str(settings, "interface_language"));
+        RefreshLanguage();
+        network = new NetworkDashboard();
         mediaSupport = init["mediaSupport"];
         RefreshMotion();
         foreach (var record in (init["jobs"]?.AsArray() ?? []).Reverse())
@@ -185,37 +221,53 @@ public partial class MainWindow : Window
         else
             ShowPolicy(Str(init, "policy"), Str(init, "version"));
         if (init["warnings"] is JsonArray w && w.Count > 0)
-            Alert(w[0]?.ToString() ?? "部分任务无法读取");
+            Alert(w[0]?.ToString() ?? T("部分任务无法读取"));
     }
     private void ShowPolicy(string policy, string version)
     {
-        var sections = Stack(10);
+        var sections = Stack(10, Text(T("使用政策 v{0}", version), 19, Ink, true));
         foreach (var line in policy.Split('\n').Select(s => s.Trim()).Where(s => s.Length > 0 && !s.StartsWith('#')))
         {
             if (line.StartsWith("**") && line.IndexOf("**", 2, StringComparison.Ordinal) is var end && end > 2)
             {
-                sections.Children.Add(Stack(3, Text(line[2..end].TrimEnd('。'), 14, Ink, true), Text(line[(end + 2)..].Trim(), 14, Muted)));
+                sections.Children.Add(Stack(3, Text(T(line[2..end].TrimEnd('。')), 14, Ink, true), Text(T(line[(end + 2)..].Trim()), 14, Muted)));
             }
             else
-                sections.Children.Add(Text(line, 15, Muted));
+                sections.Children.Add(Text(T(line), 15, Muted));
         }
         var automatic = new CheckBox { Content = AutoSupportLabel, IsChecked = false, IsVisible = Capability("installable") && !Capability("portable_resolver") };
-        var agree = BusyButton("我同意，开始使用", "正在打开…", async () =>
+        var agree = BusyButton(T("我同意，开始使用"), T("正在打开…"), async () =>
         {
-            await core.Call("accept", new
+            PageHost.IsEnabled = false;
+            try
             {
-                version
-            });
-            accepted = true;
-            if (automatic.IsVisible && (automatic.IsChecked == true) != (settings?["auto_site_support"]?.GetValue<bool>() == true))
-                await Save(new
-                {
-                    auto_site_support = automatic.IsChecked == true
-                });
-            ShowStatus();
-            Navigate(0, false);
+                await core.Call("accept", new { version });
+                accepted = true;
+                if (automatic.IsVisible && (automatic.IsChecked == true) != (settings?["auto_site_support"]?.GetValue<bool>() == true))
+                    await Save(new { auto_site_support = automatic.IsChecked == true });
+                ShowStatus();
+                Navigate(0, false);
+            }
+            finally { PageHost.IsEnabled = ready; }
         }, "primary");
-        PageHost.Content = Stack(18, Header("欢迎使用 UFD", "使用前，请阅读本机下载与素材处理的使用政策。"), Card(sections), automatic, agree);
+        var languages = LanguageChooser(Language, async code =>
+        {
+            PageHost.IsEnabled = false;
+            try
+            {
+                await core.Call("language", new { interface_language = code });
+                settings!["interface_language"] = code;
+                SetLanguage(code);
+                RefreshLanguage();
+                network = new NetworkDashboard();
+                Notice.IsVisible = false;
+                ShowStatus();
+                ShowPolicy(policy, version);
+            }
+            finally { PageHost.IsEnabled = ready; }
+        });
+        PageHost.Content = Stack(18, Header(T("欢迎使用 UFD"), T("使用前，请阅读本机下载与素材处理的使用政策。")),
+            Card(languages), Card(sections), automatic, agree);
     }
     private void Navigate(int next, bool animate = true)
     {
@@ -297,9 +349,9 @@ public partial class MainWindow : Window
     }
     private void ShowStatus()
     {
-        EngineLabel.Text = ready ? "核心已连接" : "核心已断开";
+        EngineLabel.Text = ready ? T("核心已连接") : T("核心已断开");
         FolderButton.IsVisible = accepted && folder.Length > 0;
-        FolderButton.Content = "保存到   " + Path.GetFileName(Path.TrimEndingDirectorySeparator(folder));
+        FolderButton.Content = T("保存到   ") + Path.GetFileName(Path.TrimEndingDirectorySeparator(folder));
         ToolTip.SetTip(FolderButton, folder);
         string performance = Str(settings, "performance") switch
         {
@@ -307,7 +359,7 @@ public partial class MainWindow : Window
             "ultra-fast" => "UltraFast",
             _ => "Balanced"
         };
-        Mode.Text = performance + "   ·   " + (Str(settings, "security") == "enhanced" ? "加强安全" : "默认安全");
+        Mode.Text = performance + "   ·   " + (Str(settings, "security") == "enhanced" ? T("加强安全") : T("默认安全"));
     }
     private void OnNotification(string name, JsonNode? value)
     {
@@ -357,13 +409,13 @@ public partial class MainWindow : Window
                 SetDiscovery(value["page"], Str(value, "url"), value["visual"]);
                 break;
             case "snapshot-started":
-                Alert("正在保存浏览器网页快照…", false);
+                Alert(T("正在保存浏览器网页快照…"), false);
                 break;
             case "snapshot-complete":
-                Alert($"离线网页已保存 · {Str(value, "index")}", false);
+                Alert(T("离线网页已保存 · {0}", Str(value, "index")), false);
                 break;
             case "snapshot-error":
-                Alert($"网页快照保存失败 · {value}");
+                Alert(T("网页快照保存失败 · {0}", value));
                 break;
         }
     }
@@ -403,7 +455,7 @@ public partial class MainWindow : Window
     {
         if (closing)
             return;
-        NoticeText.Text = message;
+        NoticeText.Text = T(message);
         ShowQueue.IsVisible = queue;
         CancelSetup.IsVisible = false;
         Notice.Background = Brush.Parse(error ? "#F7EAE0" : "#E2EFEB");
@@ -424,7 +476,7 @@ public partial class MainWindow : Window
     private static async Task OpenFolder(string path)
     {
         if (!Directory.Exists(path))
-            throw new DirectoryNotFoundException("目录不存在");
+            throw new DirectoryNotFoundException(T("目录不存在"));
         var item = ShellPath(Path.GetFullPath(path));
         var info = OperatingSystem.IsWindows() ? new ProcessStartInfo("explorer.exe") : new ProcessStartInfo(OperatingSystem.IsMacOS() ? "open" : "xdg-open");
         info.UseShellExecute = false;

@@ -27,9 +27,9 @@
         <ScrollViewer Grid.Column="1" MaxHeight="84" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
           <TextBlock x:Name="NoticeText" TextWrapping="Wrap" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
         </ScrollViewer>
-        <Button x:Name="ShowQueue" Grid.Column="2" Classes="action selected" MinHeight="36" Content="查看队列" IsVisible="False" Padding="10,4"/>
-        <Button x:Name="CancelSetup" Grid.Column="3" Classes="action selected" MinHeight="36" Content="取消安装" IsVisible="False" Padding="10,4"/>
-        <Button x:Name="Dismiss" Grid.Column="4" Classes="action flat" MinHeight="36" Content="关闭" Padding="9,3" ToolTip.Tip="关闭提示 (Esc)"/>
+        <Button x:Name="ShowQueue" Grid.Column="2" Classes="action selected" MinHeight="36" IsVisible="False" Padding="10,4"/>
+        <Button x:Name="CancelSetup" Grid.Column="3" Classes="action selected" MinHeight="36" IsVisible="False" Padding="10,4"/>
+        <Button x:Name="Dismiss" Grid.Column="4" Classes="action flat" MinHeight="36" Padding="9,3"/>
       </Grid>
     </Border>
     <ScrollViewer x:Name="Scroll" Grid.Row="2" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
@@ -41,10 +41,10 @@
       <Grid ColumnDefinitions="Auto,*,Auto">
         <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
           <Ellipse x:Name="Led" Width="6" Height="6" Fill="#598D80"/>
-          <TextBlock x:Name="EngineLabel" Classes="muted" FontSize="12" Text="正在连接"/>
+          <TextBlock x:Name="EngineLabel" Classes="muted" FontSize="12"/>
         </StackPanel>
         <Button x:Name="FolderButton" Grid.Column="1" Classes="action flat" MinHeight="34" HorizontalAlignment="Center" Padding="10,3" FontSize="12" IsVisible="False"/>
-        <TextBlock x:Name="Mode" Grid.Column="2" Classes="muted" VerticalAlignment="Center" FontSize="12" Text="便携版  0.3.3"/>
+        <TextBlock x:Name="Mode" Grid.Column="2" Classes="muted" VerticalAlignment="Center" FontSize="12"/>
       </Grid>
     </Border>
   </Grid>

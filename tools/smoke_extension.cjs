@@ -68,6 +68,9 @@ browser.stdio[4].on("data", chunk => {
       if (!ready) await delay(100);
     }
     if (!ready) throw new Error("Extension popup did not load");
+    const label = await evaluate("document.getElementById('download').textContent");
+    if (label !== await evaluate("chrome.i18n.getMessage('downloadWithUfd')") || !label)
+      throw new Error("The popup did not load its localized Download button.");
     await evaluate("document.getElementById('link').value=" + JSON.stringify(address) +
       ";document.getElementById('token').value=" + JSON.stringify(code) +
       ";document.getElementById('download').click();void 0");
@@ -76,7 +79,8 @@ browser.stdio[4].on("data", chunk => {
       await delay(100);
     }
     const status = await evaluate("document.getElementById('status').textContent");
-    if (!status?.includes("UFD 已接收")) throw new Error("Extension did not complete handoff: " + status);
+    if (status !== await evaluate("chrome.i18n.getMessage('downloadReceived')") || !status)
+      throw new Error("Extension did not complete handoff: " + status);
     console.log("PASS packaged browser popup handed a file URL to the paired desktop");
     if (snapshotPage) {
       const page = await call("Target.createTarget", {url: snapshotPage});
@@ -91,7 +95,8 @@ browser.stdio[4].on("data", chunk => {
       await evaluate(`activeTab = async () => (await chrome.tabs.query({})).find(t => t.url === ${JSON.stringify(snapshotPage)}); document.getElementById('snapshot').click(); void 0`);
       for (let i = 0; i < 65 && await evaluate("busy"); i++) await delay(100);
       const ready = await evaluate("document.getElementById('status').textContent");
-      if (!ready?.includes("已收到快照")) throw new Error("Rendered page did not reach UFD: " + ready);
+      if (ready !== await evaluate("chrome.i18n.getMessage('snapshotReceived')") || !ready)
+        throw new Error("Rendered page did not reach UFD: " + ready);
       console.log("PASS Chromium extension captured an asynchronous, open-shadow DOM with the snapshot button");
       const downloads = path.join(outputDirectory, "Downloads", "网页快照");
       let local;

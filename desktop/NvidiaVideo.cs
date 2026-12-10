@@ -13,12 +13,12 @@ public partial class MainWindow
     private async Task SuperResolve(JobRow row)
     {
         if (row.Phase != "complete" || !File.Exists(row.File))
-            throw new IOException("请先完成视频下载。");
+            throw new IOException(T("请先完成视频下载。"));
         if (installerBusy)
-            throw new IOException("媒体组件正在安装，请稍后再试。");
+            throw new IOException(T("媒体组件正在安装，请稍后再试。"));
         var system = Environment.GetFolderPath(Environment.SpecialFolder.System);
         if (!File.Exists(Path.Combine(system, "nvcuda.dll")))
-            throw new IOException("请先安装支持 RTX Video 的 NVIDIA 显卡驱动。");
+            throw new IOException(T("请先安装支持 RTX Video 的 NVIDIA 显卡驱动。"));
 
         var options = new NvidiaOptions(settings?["nvidia_vsr"]);
         bool needsEncoder = !Capability("nvidia_vsr");
@@ -27,7 +27,7 @@ public partial class MainWindow
             + (needsProbe ? mediaSupport?["processing_bytes"]?.GetValue<double>() ?? 0 : 0);
         var dialog = new Window
         {
-            Title = "NVIDIA RTX 超分辨率",
+            Title = T("NVIDIA RTX 超分辨率"),
             Width = 510,
             SizeToContent = SizeToContent.Height,
             CanResize = false,
@@ -35,16 +35,16 @@ public partial class MainWindow
             FontFamily = FontFamily
         };
         dialog.Classes.Set("motion", !reduceMotion);
-        var start = Button(installBytes > 0 ? "启用组件并开始" : "开始超分", () => dialog.Close(true), "primary");
+        var start = Button(installBytes > 0 ? T("启用组件并开始") : T("开始超分"), () => dialog.Close(true), "primary");
         start.IsDefault = true;
-        var cancel = Button("取消", () => dialog.Close(false), "flat");
+        var cancel = Button(T("取消"), () => dialog.Close(false), "flat");
         cancel.IsCancel = true;
         var form = Stack(11,
             Text(Path.GetFileName(row.File), 17, Ink, true),
-            Text("保留原片和音轨，另存为 MKV。输出保持画面比例，最高到 4K。", 13, Muted),
+            Text(T("保留原片和音轨，另存为 MKV。输出保持画面比例，最高到 4K。"), 13, Muted),
             options.View);
         if (installBytes > 0)
-            form.Children.Add(Text($"首次需要下载并校验 {Bytes(installBytes)} 的可选组件。", 13, Muted));
+            form.Children.Add(Text(T("首次需要下载并校验 {0} 的可选组件。", Bytes(installBytes)), 13, Muted));
         form.Children.Add(Actions(start, cancel));
         dialog.Content = new ScrollViewer
         {
@@ -56,7 +56,7 @@ public partial class MainWindow
 
         if (needsEncoder || needsProbe)
         {
-            Alert("正在准备 NVIDIA 超分辨率组件…", false);
+            Alert(T("正在准备 NVIDIA 超分辨率组件…"), false);
             CancelSetup.IsVisible = true;
             void ShowInstallProgress()
             {
@@ -89,16 +89,16 @@ public partial class MainWindow
             ["title"] = Path.GetFileName(row.File),
             ["kind"] = "video"
         }, action);
-        Alert("已加入 NVIDIA 超分辨率任务。", false, true);
+        Alert(T("已加入 NVIDIA 超分辨率任务。"), false, true);
     }
 
     private Control NvidiaDefaults()
     {
         var options = new NvidiaOptions(settings?["nvidia_vsr"]);
-        return Card(Stack(11, Text("NVIDIA RTX 超分辨率默认值", 19, Ink, true),
-            Text("打开单个视频的超分辨率时会自动带入这些值。", 13, Muted),
+        return Card(Stack(11, Text(T("NVIDIA RTX 超分辨率默认值"), 19, Ink, true),
+            Text(T("打开单个视频的超分辨率时会自动带入这些值。"), 13, Muted),
             options.View,
-            BusyButton("保存 RTX 默认值", "正在保存…", () => Save(new { nvidia_vsr = options.Value() }), "primary")));
+            BusyButton(T("保存 RTX 默认值"), T("正在保存…"), () => Save(new { nvidia_vsr = options.Value() }), "primary")));
     }
 
     private sealed class NvidiaOptions
@@ -111,23 +111,23 @@ public partial class MainWindow
         {
             var size = defaults?["size"];
             int choice = Str(size, "kind") == "fit" ? 3 : Math.Clamp((size?["factor"]?.GetValue<int>() ?? 2) - 2, 0, 2);
-            sizing = Options("输出尺寸", ["2×", "3×", "4×", "目标分辨率"], choice);
+            sizing = Options(T("输出尺寸"), ["2×", "3×", "4×", T("目标分辨率")], choice);
             width = new NumericUpDown { Minimum = 2, Maximum = 3840, Value = size?["width"]?.GetValue<int>() ?? 1920, Increment = 2, Width = 120 };
             height = new NumericUpDown { Minimum = 2, Maximum = 3840, Value = size?["height"]?.GetValue<int>() ?? 1080, Increment = 2, Width = 120 };
-            AutomationProperties.SetName(width, "目标宽度");
-            AutomationProperties.SetName(height, "目标高度");
+            AutomationProperties.SetName(width, T("目标宽度"));
+            AutomationProperties.SetName(height, T("目标高度"));
             var dimensions = Row(8, width, Text("×"), height);
             dimensions.IsVisible = choice == 3;
             sizing.SelectionChanged += (_, _) => dimensions.IsVisible = sizing.SelectedIndex == 3;
             int speed = Str(defaults, "mode") switch { "lite" => 0, "boosted" => 2, _ => 1 };
-            mode = Options("处理速度", ["轻量 · 限速 24 fps", "平衡 · 限速 60 fps", "Boosted · 无软件限速"], speed);
-            model = Options("RTX 模型", ["质量 4（推荐）", "质量 3"], Str(defaults, "model") == "quality3" ? 1 : 0);
-            quality = Options("编码画质", ["高画质", "更高画质"], Str(defaults, "quality") == "maximum" ? 1 : 0);
-            View = Stack(9, Columns("86,*", Text("输出尺寸"), sizing), dimensions,
-                Columns("86,*", Text("处理速度"), mode),
-                Text("速度上限只控制处理速度，沿用原片的帧时间。", 12, Muted),
-                Columns("86,*", Text("RTX 模型"), model),
-                Columns("86,*", Text("编码画质"), quality));
+            mode = Options(T("处理速度"), [T("轻量 · 限速 24 fps"), T("平衡 · 限速 60 fps"), T("Boosted · 无软件限速")], speed);
+            model = Options(T("RTX 模型"), [T("质量 4（推荐）"), T("质量 3")], Str(defaults, "model") == "quality3" ? 1 : 0);
+            quality = Options(T("编码画质"), [T("高画质"), T("更高画质")], Str(defaults, "quality") == "maximum" ? 1 : 0);
+            View = Stack(9, Columns("86,*", Text(T("输出尺寸")), sizing), dimensions,
+                Columns("86,*", Text(T("处理速度")), mode),
+                Text(T("速度上限只控制处理速度，沿用原片的帧时间。"), 12, Muted),
+                Columns("86,*", Text(T("RTX 模型")), model),
+                Columns("86,*", Text(T("编码画质")), quality));
         }
 
         public JsonObject Value() => new()

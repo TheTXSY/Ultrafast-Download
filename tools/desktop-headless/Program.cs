@@ -44,9 +44,11 @@ public sealed partial class SmokeApp : App
             try
             {
                 if (args.Contains("--live-native"))
-                    await CheckLiveNative(window, fixture, data, args.Contains("--live-stream"));
+                    await CheckLiveNative(window, fixture, data, args.Contains("--live-stream"), args.Contains("--check-languages"));
                 else if (args.Contains("--check-removed-job"))
                     await CheckRemovedJob(window, data);
+                else if (args.Contains("--check-languages"))
+                    await CheckLanguages(window, fixture, data, args.Contains("--check-language-restart"));
                 else
                 {
                     await Exercise(window, fixture, data);
@@ -64,6 +66,59 @@ public sealed partial class SmokeApp : App
             }
             window.Close();
         };
+    }
+
+    private static async Task CheckLanguages(Window window, string fixture, string data, bool restarted)
+    {
+        Task<T> Find<T>(string name) where T : Control => Until(() =>
+            window.GetVisualDescendants().OfType<T>().FirstOrDefault(control => control.IsEffectivelyVisible &&
+                (AutomationProperties.GetName(control) == name || (control is TextBlock label && label.Text == name) ||
+                    (control is Button button && Equals(button.Content, name)))), name);
+        async Task Press(string name) => await Click(window, await Find<Button>(name), verifyPaint: false);
+        if (restarted)
+        {
+            await Find<TextBlock>("Download workspace");
+            await Find<TextBlock>("Completed");
+            await Press("Settings");
+            await Press("Appearance and storage");
+            Require((await Find<Button>("English")).Classes.Contains("selected"), "English was not persisted.");
+            Console.WriteLine("PASS restarted in English with the completed French-session download.");
+            return;
+        }
+
+        await Press("English");
+        await Find<TextBlock>("Usage policy v1");
+        window.Width = 565;
+        await Press("Français");
+        await Find<TextBlock>("Conditions d’utilisation v1");
+        Require(!window.FindControl<Border>("Island")!.IsVisible, "Selecting a language accepted the policy.");
+        await Press("J’accepte, ouvrir UFD");
+        await Find<TextBlock>("Espace de téléchargement");
+        await Find<TextBlock>("Activité réseau");
+        await Press("Paramètres");
+        var scanners = await Until(() => window.GetVisualDescendants().OfType<Expander>()
+            .FirstOrDefault(item => Equals(item.Header, "Analyse antivirus et autorisations de session") &&
+                item.IsEffectivelyVisible), "localized permissions");
+        await Click(window, scanners, verifyPaint: false);
+        await Click(window, await Find<CheckBox>("Autoriser l’accès au réseau local pour cette session"), verifyPaint: false);
+        await Press("Transferts");
+        var input = await Until(() => window.GetVisualDescendants().OfType<TextBox>()
+            .FirstOrDefault(control => AutomationProperties.GetAutomationId(control) == "ufd-link"), "localized link input");
+        Require(input.PlaceholderText == "Coller un lien de page, de partage ou de fichier", "French link prompt was missing.");
+        input.Text = fixture;
+        await Press("Rechercher les médias");
+        await Find<TextBlock>("Sélection des médias");
+        await Press("Audio");
+        await Click(window, await Find<CheckBox>("theme.wav"), verifyPaint: false);
+        await Press("Télécharger la sélection");
+        await Press("Voir la file");
+        await Find<TextBlock>("Terminé");
+        await Press("Paramètres");
+        await Press("Apparence et stockage");
+        await Find<TextBlock>("Langue de l’interface");
+        await Press("English");
+        await Find<TextBlock>("Langue enregistrée. Elle s’appliquera au prochain démarrage d’UFD.");
+        Console.WriteLine("PASS English and French policies, compact French UI, asset selection, download and language change.");
     }
 
     private static async Task CheckVisual(Window window, string fixture, string data, string[] args)

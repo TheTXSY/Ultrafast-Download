@@ -1,6 +1,10 @@
 // Runs only when the user chooses the picker in the extension popup.
 (() => {
   const embedded = globalThis.ufdEmbeddedPicker === true;
+  const tr = (key, fallback, count) => (embedded
+    ? globalThis.ufdPickerMessages?.[key]?.message || fallback
+    : globalThis.chrome?.i18n?.getMessage(key) || fallback
+  ).replace("{0}", count ?? "");
   globalThis.ufdClosePicker?.();
   const host = document.createElement("div");
   host.style.cssText = "all:initial!important;position:fixed!important;inset:0!important;z-index:2147483647!important;pointer-events:none!important";
@@ -67,20 +71,20 @@
   const marks = make("div", "marks", outlines);
   make("div", "area", outlines, {hidden:""});
   const frame = make("div", "frame", outlines, {hidden:""});
-  const dock = make("div", "dock", root, {role:"toolbar", "aria-label":"UFD 网页框选"});
-  const media = make("div", "media", dock, {role:"group", "aria-label":"视频保存方式", hidden:""});
-  make("span", "media-title", media, {}, "视频");
-  button(media, "original", "完整视频", {"aria-pressed":"true"});
-  button(media, "original-audio", "原声", {"aria-pressed":"false"});
-  button(media, "clip", "截取片段", {"aria-pressed":"false", title:"在 UFD 中选择片段起止时间"});
+  const dock = make("div", "dock", root, {role:"toolbar", "aria-label":tr("pickerTitle", "UFD 网页框选")});
+  const media = make("div", "media", dock, {role:"group", "aria-label":tr("videoSaveMode", "视频保存方式"), hidden:""});
+  make("span", "media-title", media, {}, tr("video", "视频"));
+  button(media, "original", tr("fullVideo", "完整视频"), {"aria-pressed":"true"});
+  button(media, "original-audio", tr("originalAudio", "原声"), {"aria-pressed":"false"});
+  button(media, "clip", tr("videoClip", "截取片段"), {"aria-pressed":"false", title:tr("clipInUfd", "在 UFD 中选择片段起止时间")});
   const modes = make("div", "switch", dock);
-  button(modes, "browse", "浏览", {"aria-pressed":"false"});
-  button(modes, "select", "框选", {"aria-pressed":"true"});
-  const status = make("span", "status", dock, {role:"status"}, "在页面拖出选框");
-  button(dock, "clear", "清空");
+  button(modes, "browse", tr("browse", "浏览"), {"aria-pressed":"false"});
+  button(modes, "select", tr("selectArea", "框选"), {"aria-pressed":"true"});
+  const status = make("span", "status", dock, {role:"status"}, tr("dragBox", "在页面拖出选框"));
+  button(dock, "clear", tr("clear", "清空"));
   if (!embedded) {
-    button(dock, "send", "发送到 UFD", {title:"把当前可见画面和素材发送到配对的 UFD"});
-    button(dock, "quit", "×", {"aria-label":"退出框选", title:"退出框选 (Esc)"});
+    button(dock, "send", tr("sendToUfd", "发送到 UFD"), {title:tr("sendSelection", "把当前可见画面和素材发送到配对的 UFD")});
+    button(dock, "quit", "×", {"aria-label":tr("quitSelection", "退出框选"), title:tr("quitShortcut", "退出框选 (Esc)")});
   }
   document.documentElement.append(host);
 
@@ -160,7 +164,7 @@
     marks.replaceChildren(...outlines);
   }
   function report(message, error = false) {
-    status.textContent = message || (selected.size ? `已选 ${selected.size} 项` : area ? "已圈出画面" : browsing ? "可滚动和播放网页" : "在页面拖出选框");
+    status.textContent = message || (selected.size ? tr("selectedCount", "已选 {0} 项", selected.size) : area ? tr("areaSelected", "已圈出画面") : browsing ? tr("scrollAndPlay", "可滚动和播放网页") : tr("dragBox", "在页面拖出选框"));
     status.toggleAttribute("data-error", error);
     get("clear").disabled = selected.size === 0 && !area;
     get("area").hidden = !area || browsing;
@@ -168,7 +172,7 @@
     const asset = selected.get(mediaFocus);
     get("media").hidden = !asset;
     if (asset) {
-      const title = asset.name || "选中视频";
+      const title = asset.name || tr("selectedVideo", "选中视频");
       get("media-title").textContent = title;
       get("media-title").title = title;
       for (const id of formatIds) get(id).setAttribute("aria-pressed", (formats.get(mediaFocus) || "original") === id);
@@ -241,7 +245,7 @@
     }
     cancelDrag();
     refresh();
-    report(full ? `已选满 ${limit} 项` : undefined);
+    report(full ? tr("selectionLimit", "已选满 {0} 项", limit) : undefined);
   });
   surface.addEventListener("lostpointercapture", cancelDrag);
   surface.addEventListener("pointercancel", cancelDrag);
@@ -260,7 +264,7 @@
       if (!event.isTrusted || sending || !selected.has(mediaFocus)) return;
       if (id === "original") formats.delete(mediaFocus);
       else formats.set(mediaFocus, id);
-      report(id === "clip" ? "到 UFD 后可设定起止时间" : undefined);
+      report(id === "clip" ? tr("clipTimes", "到 UFD 后可设定起止时间") : undefined);
     });
   }
   function read(additional = []) {
@@ -275,7 +279,7 @@
       remaining -= size;
     }
     if ([...selected.keys()].some(url => !kept.has(url)))
-      throw new Error("所选素材的链接太长，请减少选择后重试。");
+      throw new Error(tr("selectionTooLarge", "所选素材的链接太长，请减少选择后重试。"));
     page.assets = [...kept.values()].map(({asset}) => asset);
     return {
       page, width, height, area,
@@ -321,10 +325,10 @@
         const painted = () => new Promise(resolve => requestAnimationFrame(resolve));
         await Promise.race([
           (async () => { await painted(); await painted(); })(),
-          new Promise((_, reject) => setTimeout(() => reject(new Error("请保持当前网页可见，再发送一次。")), 800))
+          new Promise((_, reject) => setTimeout(() => reject(new Error(tr("keepPageVisible", "请保持当前网页可见，再发送一次。"))), 800))
         ]);
         const result = await chrome.runtime.sendMessage({type:"ufd-visual-page", ...read()});
-        if (!result?.ok) throw new Error(result?.error || "发送失败，请重试。");
+        if (!result?.ok) throw new Error(result?.error || tr("sendFailed", "发送失败，请重试。"));
         close();
       } catch (error) {
         host.style.removeProperty("visibility");

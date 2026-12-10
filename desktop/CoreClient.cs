@@ -34,7 +34,7 @@ internal sealed class CoreClient
             info.ArgumentList.Add(Path.GetFullPath(directory));
         }
         info.ArgumentList.Add("desktop-session");
-        process = Process.Start(info) ?? throw new IOException("下载核心启动失败");
+        process = Process.Start(info) ?? throw new IOException(T("下载核心启动失败"));
         _ = ReadLoop(process);
     }
 
@@ -42,7 +42,7 @@ internal sealed class CoreClient
     {
         var child = process;
         if (closing || child == null || child.HasExited)
-            throw new IOException("下载核心未连接");
+            throw new IOException(T("下载核心未连接"));
         var id = Interlocked.Increment(ref sequence);
         var packet = JsonSerializer.SerializeToNode(args) as JsonObject ?? new JsonObject();
         packet["op"] = op;
@@ -64,7 +64,7 @@ internal sealed class CoreClient
 
     private async Task ReadLoop(Process child)
     {
-        string problem = "下载核心已退出";
+        string problem = T("下载核心已退出");
         try
         {
             while (await child.StandardOutput.ReadLineAsync().ConfigureAwait(false) is { } line)

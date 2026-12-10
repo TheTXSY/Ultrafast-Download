@@ -41,6 +41,13 @@ try {
     $extension = Join-Path $package 'browser-extension'
     New-Item -ItemType Directory -Path $extension -Force | Out-Null
     foreach ($file in (Get-ChildItem -LiteralPath 'browser-extension' -File)) { Copy-Item -LiteralPath $file.FullName -Destination $extension -Force }
+    $extensionLocales = foreach ($locale in @('zh_CN', 'en', 'fr')) {
+        $relative = "browser-extension/_locales/$locale/messages.json"
+        $destination = Join-Path $package $relative
+        New-Item -ItemType Directory -Path (Split-Path -Parent $destination) -Force | Out-Null
+        Copy-Item -LiteralPath $relative -Destination $destination -Force
+        $relative
+    }
 
     $metadataArgs = @('metadata', '--locked', '--format-version', '1', '--filter-platform', $hostTriple)
     if ($Offline) { $metadataArgs += '--offline' }
@@ -150,6 +157,7 @@ try {
     $allowed += "ufd-cli$executableSuffix"
     if ($executableSuffix) { $allowed += 'ufd-boost.exe' }
     $allowed += @(Get-ChildItem -LiteralPath 'browser-extension' -File | ForEach-Object { 'browser-extension/' + $_.Name })
+    $allowed += $extensionLocales
     $files = $allowed | Sort-Object
     $lines = foreach ($relative in $files | Where-Object { $_ -ne 'SHA256SUMS' }) {
         $hash = (Get-FileHash -LiteralPath (Join-Path $package $relative) -Algorithm SHA256).Hash.ToLowerInvariant()

@@ -13,11 +13,11 @@ public partial class MainWindow
     private async Task ShowMediaPreview(string title, Func<decimal, Task<JsonNode?>> request, string release)
     {
         if (!Capability("processing"))
-            throw new IOException("请先在「设置 → 组件与连接」启用转码与剪辑组件。");
+            throw new IOException(T("请先在「设置 → 组件与连接」启用转码与剪辑组件。"));
 
         var dialog = new Window
         {
-            Title = "视频预览",
+            Title = T("视频预览"),
             Width = 900,
             Height = 650,
             MinWidth = 480,
@@ -30,20 +30,20 @@ public partial class MainWindow
         {
             Minimum = 0, Maximum = 0, Value = 0, Width = 126, Increment = .1m, FormatString = "0.###"
         };
-        AutomationProperties.SetName(position, "预览时间（秒）");
+        AutomationProperties.SetName(position, T("预览时间（秒）"));
         var status = Text("", 13, Muted);
         AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
         var frame = new Image { MaxHeight = 460, Stretch = Stretch.Uniform };
         var original = new Image { MaxHeight = 460, Stretch = Stretch.Uniform };
-        AutomationProperties.SetName(frame, "预览画面");
-        AutomationProperties.SetName(original, "原片画面");
-        var sourcePanel = Stack(5, Text("原片", 13, Muted, true), original);
-        var processedLabel = Text("超分结果", 13, Muted, true);
+        AutomationProperties.SetName(frame, T("预览画面"));
+        AutomationProperties.SetName(original, T("原片画面"));
+        var sourcePanel = Stack(5, Text(T("原片"), 13, Muted, true), original);
+        var processedLabel = Text(T("超分结果"), 13, Muted, true);
         var frames = Stack(0);
         frames.Children.Add(frame);
-        var read = Button("查看此帧", () => { }, "primary");
-        var close = Button("关闭预览", () => dialog.Close(), "flat");
-        var timeLabel = Text("时间（秒）");
+        var read = Button(T("查看此帧"), () => { }, "primary");
+        var close = Button(T("关闭预览"), () => dialog.Close(), "flat");
+        var timeLabel = Text(T("时间（秒）"));
         var partial = false;
         var closed = false;
         var comparing = false;
@@ -64,10 +64,10 @@ public partial class MainWindow
         {
             read.IsEnabled = false;
             position.IsEnabled = false;
-            status.Text = "正在读取画面…";
+            status.Text = T("正在读取画面…");
             try
             {
-                var result = await request(position.Value ?? 0) ?? throw new IOException("预览没有返回画面。");
+                var result = await request(position.Value ?? 0) ?? throw new IOException(T("预览没有返回画面。"));
                 if (closed)
                     return;
                 partial = result["partial"]?.GetValue<bool>() == true;
@@ -87,7 +87,7 @@ public partial class MainWindow
                         comparing = true;
                     }
                 }
-                status.Text = partial ? "开头画面 · 已限量载入" : $"时长 {duration:0.###} 秒";
+                status.Text = partial ? T("开头画面 · 已限量载入") : T("时长 {0:0.###} 秒", duration);
             }
             catch (Exception error)
             {

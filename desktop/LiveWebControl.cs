@@ -13,7 +13,9 @@ namespace Ufd.Desktop;
 internal sealed class LiveWebControl : NativeControlHost
 {
     private static readonly Lazy<string> PickerCode = new(() =>
-        $"globalThis.ufdEmbeddedPicker = true;\n{Script("Ufd.PageAssets.js")}\n{Script("Ufd.VisualPicker.js")}");
+        $"{Script("Ufd.PageAssets.js")}\n{Script("Ufd.VisualPicker.js")}");
+    private readonly string pickerCode =
+        $"globalThis.ufdEmbeddedPicker = true;\nglobalThis.ufdPickerMessages = {ExtensionMessages()};\n{PickerCode.Value}";
     private readonly string data;
     private readonly Func<bool> allowLocal;
     private readonly TaskCompletionSource handleReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -57,7 +59,7 @@ internal sealed class LiveWebControl : NativeControlHost
     {
         native = CreateWindowExW(0, "Static", "", 0x46000000, 0, 0, 1, 1, parent.Handle, 0, 0, 0);
         if (native == 0)
-            throw new IOException("无法创建内嵌网页窗口。");
+            throw new IOException(T("无法创建内嵌网页窗口。"));
         handleReady.TrySetResult();
         return new PlatformHandle(native, "HWND");
     }
@@ -73,14 +75,14 @@ internal sealed class LiveWebControl : NativeControlHost
     public async Task NavigateAsync(Uri uri)
     {
         if (!CanNavigate(uri.AbsoluteUri))
-            throw new IOException("请输入可访问的 HTTP 或 HTTPS 网页。访问局域网须在设置中开启本次会话权限。");
+            throw new IOException(T("请输入可访问的 HTTP 或 HTTPS 网页。访问局域网须在设置中开启本次会话权限。"));
         try
         {
             await (starting ??= Start());
         }
         catch (WebView2RuntimeNotFoundException ex)
         {
-            throw new IOException("系统未安装 Microsoft Edge WebView2 Runtime，安装后可在 UFD 内打开网页。", ex);
+            throw new IOException(T("系统未安装 Microsoft Edge WebView2 Runtime，安装后可在 UFD 内打开网页。"), ex);
         }
         catch
         {
@@ -127,14 +129,14 @@ internal sealed class LiveWebControl : NativeControlHost
             var url = e.DownloadOperation.Uri;
             if (disposed || world == 0 || url.Length > 8192 || !CanNavigate(url))
             {
-                Changed?.Invoke("当前附件没有可单独保存的网页地址。");
+                Changed?.Invoke(T("当前附件没有可单独保存的网页地址。"));
                 return;
             }
             if (attachments.Count == 24 && !attachments.ContainsKey(url))
                 attachments.Remove(attachments.Keys.First());
             var name = Path.GetFileName(e.ResultFilePath);
             attachments[url] = (name ?? "").Trim();
-            Changed?.Invoke("网页附件已找到，可在「素材列表」中选择。");
+            Changed?.Invoke(T("网页附件已找到，可在「素材列表」中选择。"));
         };
         web.LaunchingExternalUriScheme += (_, e) => e.Cancel = true;
         web.NewWindowRequested += (_, e) =>
@@ -148,11 +150,11 @@ internal sealed class LiveWebControl : NativeControlHost
             if (!CanNavigate(e.Uri))
             {
                 e.Cancel = true;
-                Changed?.Invoke("当前地址无法在网页预览中打开。");
+                Changed?.Invoke(T("当前地址无法在网页预览中打开。"));
                 return;
             }
             navigation = e.NavigationId;
-            Changed?.Invoke("正在载入网页…");
+            Changed?.Invoke(T("正在载入网页…"));
         };
         web.SourceChanged += (_, e) =>
         {
@@ -174,12 +176,12 @@ internal sealed class LiveWebControl : NativeControlHost
             if (!e.IsSuccess)
             {
                 if (e.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled)
-                    Changed?.Invoke($"网页载入失败 · {e.WebErrorStatus}");
+                    Changed?.Invoke(T("网页载入失败 · {0}", e.WebErrorStatus));
                 return;
             }
             if (world != 0)
             {
-                Changed?.Invoke("网页已打开");
+                Changed?.Invoke(T("网页已打开"));
                 return;
             }
             try
@@ -192,25 +194,25 @@ internal sealed class LiveWebControl : NativeControlHost
                     JsonSerializer.Serialize(new { frameId, worldName = "UFD materials" })))!["executionContextId"]!.GetValue<int>();
                 if (ticket != revision || disposed)
                     return;
-                await Evaluate(web, context, PickerCode.Value);
+                await Evaluate(web, context, pickerCode);
                 if (ticket == revision && !disposed)
                 {
                     world = context;
-                    Changed?.Invoke("网页已打开");
+                    Changed?.Invoke(T("网页已打开"));
                     PickerLoaded?.Invoke();
                 }
             }
             catch (Exception error)
             {
                 if (ticket == revision && !disposed)
-                    Changed?.Invoke($"网页已打开，框选暂不可用 · {error.Message}");
+                    Changed?.Invoke(T("网页已打开，框选暂不可用 · {0}", error.Message));
             }
         };
         web.ProcessFailed += (_, _) =>
         {
             ++revision;
             world = 0;
-            Changed?.Invoke("网页进程已停止，可刷新或关闭预览后重试。");
+            Changed?.Invoke(T("网页进程已停止，可刷新或关闭预览后重试。"));
         };
     }
 
@@ -219,11 +221,11 @@ internal sealed class LiveWebControl : NativeControlHost
         var web = Web;
         var context = world;
         if (web == null || context == 0)
-            throw new IOException("请等网页载入后再框选。");
+            throw new IOException(T("请等网页载入后再框选。"));
         int ticket = revision;
         var result = await Evaluate(web, context, $"globalThis.ufdLivePicker.{call}");
         if (disposed || ticket != revision)
-            throw new IOException("网页已切换，请在当前画面重新选择。");
+            throw new IOException(T("网页已切换，请在当前画面重新选择。"));
         return result;
     }
 
@@ -243,7 +245,7 @@ internal sealed class LiveWebControl : NativeControlHost
         var parameters = JsonSerializer.Serialize(new { expression, contextId, returnByValue = true });
         var execution = JsonNode.Parse(await web.CallDevToolsProtocolMethodAsync("Runtime.evaluate", parameters));
         if (execution?["exceptionDetails"] is { } error)
-            throw new IOException(error["exception"]?["description"]?.GetValue<string>()?.Split('\n')[0] ?? "网页框选执行失败。");
+            throw new IOException(error["exception"]?["description"]?.GetValue<string>()?.Split('\n')[0] ?? T("网页框选执行失败。"));
         return execution?["result"]?["value"];
     }
 

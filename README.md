@@ -1,36 +1,36 @@
 # Ultrafast Download
 
-UFD 是一款面向个人和朋友的便携下载与素材工具。它把本地 Rust 下载核心、轻量桌面窗口、命令行和网页资源识别接在一起。项目按 PolyForm Noncommercial 1.0.0 源码公开。
+UFD is a portable downloader and web asset tool for personal use and sharing with friends. It combines a native Rust download engine, a lightweight desktop app, a command-line interface, and web asset discovery. The source is available under the PolyForm Noncommercial 1.0.0 license.
 
-## 运行
+## Getting started
 
-首发的 Windows x64 版在 [GitHub Releases](https://github.com/TheTXSY/Ultrafast-Download/releases/latest)。下载 ZIP 后完整解压。
+Download the Windows x64 ZIP from [GitHub Releases](https://github.com/TheTXSY/Ultrafast-Download/releases/latest). Extract the entire archive and run `UFD.exe`. Read and accept the usage policy when prompted.
 
-Windows 便携包内运行 `UFD.exe`。首次使用时阅读并确认应用显示的政策。粘贴网页链接并点「识别链接」即可进入「素材选择」。按视频、音频、图片或文件筛选，勾选多项后一起下载。单项的「保存」菜单支持保留原文件、提取音频或裁剪音视频。文件直链也可以点「直接下载」。
+Paste a webpage URL and choose **Find assets** to open the asset picker. Filter the results by video, audio, images, or files, then select the items you want to download. Use an item's **Save** menu to keep the original file, extract audio, or save a clip. For a direct file URL, choose **Download directly**.
+
+The desktop app supports Simplified Chinese, English, and French. Choose a language before reading the policy on first launch, or change it later under **Settings → Appearance and storage → Interface language**. Changes made in Settings apply the next time UFD starts. The in-app webpage picker follows the desktop language, and the browser extension follows the browser's language.
 
 ```powershell
 dotnet restore desktop/Ufd.Desktop.csproj --locked-mode -r win-x64 -p:SelfContained=true
 ./tools/package.ps1 -Offline
-./dist/UFD-0.3.3-x86_64-pc-windows-msvc/UFD.exe
+./dist/UFD-0.3.4-x86_64-pc-windows-msvc/UFD.exe
 ```
 
-桌面前端使用 C#、Avalonia 12 和 .NET 10，界面由原生控件布局、曲线和动画组成。Windows 与 Linux (X11) 优先选择 Vulkan，macOS 优先选择 Metal，均支持软件渲染。可用 `UFD.exe --renderer software` 强制软件渲染，或在 Windows / X11 上用 `--renderer vulkan` 检查独占 Vulkan 路径。设置页可减少动态效果。Windows 便携包自带 .NET 运行文件，构建时需要 .NET 10 SDK。请解压整个 ZIP，保持 UFD 与 ufd-cli、渲染库同目录。
+The desktop app uses C#, Avalonia 12, and .NET 10. Its interface uses native controls, curves, and animations. Windows and Linux (X11) prefer Vulkan, and macOS prefers Metal. Software rendering is available on all three platforms. Use `UFD.exe --renderer software` to force software rendering, or `--renderer vulkan` on Windows or X11 to test the Vulkan path by itself. The Windows portable package includes the .NET runtime. Building it requires the .NET 10 SDK. Keep the app, `ufd-cli.exe`, and the rendering libraries in the same directory.
 
-在任一页面按 `Ctrl+L`（macOS 为 `⌘L`）可定位并全选链接，按回车识别。`Alt+1` 至 `Alt+4` 切换下载、素材、采集和设置。点素材名称或行内留白即可勾选，多选提交后点「查看队列」可定位到任务。进度条用深青色显示累计进度，用浅青色标出约一秒内收到的部分，两段都会平滑更新。宽窗口显示近期传输速度曲线，小窗口保留速度和任务数。可在「设置 → 外观与存储」开启「减少动态效果」，Windows 关闭系统动画时也会自动生效。
+Press `Ctrl+L` (`⌘L` on macOS) from any page to focus the link field and select its contents. Press Enter to find assets. `Alt+1` through `Alt+4` open Downloads, Assets, Collect, and Settings. Click an asset name or the space beside it to select it. After submitting a selection, choose **View queue** to see the jobs.
 
-已知文件大小的下载任务会根据近期速度显示预计剩余时间。RTX 超分辨率则显示编码器报告的进度和预计剩余时间，进入校验或暂停时会清除旧估算。
+The progress bar shows total progress in dark teal and the data received over roughly the last second in light teal. Both segments animate as progress updates. The network dashboard shows UFD's aggregate download rate, the last 30 seconds of activity and its peak, and the number of active downloads. Narrow windows keep the rate and job count visible. Enable **Reduce motion** under **Settings → Appearance and storage** to limit animations. UFD also follows the Windows animation setting.
 
-下载任务完成或暂停后，点任务右侧的「移除」可将它从桌面队列中移除。已下载的文件和断点记录会保留。
+For downloads with a known file size, UFD estimates the remaining time from the recent transfer rate. RTX Upscale uses the encoder's progress and time estimate. The estimate clears when the job pauses or starts verification. Choose **Remove** to remove a completed or paused job from the desktop queue while keeping the downloaded file and resume data.
 
-素材页的视频行可直接点击「预览」，源文件较小时可以按时间查看画面，较大的视频只读取开头的数据，流媒体只读取开头几个分片。已完成的视频可从下载队列按秒预览，超分任务在原片仍可用时并排显示原片和输出。预览使用「转码与剪辑」组件，已下载的影片直接从本地读取。
+On the Assets page, choose **Preview** on a video to inspect a frame before downloading. Small files support seeking by time, large files are sampled near the beginning, and streams are sampled from their first few segments. Completed videos can be previewed by timestamp from the queue. For an upscale job, UFD can show the source and output side by side when the source is still available. Previews use the optional **Transcoding and clips** components and read saved videos from disk.
 
-下载工作台的网络状况面板显示 UFD 下载总速率、最近 30 秒走势和峰值，以及下载中的任务数。
+The desktop app communicates with the Rust engine over the child process's standard input and output. The standalone build and runtime require no Go installation. Closing the window cancels active work and waits for pending writes.
 
-桌面会话通过子进程的标准输入输出连接 Rust 核心。单机版的构建和运行均无需 Go。关闭窗口会取消正在处理的任务并等待写入。
+For HTTP downloads that support byte ranges, UltraFast starts with six connections and tests one additional connection at a time, up to 64. After two consecutive samples with throughput gains below 1%, it returns to the previous setting. Jobs on the same origin share a connection budget, and the engine honors the server's `Retry-After` header.
 
-UltraFast 模式会对支持字节范围的 HTTP 下载从 6 路开始，每次只增加 1 路，最高试探到 64 路。连续两次采样的吞吐提升都不到 1% 时，退回上一档。同源任务共享连接预算，服务端的 `Retry-After` 仍然生效。
-
-命令行和 Rust SDK 与桌面版共享任务状态和文件交付规则。下列 `ufd` 是源码构建的命令名，便携包内的命令行为 `ufd-cli.exe`。
+The CLI, Rust SDK, and desktop app share job state and file delivery rules. The commands below use `ufd`, the name of the binary built from source. The portable package uses `ufd-cli.exe`.
 
 ```text
 ufd policy show
@@ -46,65 +46,90 @@ ufd mirror https://example.com/materials --output ./materials-offline
 ufd mirror https://example.com/materials --rendered-html ./page.html --output ./rendered-offline
 ufd jobs
 ufd resume TASK_ID
-# 本机或局域网任务在续传时重新确认网络权限
+# Reauthorize local or private network access when resuming a job that needs it.
 ufd resume TASK_ID --allow-private
 ufd cache --clear
 ```
 
-程序以可执行文件的位置查找同级 `UFD Files`，也支持 `--data-dir`。默认成品路径为其中的 `Downloads`，可在设置中选其他目录。`staging` 放半成品和待扫描文件，`quarantine` 放隔离文件，`cache` 与前两者独立。默认运行无需安装程序或常驻服务。退出后可整体移动应用及数据目录。
+By default, UFD looks for `UFD Files` beside the executable. Use `--data-dir` to select another data directory. Finished files go in `Downloads` inside that directory unless you choose another location in Settings. `staging` holds partial files and files awaiting a scan, `quarantine` holds isolated files, and `cache` is separate. The portable app requires no installer or background service. Close UFD before moving the app and its data directory together.
 
-## 当前能力
+## Capabilities
 
-| 功能 | 本轮实现 |
+| Area | Support |
 | --- | --- |
-| 普通文件 | Rust HTTP/1.1、HTTP/2、连接复用、可调分块、慢块接手、恢复和 SHA-256 校验。有可信 SHA-256 时，从多个可用来源分配字节范围，主源故障时可从镜像继续。 |
-| 其他协议 | WebDAV 列目录及下载，IPFS HTTP 网关，FTP、FTPS、SFTP 和 HTTP/3 使用具备相应特性的 curl。SFTP 校验 `UFD Files/trust/known_hosts`。Rust 内核处理 BitTorrent v1 和 v2 的 `.torrent`、Magnet 及 HTTP(S) Web Seed。v2 混合种子走 v2 数据路径。FTP Web Seed 仍可选用 aria2 的 v1 兼容路径。 |
-| 媒体 | 明文 HLS 点播和常见静态单 Period DASH 支持有界预取与分片检查点。已保存且带强 ETag 的连续前缀，在重启时重新核对远端 ETag 和本地字节。原生合并支持兼容 MP4 视频与多种音轨，精确剪辑、转码和预览按需使用 FFmpeg。 |
-| 网页与站点 | 同源滚动采集遵守 `robots.txt`，单次最多 2,048 页、深度 10。离线镜像保留静态结构、可用样式、本地链接和附件，目录索引最后交付。 |
-| 下载安全 | 文件类型、伪装及 ZIP 风险检查，保留 Windows 来源标记，独立的暂存和隔离目录。Windows 可选 Microsoft Defender 和 ESET 单文件扫描。加强安全要求所有启用的扫描器都完成检查，超时、扫描错误和结果不明确的文件保留在暂存区。 |
-| 扩展与分发 | Rust SDK、受限 WASM 站点插件、本机配对的浏览器扩展、Ed25519 更新验证、锁定构建及 SBOM 生成。 |
-| 性能和硬件 | Lite、Balanced 和 UltraFast 三档与安全等级独立。普通下载在普通权限运行。Windows 电源助手是可单独启用的实验，带超时和恢复。 |
+| File downloads | Native Rust HTTP/1.1 and HTTP/2, connection reuse, adaptive ranges, redistribution of slow ranges, resume, and SHA-256 verification. With a trusted SHA-256 digest, UFD can assign ranges across available sources and continue from a mirror if the primary source fails. |
+| Other protocols | WebDAV listing and downloads, IPFS over an HTTP gateway, and FTP, FTPS, SFTP, and HTTP/3 through a compatible curl build. SFTP checks `UFD Files/trust/known_hosts`. The Rust engine handles BitTorrent v1 and v2 torrents, magnet links, and HTTP(S) web seeds. Hybrid torrents use the v2 data path. FTP web seeds can use the optional aria2 v1 compatibility path. |
+| Media | Unencrypted on-demand HLS and common static single-period DASH with bounded prefetching and segment checkpoints. On restart, UFD rechecks the remote ETag and stored bytes for saved contiguous prefixes with a strong ETag. The native muxer supports compatible MP4 video and several audio formats. Precise clipping, transcoding, and preview use FFmpeg as needed. |
+| Websites | Same-origin crawling respects `robots.txt`, with up to 2,048 pages and a depth of 10 per run. Offline mirrors preserve static structure, available styles, local links, and attachments. The mirror index is written last. |
+| Download safety | File type, disguise, and ZIP checks, preservation of Windows origin markings, and separate staging and quarantine directories. Windows can delegate per-file scans to Microsoft Defender and ESET. Enhanced security requires all enabled scanners to finish, and holds files in staging when a scan times out, fails, or returns an inconclusive result. |
+| Extensions and distribution | Rust SDK, restricted WASM site plugins, locally paired browser extension, Ed25519 update verification, locked builds, and SBOM generation. |
+| Performance and hardware | Lite, Balanced, and UltraFast are independent of the security setting. Ordinary downloads run with standard user privileges. The optional Windows power helper can apply a temporary plan with a timeout and restore the previous plan. |
 
-普通 HTTP 下载、媒体分片和网页采集共享每个内核实例的连接限额，给交互请求留出容量。服务器限制请求时，后续同源请求会读取退避时间。普通 HTTP 下载可重复传入 `--bind-address` 指定本机接口地址，UFD 会探测可用地址，并按连接延迟、吞吐及失败情况调度。省略地址时走系统默认路由。CLI 任务记录中的 `elapsed_ms` 按阶段累计实际运行时间。
+HTTP file downloads, media segments, and crawling share a per-engine connection limit with capacity reserved for interactive requests. When a server rate-limits requests, subsequent requests to that origin respect its backoff period. Repeat `--bind-address` on a standard HTTP download to supply local interface addresses. UFD probes available addresses and schedules work according to connection latency, throughput, and failures. Without a specified address, UFD uses the system's default route. The `elapsed_ms` field in CLI job records tracks actual time spent in each running phase.
 
-离线镜像保存网页的静态 DOM、图片、音视频和附件，原生 `details` 等 HTML 控件可以离线操作。样式中已镜像的图片使用本地路径，其他图片引用会移除，布局规则仍可保留。页面和附件的跳转均受同源与 `robots.txt` 约束。保留可渲染的页面源码有总大小预算，超过预算时保存文本与附件。
+An offline mirror saves the static DOM, images, audio, video, and attachments. Native HTML controls such as `details` still work offline. Stylesheets point to local copies of mirrored images, drop other image references, and can retain layout rules. Page and attachment redirects are subject to the same-origin and `robots.txt` rules. If renderable page source exceeds the aggregate size budget, UFD saves text and attachments.
 
-浏览器扩展的「保存当前网页供离线浏览」会捕获当前已渲染的 DOM，包括异步加载的内容、开放 Shadow DOM 和当前选择的图片来源。Rust 将内容保存到下载目录中的「网页快照」，并尝试下载页面明确引用的资源和公开 CDN 文件。归档保留静态内容和原生 HTML 控件。网页脚本、依赖服务端的交互、跨源嵌入和需要浏览器登录状态的文件无法在快照中继续运行。扩展使用浏览器已经完成的渲染，便携包无需自带浏览器运行时。
+The browser extension's **Save this page for offline viewing** captures the current rendered DOM, including asynchronously loaded content, open shadow roots, and the image sources currently selected by the browser. The Rust engine saves the snapshot under the `网页快照` subdirectory of Downloads and attempts to fetch explicitly referenced resources and public CDN files. Snapshots preserve static content and native HTML controls. Page scripts, server-dependent interactions, cross-origin embeds, and files that require a signed-in browser session cannot run or load in the archive. The extension uses the browser's existing rendering engine, so the portable package needs no bundled browser runtime.
 
-「识别链接」优先用 Rust 查找网页中的媒体标签、结构化数据、播放器配置和 RSS、Atom、JSON Feed 的附件。0.1.11 能直接读取页面内 JW Player、Video.js、Plyr、Hls.js、dash.js、Howler 和 jPlayer 常见写法里的静态媒体地址，也会读取带类型的分享卡片、音视频微数据，并沿页面声明的 oEmbed 和嵌入播放器查找素材。如果页面还没有音视频候选，UFD 会再检查最多两个网页引用的同源播放器脚本，优先读取播放器配置文件。语法解析器随核心编译，无需额外安装 JavaScript 运行时。只在外部脚本运行后才生成的媒体地址仍可能无法识别。B 站投稿可选公开视频或音轨，YouTube 会先检查公开网页直接提供且能读取的格式。可用清晰度取决于站点给匿名访客提供的内容。Google Drive 条目通过 `UFD_GOOGLE_DRIVE_TOKEN` 提供已授权的访问令牌。程序不把带查询参数的源链接写入可恢复任务记录，重新启动后可用 `resume TASK_ID --source URL` 重新输入。
+**Find assets** uses Rust to look for media tags, structured data, player configuration, and attachments in RSS, Atom, and JSON Feed. Native discovery recognizes static media URLs in common JW Player, Video.js, Plyr, Hls.js, dash.js, Howler, and jPlayer configurations. It also reads typed sharing metadata and audio or video microdata, and checks declared oEmbed links and embedded players. If the page yields no audio or video candidates, UFD checks up to two referenced same-origin player scripts and prioritizes configuration files. The syntax parser is compiled into the engine. Media URLs generated only when an external script runs may still go undetected.
 
-## 可选组件
+For Bilibili posts, UFD can list available public video and audio tracks. For YouTube, it first checks for readable formats provided directly by the public page. Available resolutions depend on what the site serves to anonymous visitors. For authorized Google Drive access, supply an access token through `UFD_GOOGLE_DRIVE_TOKEN`. Source links containing query parameters are omitted from resumable job records. Provide the source again after restarting with `ufd resume TASK_ID --source URL`.
 
-复制一个链接或一段含单个链接的分享文字，在下载工作台点「粘贴并下载」。文件直链直接加入队列，网页会进入素材选择。输入框已有链接时，按钮显示「直接下载」。桌面端仅在点击粘贴时读取剪贴板。
+## Desktop workflows and optional components
 
-普通网页解析、常见 H.264 MP4 与 AAC 分轨合并、兼容 MP4 的「提取原声 M4A」均随 Rust 核心提供。封装过程中保留压缩音视频数据，CLI 可用 `ufd get LINK --original-audio` 提取原声。
+Copy a link or a share message containing a single link, then choose **Paste and download** on the Downloads page. Direct file URLs go to the queue and webpages open the asset picker. When the link field is already filled, the button reads **Download directly**. UFD reads the clipboard when you choose the paste action.
 
-Windows x64 上，已完成的视频任务可点「RTX 超分」。倍率支持 2×、3×、4×，也可按指定宽高等比缩放，输出最高 4K。RTX 模型和编码画质单独选择。轻量限制处理速度为 24 fps，平衡限制为 60 fps，Boosted 取消软件帧率上限。同一组模型和画质设置在三档使用相同的处理参数。支持 MP4、MOV、MKV 和 WebM 的单视频轨 SDR 内容，输出 HEVC/MKV 并复制音轨。首次可按需安装校验过的 NVEncC 组件（约 59 MiB），本机还需要可用的 FFprobe 和兼容的 NVIDIA RTX 驱动。已有 FFprobe 可直接使用，其他情况可通过内置「转码与剪辑」安装。
+Basic webpage discovery, merging common H.264 MP4 video with a separate AAC audio track, and **Extract M4A audio** from compatible MP4 files are built into the Rust engine. Remuxing keeps the compressed audio and video data intact. To extract original audio from the CLI, use `ufd get LINK --original-audio`.
 
-「设置 → 高级设置」可保存默认模型、画质、速度和输出尺寸。每条任务可单独调整。
+### NVIDIA RTX Upscale
+
+On Windows x64, choose **RTX Upscale** on a completed video job. Select 2×, 3×, 4×, or an aspect-preserving fit within custom dimensions, up to 4K. Choose the RTX model and encoding quality separately. Lite caps processing at 24 fps, Balanced caps it at 60 fps, and Boosted removes the software cap. All three use the same processing parameters for a given model and quality setting.
+
+RTX Upscale supports SDR content with a single video track in MP4, MOV, MKV, and WebM. It outputs HEVC in MKV and copies the audio tracks. On first use, UFD can download and verify the optional NVEncC components (about 59 MiB). It also requires FFprobe and a compatible NVIDIA RTX driver. Use an existing FFprobe installation or install it through **Transcoding and clips**. Save defaults for the model, quality, speed, and dimensions under **Settings → Advanced settings**. Individual jobs can override them.
 
 ```text
 ufd get input.mp4 --nvidia-vsr --nvidia-scale 2 --nvidia-mode boosted
 ufd get input.mp4 --nvidia-vsr --nvidia-resolution 2560x1440 --nvidia-model quality4 --nvidia-quality high
 ```
 
-Windows x64 的「设置 → 组件与连接」提供两个独立选项。「扩展站点支持」下载 yt-dlp 与 QuickJS-NG，合计约 24.3 MiB。素材页遇到缺少可读媒体的 HTTPS 网页时也可直接启用。首次使用可勾选按需获取，遇到缺少兼容组件的 YouTube 播放页或空素材页，会自动获取一次并继续识别。「转码与剪辑」约 35.0 MiB，供 MP3 导出、精确剪辑、预览或原生路径尚未支持的封装使用。两项都从发布方下载，按固定 SHA-256 和本机安全策略检查，保存在 `UFD Files/components`。CLI 使用 `ufd media-support --install --pack resolver` 或 `--pack processing`，`--pack all` 安装两项。
+### Media components
 
-`ufd components` 显示已找到的组件。将自己信任的组件可执行文件置于 `UFD Files/components`，或使用系统已有的可执行文件。FFmpeg 需提供支持常见编解码器的 `ffmpeg` 和 `ffprobe`，试听使用 `ffplay`。curl 的 HTTP/3 和 SFTP 路径取决于该构建的特性。BitTorrent 会直接连接 Tracker 和对等节点，包括对方给出的本地地址，因此需要 `--allow-peer-upload` 和 `--allow-private`。重新启动后续传时需要重新确认会话权限。IPFS 网关可通过 `ufd settings --ipfs-gateway URL` 指定，有可信 SHA-256 时可同时校验。
+**Settings → Components and connections** offers two independent options on Windows x64.
 
-在「设置 → 传输与安全 → 扫描器与会话权限」可启用本机扫描器，CLI 对应 `ufd settings --defender-scan true` 和 `--eset-scan true`。Defender 使用单文件自定义扫描，遇到服务停用、权限不足或返回不明确的结果时保持待确认。手动勾选扫描器后，默认安全也会逐文件扫描。选用两个扫描器时，两者都要通过。任务记住要求的扫描器，关闭其中一个后会继续待确认。已按默认安全交付的文件，如需按加强安全重新下载，请使用新的目标文件名。扫描器的云保护和样本提交遵循用户已有的设备策略。Windows 加强安全依赖已配置的扫描器及其返回结果，目标文件系统也需要支持来源标记。应用内快速档位仅调整自己的并发。电源助手由用户单独触发，使用 Windows UAC，当前只有临时电源计划这一项实验性改动。
+- **Enable more sites** downloads yt-dlp and QuickJS-NG, about 24.3 MiB in total. You can also enable it from the asset picker when an HTTPS page yields no readable media. If you opt into automatic installation at first launch, UFD can install the missing components once and resume discovery when it encounters a YouTube playback page or an empty asset list.
+- **Transcoding and clips** is about 35.0 MiB. It supports MP3 export, precise clipping, previews, and containers outside the native media path.
 
-Windows 的「素材选择 → 图形化查找素材」直接打开实时网页。用网页上的「浏览」和「框选」在播放、滚动和选取之间切换，打开下方「素材列表」可逐项确认。返回图形化查找时会继续使用当前网页和播放位置。网页使用系统的 WebView2 Runtime，首次预览时按需启动，独立预览数据位于 `UFD Files/Web Preview`。
+UFD downloads these components from their publishers, verifies pinned SHA-256 digests, applies local file security checks, and stores them in `UFD Files/components`. Run `ufd media-support --install --pack resolver`, use `--pack processing` for the processing tools, or use `--pack all` for both.
 
-网页按钮触发的 HTTP 附件会进入「素材列表」，选择后再由 Rust 内核下载。已经加载的 HLS 和 DASH 清单可按响应类型识别，包含无文件后缀的地址。只有当前文档的播放器和清单一一对应时，才会把动态流关联到画面上的选框。
+Run `ufd components` to see which tools are available. Place trusted executables in `UFD Files/components` or use tools already on your system. FFmpeg requires `ffmpeg` and `ffprobe` with the codecs you need. Audio preview also uses `ffplay`. The curl build determines HTTP/3 and SFTP support.
 
-想在浏览器里直接操作，可在 Chrome 或 Edge 的扩展管理页开启开发人员模式，加载便携包内的 `browser-extension` 文件夹。「设置 → 组件与连接」可以打开这个文件夹并复制本机配对码。把码粘进扩展并保存后，右键网页、链接、图片或视频，选择「用 UFD 下载」。也可以点扩展里的「识别当前网页素材」，把浏览器已加载、带可用地址的素材送到选择页。配对码随 UFD 会话结束而失效。
+BitTorrent connects directly to trackers and peers, including local addresses returned by those services. It requires `--allow-peer-upload` and `--allow-private`. Confirm session permissions again when resuming after a restart. Set a custom IPFS gateway with `ufd settings --ipfs-gateway URL` and supply a trusted SHA-256 digest if available.
 
-点扩展里的「在网页上框选素材」可直接在原网页拖框或点选。在「浏览」模式滚动网页或展开内容，再切回「框选」继续选。选中视频后可以选完整视频、原声或截取片段。点「发送到 UFD」会把当前可见画面及选中素材交给配对的本机。桌面「网页预览」可继续框选这张画面，勾选和视频保存方式与「素材列表」同步。框住画布、文字等页面内容也可用「保存框内画面」导出 PNG。预览画面仅供本次会话查看。跨站嵌入播放器受浏览器权限限制，可用地址以实际解析结果为准。
+### File scanning and power settings
 
-## 开发和验证
+Enable scanners under **Settings → Transfer and security → Scanners and session permissions**, or with `ufd settings --defender-scan true` and `ufd settings --eset-scan true`. Defender runs a custom scan on each file. If its service is disabled, permissions are insufficient, or the result is inconclusive, the file remains pending. Standard security also scans each file when a scanner is explicitly enabled. When both are enabled, both must pass.
 
-Codex 可以用 `$ufd` 技能调用同一套 Rust CLI。把 [skills/ufd](skills/ufd/SKILL.md) 中的 `ufd` 目录复制到 Codex 技能目录，也可以从 Release 下载独立的 Skill ZIP，取出其中的 `ufd` 目录。将 `UFD_CLI` 指向解压后的 `ufd-cli.exe`，或在 PATH 中提供源码构建的 `ufd`。启动器的 `status` 命令可以确认 CLI 版本和数据目录。技能支持按 GitHub Release 的确切文件名下载，使用发布方提供的 SHA-256 校验。首次使用自己的数据目录时，按 UFD 提示确认使用政策。
+Jobs remember which scanners they require. A job stays pending if a required scanner is disabled. To download a file again under Enhanced security after Standard security already released it, choose a new destination filename. Cloud protection and sample submission follow the device's existing policies. On Windows, Enhanced security depends on the configured scanners and their results. The destination filesystem must support origin markings.
+
+Performance presets adjust UFD's own concurrency. The Windows power helper runs only when explicitly invoked through UAC. The current experiment applies a temporary power plan.
+
+### In-app webpage picker
+
+On Windows, choose **Find assets on the page** in the asset picker to open the live website inside UFD. Use **Browse** to scroll or play media and **Select area** to mark items. Choose **Asset list** to confirm the results. Reopening the live picker retains the current page and playback position. UFD uses the system WebView2 Runtime and starts it on demand. The isolated browser profile lives in `UFD Files/Web Preview`.
+
+HTTP attachments triggered from the page appear in **Asset list** for confirmation before the Rust engine downloads them. UFD can identify loaded HLS and DASH manifests by response type, including links without file extensions. A stream is linked to a box on the page only when one manifest can be matched to the player in the current document.
+
+### Browser extension
+
+In Chrome or Edge, enable developer mode on the extension management page and load the portable package's `browser-extension` directory. In UFD, **Settings → Components and connections** opens that directory and lets you copy the local pairing code. Save the code in the extension, then right-click a page, link, image, or video and choose **Download with UFD**. Use **Find assets on this page** to send addressable assets the browser has already loaded to the desktop picker. The pairing code expires when the UFD session ends.
+
+Choose **Select assets on the page** in the extension to drag a box or select items on the original page. Switch between **Browse** and **Select area** to scroll, expand content, and continue selecting. For video, choose **Full video**, **Original audio**, or **Video clip**. **Send to UFD** hands the visible page and selected items to the paired desktop app.
+
+In the desktop **Page preview**, you can refine the selection on the captured view. Selections and video save modes stay synchronized with **Asset list**. Use **Save selected area** to export a PNG of a canvas, text, or other visible content. The preview image is available only for the current session. Browser permissions restrict cross-site embeds, so available URLs depend on what the extension can discover.
+
+## Development and verification
+
+Codex can use the `$ufd` skill to call the same Rust CLI. Copy the [`ufd` skill directory](skills/ufd/SKILL.md) to your Codex skills directory, or extract it from the standalone skill ZIP on GitHub Releases. Point `UFD_CLI` to the extracted `ufd-cli.exe`, or put a source-built `ufd` on your PATH. The skill's `status` command reports the CLI version and data directory. It can download a GitHub Release asset by its exact name and verify a publisher-supplied SHA-256 checksum. Accept the usage policy when prompted for a new data directory.
 
 ```text
 cargo fmt --check
@@ -113,21 +138,27 @@ cargo clippy --locked --all-features --all-targets -- -D warnings
 cargo check --locked --no-default-features --all-targets
 ```
 
-Windows 上运行 `tools/package.ps1` 可生成便携 ZIP、组件清单和 SHA-256 校验文件。`tools/benchmark.py` 提供受控回环基准，`tools/stress_recovery.py` 验证范围响应截断、进程中断后重启和多进程工作负载。`tools/smoke_components.py` 可用本机指定的 FFmpeg 和 aria2 检查媒体与对等下载。`tools/smoke_transport.py` 可用具备对应特性的 curl 检查认证 SFTP 和带证书验证的 HTTP/3。该测试使用 Paramiko 和 aioquic 在本机模拟服务器。
+On Windows, `tools/package.ps1` produces the portable ZIP, component inventory, and SHA-256 checksums. `tools/benchmark.py` measures performance against a controlled loopback server. `tools/stress_recovery.py` exercises truncated range responses, recovery after process interruption, and multiprocess workloads. `tools/smoke_components.py` can check media and peer-to-peer downloads using local FFmpeg and aria2 binaries. `tools/smoke_transport.py` can check authenticated SFTP and certificate-verified HTTP/3 with a suitable curl build. The transport test uses Paramiko and aioquic to run local servers.
 
-日常桌面验收使用 Avalonia Headless 与 Skia 在内存渲染，通过合成鼠标事件测试实际控件。测试完成后清理临时目录。Windows 窗框、系统 UI Automation 和 Vulkan 驱动属于实机验收，在专用桌面使用 `tools/smoke_desktop.ps1 -VisibleDesktop`。
+Desktop smoke tests render actual controls in memory with Avalonia Headless and Skia and exercise them with synthetic mouse events. Temporary test data is removed afterward. Test the Windows frame, system UI Automation, and Vulkan drivers on a dedicated Windows desktop using `tools/smoke_desktop.ps1 -VisibleDesktop`.
 
 ```powershell
 dotnet restore tools/desktop-headless/Ufd.Desktop.Headless.csproj --locked-mode
-python tools/smoke_headless.py ./dist/UFD-0.3.3-x86_64-pc-windows-msvc/ufd-cli.exe
+python tools/smoke_headless.py ./dist/UFD-0.3.4-x86_64-pc-windows-msvc/ufd-cli.exe
 ```
 
-Rust SDK 的入口是 `Store`、`Engine`、`DownloadRequest` 和 `ProgressHandler`。`Engine::id` 可以提前为界面绑定任务状态，`Engine::download`、`Engine::resume` 支持 `CancellationToken`。使用 `Engine::discover` 和 `Engine::crawl` 可以在实际下载之前展示候选资源。
+### Rust SDK and WASM plugins
 
-WASM 插件由用户审查后提供 WASM 文件、固定 SHA-256 和精确允许访问的域名。插件导出 `memory`、`alloc(i32) -> i32`、`resolve(i32, i32) -> i64`。宿主写入包含 `url` 和 `html` 的 UTF-8 JSON，结果为 `Discovery` JSON，返回高 32 位地址和低 32 位长度。插件在有内存和指令预算的解释器内运行，从宿主取得一页输入，返回同源资源。
+The Rust SDK entry points are `Store`, `Engine`, `DownloadRequest`, and `ProgressHandler`. Use `Engine::id` to associate UI state with a job before it starts. `Engine::download` and `Engine::resume` accept a `CancellationToken`. `Engine::discover` and `Engine::crawl` list candidate resources before downloading.
 
-签名验证需要把通过可信渠道取得的 Ed25519 公钥放入 `UFD Files/trust/update.pub`，文件内容为 32 字节公钥的十六进制。签名同样用十六进制，签名覆盖 `UpdateManifest` 的原始 JSON 字节。`ufd verify-update` 验证签名、目标平台、长度、哈希和已知最高构建号，用户可在确认签名后手动替换程序。
+Review WASM plugins before use and supply the WASM file, its pinned SHA-256 digest, and the exact allowed domain. Plugins export `memory`, `alloc(i32) -> i32`, and `resolve(i32, i32) -> i64`. The host writes UTF-8 JSON containing `url` and `html`. The plugin returns `Discovery` JSON using an address in the upper 32 bits and a length in the lower 32 bits. It runs in an interpreter with memory and instruction budgets, receives one page from the host, and returns same-origin resources.
 
-Windows x64 本轮验证包含分段续传、多源内容校验、WebDAV、FTP、认证 SFTP、HTTP/3、HLS、DASH、MP3 和 MP4 裁剪、流复制合并及本机 Web Seed 的 BitTorrent 下载。限速回环服务中，同一文件的 48 MiB 端到端校验与交付耗时，单连接约 10.09 秒，Lite 5.13 秒，Balanced 2.39 秒，UltraFast 1.83 秒。数据仅对应这个基准环境。
+### Update verification
 
-Linux 和 macOS 构建在 CI 配置中，真实设备兼容性、更多杀软产品与版本、Windows 提权恢复和高带宽性能仍需各自实测。
+Place a trusted Ed25519 public key in `UFD Files/trust/update.pub` as 32 bytes encoded in hexadecimal. The hexadecimal signature covers the original JSON bytes of `UpdateManifest`. `ufd verify-update` checks the signature, target platform, length, hash, and highest known build number. After verification, the user can replace the program manually.
+
+### Validation scope
+
+Windows x64 validation has covered ranged resume, checksum validation across mirrors, WebDAV, FTP, authenticated SFTP, HTTP/3, HLS, DASH, MP3 and MP4 clipping, stream-copy muxing, and BitTorrent downloads from a local web seed. In a rate-limited loopback benchmark using the same 48 MiB file, end-to-end verified delivery took about 10.09 seconds on a single connection, 5.13 seconds in Lite, 2.39 seconds in Balanced, and 1.83 seconds in UltraFast. The times apply to that test setup.
+
+The CI configuration includes Linux and macOS builds. Compatibility across physical devices, additional antivirus products and versions, Windows elevation recovery, and high-bandwidth performance still require dedicated testing.

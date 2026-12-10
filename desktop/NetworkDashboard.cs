@@ -14,14 +14,14 @@ internal sealed class NetworkDashboard : Border
         Jade = Brush.Parse("#A8E5D2"), Idle = Brush.Parse("#A5BABC");
     private readonly TextBlock rate = Reading("0 B/s", 36);
     private readonly TextBlock peak = Reading("0 B/s", 18);
-    private readonly TextBlock count = Reading("0 项", 18);
-    private readonly TextBlock state = Text("当前空闲", 12, Mist);
+    private readonly TextBlock count = Reading(T("0 项"), 18);
+    private readonly TextBlock state = Text(T("当前空闲"), 12, Mist);
     private readonly Border indicator = new() { Width = 6, Height = 6, CornerRadius = new(3) };
     private readonly NetworkTrend trend = new() { Height = 77, IsHitTestVisible = false };
 
     public NetworkDashboard()
     {
-        AutomationProperties.SetName(this, "网络状况");
+        AutomationProperties.SetName(this, T("网络状况"));
         AutomationProperties.SetAutomationId(rate, "ufd-speed");
         AutomationProperties.SetAutomationId(peak, "ufd-network-peak");
         AutomationProperties.SetAutomationId(count, "ufd-network-downloads");
@@ -44,12 +44,12 @@ internal sealed class NetworkDashboard : Border
             Background = Brush.Parse("#1FFFFFFF"),
             Child = Row(6, indicator, state)
         };
-        var heading = Columns("*,Auto", Row(8, Icon("pulse", Jade, 17), Text("网络状况", 15, Snow, true)), badge);
-        var current = Stack(3, Text("当前下载速率", 12, Mist), rate);
+        var heading = Columns("*,Auto", Row(8, Icon("pulse", Jade, 17), Text(T("网络状况"), 15, Snow, true)), badge);
+        var current = Stack(3, Text(T("当前下载速率"), 12, Mist), rate);
         current.VerticalAlignment = VerticalAlignment.Center;
-        var chart = Stack(4, trend, Columns("*,Auto", Text("30 秒前", 11, Mist), Text("现在", 11, Mist)));
-        var stats = Stack(7, Stack(0, Text("30 秒峰值", 12, Mist), peak),
-            Stack(0, Text("下载中的任务", 12, Mist), count));
+        var chart = Stack(4, trend, Columns("*,Auto", Text(T("30 秒前"), 11, Mist), Text(T("现在"), 11, Mist)));
+        var stats = Stack(7, Stack(0, Text(T("30 秒峰值"), 12, Mist), peak),
+            Stack(0, Text(T("下载中的任务"), 12, Mist), count));
         stats.VerticalAlignment = VerticalAlignment.Center;
         var metrics = Columns("192,*,126", current, chart, stats);
         metrics.RowDefinitions = new RowDefinitions("Auto,Auto");
@@ -79,8 +79,8 @@ internal sealed class NetworkDashboard : Border
         double maximum = trend.Sample(speed, animate);
         rate.Text = Bytes(speed) + "/s";
         peak.Text = Bytes(maximum) + "/s";
-        count.Text = $"{downloading} 项";
-        state.Text = !online ? "核心已断开" : speed > 0 ? "正在接收" : downloading > 0 ? "等待数据" : "当前空闲";
+        count.Text = T("{0} 项", downloading);
+        state.Text = !online ? T("核心已断开") : speed > 0 ? T("正在接收") : downloading > 0 ? T("等待数据") : T("当前空闲");
         indicator.Background = speed > 0 ? Jade : Idle;
         return maximum > 0;
     }

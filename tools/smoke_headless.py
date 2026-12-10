@@ -23,6 +23,7 @@ def main():
     parser.add_argument("--live-video", type=Path, help="synthetic video for an offscreen native WebView2 run")
     parser.add_argument("--stream-video", type=Path, help="fragmented H.264 MP4 for the embedded HLS fixture")
     parser.add_argument("--node", default="node")
+    parser.add_argument("--languages", action="store_true", help="exercise both translations and language persistence")
     args = parser.parse_args()
     if args.rtx_components and not args.video:
         parser.error("--rtx-components requires a synthetic --video")
@@ -239,12 +240,20 @@ def main():
                            "--fixture-url", f"http://127.0.0.1:{server.server_port}/index.html"]
                 if args.live_video:
                     command.append("--live-native")
+                    if args.languages:
+                        command.append("--check-languages")
                     if args.stream_video:
                         command.append("--live-stream")
                     subprocess.run(command, check=True, timeout=140)
                     assert (root / "data" / "Downloads" / "meeting-notes.txt").read_bytes() == attachment_bytes
                     if args.stream_video:
                         assert (root / "data" / "Downloads" / "Nested live stream.mp4").read_bytes() == fragmented
+                    return
+                if args.languages:
+                    localized = [*command, "--check-languages"]
+                    subprocess.run(localized, check=True, timeout=85)
+                    subprocess.run([*localized, "--check-language-restart"], check=True, timeout=30)
+                    assert (root / "data" / "Downloads" / "theme.wav").read_bytes() == wave
                     return
                 if args.video:
                     command.append("--check-vsr-dialog")

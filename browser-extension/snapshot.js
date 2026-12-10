@@ -7,7 +7,7 @@ function captureRenderedPage() {
 
   function charge(text) {
     left -= text.length;
-    if (left < 0) throw new Error("当前页面太大，无法保存为一个网页快照。");
+    if (left < 0) throw new Error(chrome.i18n.getMessage("snapshotTooLarge"));
     return text;
   }
   function url(raw) {
@@ -25,7 +25,7 @@ function captureRenderedPage() {
     }
   }
   function clone(node, depth) {
-    if (++nodes > 30000 || depth > 128) throw new Error("当前页面结构超过保存上限。");
+    if (++nodes > 30000 || depth > 128) throw new Error(chrome.i18n.getMessage("snapshotTooComplex"));
     if (node.nodeType === Node.TEXT_NODE) return archived.createTextNode(charge(node.data));
     if (node.nodeType !== Node.ELEMENT_NODE || omit.has(node.localName) || node.namespaceURI !== "http://www.w3.org/1999/xhtml") return null;
     const tag = node.localName;
@@ -65,7 +65,7 @@ function captureRenderedPage() {
   }
   appendSheets(document, archived.head);
   const body = document.body && clone(document.body, 0);
-  if (!body) throw new Error("页面还没加载完成。");
+  if (!body) throw new Error(chrome.i18n.getMessage("pageNotLoaded"));
   archived.body.replaceWith(body);
   return {url: location.href, html: "<!doctype html>\n" + archived.documentElement.outerHTML};
 }

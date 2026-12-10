@@ -19,14 +19,14 @@ public partial class MainWindow
         var linework = new FlowLines { MaxWidth = 465, Width = 430, HorizontalAlignment = HorizontalAlignment.Right };
         intro.Children.Add(linework);
         var status = Row(7, new Border { Width = 6, Height = 6, Background = Teal, CornerRadius = new CornerRadius(3) }, heroStatus);
-        intro.Children.Add(Stack(4, status, Text("下载工作台", 38, Ink, true), Text("粘贴链接，选择要保存的视频、音频或文件。", 14, Muted)));
+        intro.Children.Add(Stack(4, status, Text(T("下载工作台"), 38, Ink, true), Text(T("粘贴链接，选择要保存的视频、音频或文件。"), 14, Muted)));
         var entryIcon = Icon("link", Teal, 24);
-        inspectButton = Button("识别链接", () => Do(() => Inspect(false)), "primary");
-        inspectButton.Content = Row(9, Text("识别链接", 15, Brushes.White, true), Icon("arrow", Brushes.White, 15));
+        inspectButton = Button(T("识别链接"), () => Do(() => Inspect(false)), "primary");
+        inspectButton.Content = Row(9, Text(T("识别链接"), 15, Brushes.White, true), Icon("arrow", Brushes.White, 15));
         Avalonia.Automation.AutomationProperties.SetAutomationId(link, "ufd-link");
-        Avalonia.Automation.AutomationProperties.SetName(link, "资源链接");
+        Avalonia.Automation.AutomationProperties.SetName(link, T("资源链接"));
         Avalonia.Automation.AutomationProperties.SetLiveSetting(heroStatus, Avalonia.Automation.AutomationLiveSetting.Polite);
-        ToolTip.SetTip(link, OperatingSystem.IsMacOS() ? "定位链接输入框  ⌘L" : "定位链接输入框  Ctrl+L");
+        ToolTip.SetTip(link, OperatingSystem.IsMacOS() ? T("定位链接输入框  ⌘L") : T("定位链接输入框  Ctrl+L"));
         link.KeyDown += (_, e) => { if (e.Key == Key.Enter && !resolving) { e.Handled = true; Do(() => Inspect(false)); } };
         var input = new Border
         {
@@ -40,20 +40,20 @@ public partial class MainWindow
         };
         link.GotFocus += (_, _) => { linework.Emphasize(true, reduceMotion); input.BorderBrush = Teal; input.BoxShadow = BoxShadows.Parse("0 0 0 3 #202E8776"); };
         link.LostFocus += (_, _) => { linework.Emphasize(false, reduceMotion); input.BorderBrush = Brush.Parse("#BDD3CB"); input.BoxShadow = BoxShadows.Parse("0 3 12 0 #0C244A44"); };
-        var quickDownload = Quick("download", "粘贴并下载", () => Do(QuickDownload));
+        var quickDownload = Quick("download", T("粘贴并下载"), () => Do(QuickDownload));
         void UpdateShortcut()
         {
-            var label = string.IsNullOrWhiteSpace(link.Text) ? "粘贴并下载" : "直接下载";
+            var label = string.IsNullOrWhiteSpace(link.Text) ? T("粘贴并下载") : T("直接下载");
             if (!resolving)
-                heroStatus.Text = string.IsNullOrWhiteSpace(link.Text) ? "准备就绪" : "链接已填入";
+                heroStatus.Text = string.IsNullOrWhiteSpace(link.Text) ? T("准备就绪") : T("链接已填入");
             ((TextBlock)((StackPanel)quickDownload.Content!).Children[1]).Text = label;
             Avalonia.Automation.AutomationProperties.SetName(quickDownload, label);
         }
         link.TextChanged += (_, _) => UpdateShortcut();
         UpdateShortcut();
         var quick = Columns("*,*,*,*", quickDownload,
-            Quick("batch", "批量链接", () => Navigate(2)), Quick("torrent", "种子文件", () => Do(() => Import(true))),
-            Quick("folder", "本地素材", () => Do(() => Import(false))));
+            Quick("batch", T("批量链接"), () => Navigate(2)), Quick("torrent", T("种子文件"), () => Do(() => Import(true))),
+            Quick("folder", T("本地素材"), () => Do(() => Import(false))));
         quick.RowDefinitions = new RowDefinitions("Auto,Auto");
         var hero = new Border
         {
@@ -71,7 +71,7 @@ public partial class MainWindow
             Child = Stack(12, intro, input, quick)
         };
         var filters = Row(3);
-        var choices = new[] { ("all", "全部"), ("active", "进行中"), ("held", "待确认") };
+        var choices = new[] { ("all", T("全部")), ("active", T("进行中")), ("held", T("待确认")) };
         for (int i = 0; i < choices.Length; i++)
         {
             var (key, label) = choices[i];
@@ -86,7 +86,7 @@ public partial class MainWindow
             filters.Children.Add(b);
             queueTabs[i] = b;
         }
-        var head = Columns("*,Auto", Row(8, Text("任务队列", 21, Ink, true), queueCount), filters);
+        var head = Columns("*,Auto", Row(8, Text(T("任务队列"), 21, Ink, true), queueCount), filters);
         int layout = -1;
         void Reflow(double width)
         {
@@ -127,7 +127,7 @@ public partial class MainWindow
             var text = Clipboard == null ? null : await Clipboard.TryGetTextAsync();
             if (string.IsNullOrWhiteSpace(text))
             {
-                Alert("剪贴板里没有链接。");
+                Alert(T("剪贴板里没有链接。"));
                 return;
             }
             link.Text = AddressFromShare(text);
@@ -138,12 +138,12 @@ public partial class MainWindow
     {
         var input = text.Trim();
         if (input.Length > 32768)
-            throw new IOException("分享文字过长，请只粘贴链接。");
+            throw new IOException(T("分享文字过长，请只粘贴链接。"));
         if (!input.Any(char.IsWhiteSpace) && Uri.TryCreate(input, UriKind.Absolute, out var direct) && !direct.IsFile)
             return input;
         var links = System.Text.RegularExpressions.Regex.Matches(input, @"https?://[^\s<>""“”，。；]+", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
         if (links.Count > 1)
-            throw new IOException("这段文字中有多个链接，可在「采集 → 批量链接」中分别添加。");
+            throw new IOException(T("这段文字中有多个链接，可在「采集 → 批量链接」中分别添加。"));
         return links.Count == 1 ? links[0].Value : input;
     }
     private async Task Inspect(bool direct, bool media = false, string? supplied = null, bool enqueue = false)
@@ -152,7 +152,7 @@ public partial class MainWindow
         var url = AddressFromShare(supplied ?? inputAtStart ?? "");
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme == "file")
         {
-            Alert("请粘贴完整链接。本地文件可以从「本地素材」导入。");
+            Alert(T("请粘贴完整链接。本地文件可以从「本地素材」导入。"));
             link.Focus();
             return;
         }
@@ -166,16 +166,16 @@ public partial class MainWindow
         }
         var generation = ++lookup;
         resolving = true;
-        heroStatus.Text = "正在识别资源";
+        heroStatus.Text = T("正在识别资源");
         var original = inspectButton?.Content;
         if (inspectButton != null)
         {
             inspectButton.IsEnabled = false;
-            inspectButton.Content = Waiting("识别中…", true);
+            inspectButton.Content = Waiting(T("识别中…"), true);
         }
         Notice.IsVisible = false;
         if (media && page == 1)
-            Alert("正在查找更多素材…", false);
+            Alert(T("正在查找更多素材…"), false);
         try
         {
             var result = await core.Call("inspect", new
@@ -191,7 +191,7 @@ public partial class MainWindow
             {
                 await Download(asset);
                 if (page == 0)
-                    Alert("已加入下载队列。", false, true);
+                    Alert(T("已加入下载队列。"), false, true);
                 return;
             }
             if (media && Uri.TryCreate(source, UriKind.Absolute, out var current) && current.Equals(uri)
@@ -200,9 +200,9 @@ public partial class MainWindow
                 var added = AddDiscoveredMaterials(existing, additional);
                 if (page == 1)
                 {
-                    var message = added > 0 ? $"已补充 {added} 项素材。"
-                        : existing.Count > 0 ? "暂无更多素材，可在原网页用 UFD 扩展继续框选。"
-                        : "这次没有拿到可下载素材，可在原网页用 UFD 扩展框选。";
+                    var message = added > 0 ? T("已补充 {0} 项素材。", added)
+                        : existing.Count > 0 ? T("暂无更多素材，可在原网页用 UFD 扩展继续框选。")
+                        : T("这次没有拿到可下载素材，可在原网页用 UFD 扩展框选。");
                     Alert(message, false);
                 }
                 return;
@@ -221,15 +221,15 @@ public partial class MainWindow
             }
         }
         catch (Exception e) { if (generation == lookup) Alert(e.Message); }
-        finally { resolving = false; heroStatus.Text = string.IsNullOrWhiteSpace(link.Text) ? "准备就绪" : "链接已填入"; if (inspectButton != null) { inspectButton.IsEnabled = true; inspectButton.Content = original; } inspections.Release(); }
+        finally { resolving = false; heroStatus.Text = string.IsNullOrWhiteSpace(link.Text) ? T("准备就绪") : T("链接已填入"); if (inspectButton != null) { inspectButton.IsEnabled = true; inspectButton.Content = original; } inspections.Release(); }
     }
     private async Task Import(bool torrent)
     {
         var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
         {
-            Title = torrent ? "选择种子文件" : "导入本地音视频",
+            Title = torrent ? T("选择种子文件") : T("导入本地音视频"),
             AllowMultiple = false,
-            FileTypeFilter = [new FilePickerFileType(torrent?"BitTorrent":"音视频"){
+            FileTypeFilter = [new FilePickerFileType(torrent?"BitTorrent":T("音视频")){
                 Patterns=torrent?["*.torrent"]:["*.mp4","*.mkv","*.mov","*.webm","*.mp3","*.wav","*.m4a","*.ogg","*.flac"]}]
         });
         if (files.FirstOrDefault()?.TryGetLocalPath() is not { } path)
@@ -239,7 +239,7 @@ public partial class MainWindow
         if (torrent)
             await Download(asset);
         else
-            SetDiscovery(new JsonObject { ["title"] = "本地素材", ["assets"] = new JsonArray(asset) }, null);
+            SetDiscovery(new JsonObject { ["title"] = T("本地素材"), ["assets"] = new JsonArray(asset) }, null);
     }
     private Task<JsonNode?> Download(JsonNode asset, object? action = null) =>
         core.Call("download", new
@@ -282,7 +282,7 @@ public partial class MainWindow
                     break;
                 case "open":
                     if (row.Phase != "complete" || !JobRow.Openable(row.File) || !File.Exists(row.File))
-                        throw new IOException("文件无法打开");
+                        throw new IOException(T("文件无法打开"));
                     Process.Start(new ProcessStartInfo(Path.GetFullPath(row.File)) { UseShellExecute = true, Verb = "open" })?.Dispose();
                     break;
                 case "inspect":
@@ -297,7 +297,7 @@ public partial class MainWindow
                     break;
                 case "remove-job":
                     await core.Call(action, new { task = row.Id });
-                    Alert("已从下载列表移除。", false, true);
+                    Alert(T("已从下载列表移除。"), false, true);
                     break;
                 default:
                     await core.Call(action, new { task = row.Id, local, peers });
@@ -332,11 +332,11 @@ public partial class MainWindow
         {
             var center = Stack(5, IconWell("tray", "#E4EEEA", 42), Text(queueFilter switch
             {
-                "active" => "当前没有进行中的任务",
-                "held" => "当前没有待确认的文件",
-                _ => "还没有下载任务"
+                "active" => T("当前没有进行中的任务"),
+                "held" => T("当前没有待确认的文件"),
+                _ => T("还没有下载任务")
             }, 16, Ink, true),
-                Text(queueFilter == "all" ? "识别链接并选好素材后，进度会显示在这里。" : "切换到「全部」可查看其他任务。", 13, Muted));
+                Text(queueFilter == "all" ? T("识别链接并选好素材后，进度会显示在这里。") : T("切换到「全部」可查看其他任务。"), 13, Muted));
             center.HorizontalAlignment = HorizontalAlignment.Center;
             foreach (var child in center.Children)
                 child.HorizontalAlignment = HorizontalAlignment.Center;
@@ -427,10 +427,10 @@ internal sealed class JobRow
             mainAction.IsEnabled = false;
             mainAction.Content = key switch
             {
-                "pause" => "正在暂停…",
-                "resume" => actionLabel == "重新检查" ? "正在检查…" : "正在继续…",
-                "inspect" => "正在识别…",
-                _ => "正在打开…"
+                "pause" => T("正在暂停…"),
+                "resume" => actionLabel == T("重新检查") ? T("正在检查…") : T("正在继续…"),
+                "inspect" => T("正在识别…"),
+                _ => T("正在打开…")
             };
             try
             {
@@ -447,19 +447,19 @@ internal sealed class JobRow
                 }
             }
         };
-        folderAction = Button("目录", () => _ = action(this, "folder"), "task");
-        previewAction = Button("预览", () => _ = action(this, "preview-job"), "task");
+        folderAction = Button(T("目录"), () => _ = action(this, "folder"), "task");
+        previewAction = Button(T("预览"), () => _ = action(this, "preview-job"), "task");
         previewAction.IsVisible = false;
-        removeAction = Button("移除", () => { }, "task");
-        Avalonia.Automation.AutomationProperties.SetName(removeAction, "从列表移除");
-        ToolTip.SetTip(removeAction, "从列表移除，保留已下载文件");
+        removeAction = Button(T("移除"), () => { }, "task");
+        Avalonia.Automation.AutomationProperties.SetName(removeAction, T("从列表移除"));
+        ToolTip.SetTip(removeAction, T("从列表移除，保留已下载文件"));
         removeAction.Click += async (_, _) =>
         {
             removeAction.IsEnabled = false;
             try { await action(this, "remove-job"); }
             finally { removeAction.IsEnabled = true; }
         };
-        upscaleAction = Button("RTX 超分", () => { }, "task");
+        upscaleAction = Button(T("RTX 超分"), () => { }, "task");
         upscaleAction.IsVisible = false;
         upscaleAction.Click += async (_, _) =>
         {
@@ -500,12 +500,12 @@ internal sealed class JobRow
             };
             (string key, string label) = Phase switch
             {
-                _ when Active => ("pause", "暂停"),
-                "complete" when Openable(File) => ("open", "打开文件"),
+                _ when Active => ("pause", T("暂停")),
+                "complete" when Openable(File) => ("open", T("打开文件")),
                 "complete" => ("", ""),
-                _ when Webpage.Length > 0 => ("inspect", "重新识别"),
-                "awaiting-scan" => ("resume", "重新检查"),
-                "paused" or "failed" => ("resume", "继续"),
+                _ when Webpage.Length > 0 => ("inspect", T("重新识别")),
+                "awaiting-scan" => ("resume", T("重新检查")),
+                "paused" or "failed" => ("resume", T("继续")),
                 _ => ("", "")
             };
             folderAction.IsVisible = Phase == "complete";
@@ -528,24 +528,25 @@ internal sealed class JobRow
         stamp = Stopwatch.GetTimestamp();
         remaining = n["remaining_seconds"]?.GetValue<ulong>();
         processingFraction = n["processing_fraction"]?.GetValue<double>();
-        detail.Text = n["detail"]?.ToString();
+        string? engineDetail = n["detail"]?.ToString();
+        detail.Text = engineDetail == null ? null : T(engineDetail);
         isUpscaling = Phase == "processing" &&
-            (processingFraction.HasValue || detail.Text?.StartsWith("正在运行 NVIDIA", StringComparison.Ordinal) == true);
+            (processingFraction.HasValue || engineDetail?.StartsWith("正在运行 NVIDIA", StringComparison.Ordinal) == true);
         state.Text = Phase switch
         {
-            "queued" => "等待中",
-            "downloading" => "下载中",
-            "paused" => "已暂停",
-            "complete" => "已完成",
-            "verifying" => "校验中",
-            "processing" => "处理媒体",
-            "scanning" => "检查文件",
-            "awaiting-scan" => "待确认",
-            "quarantined" => "已隔离",
-            _ => "未完成"
+            "queued" => T("等待中"),
+            "downloading" => T("下载中"),
+            "paused" => T("已暂停"),
+            "complete" => T("已完成"),
+            "verifying" => T("校验中"),
+            "processing" => T("处理媒体"),
+            "scanning" => T("检查文件"),
+            "awaiting-scan" => T("待确认"),
+            "quarantined" => T("已隔离"),
+            _ => T("未完成")
         };
         info.Text = isUpscaling
-            ? processingFraction is { } fraction ? $"超分辨率  {fraction:P0}" : "正在准备 RTX 超分辨率…"
+            ? processingFraction is { } fraction ? T("超分辨率  {0:P0}", fraction) : T("正在准备 RTX 超分辨率…")
             : total > 0 ? $"{Bytes(received)}  /  {Bytes(total)}    ·    {Math.Clamp(received / total, 0, 1):P0}" : Bytes(received);
         detail.IsVisible = Phase is "failed" or "quarantined" or "awaiting-scan" && !string.IsNullOrEmpty(detail.Text);
         UpdateBar(Phase == "downloading" ? rate : 0, reduced);
@@ -577,11 +578,11 @@ internal sealed class JobRow
         seconds -= Math.Min(seconds, (ulong)age);
         eta.Text = seconds switch
         {
-            0 => "即将完成",
-            < 60 => $"预计剩余 {seconds} 秒",
-            < 3600 => $"预计剩余 {seconds / 60} 分 {seconds % 60} 秒",
-            < 86400 => $"预计剩余 {seconds / 3600} 小时 {seconds / 60 % 60} 分",
-            _ => "预计剩余 1 天以上"
+            0 => T("即将完成"),
+            < 60 => T("预计剩余 {0} 秒", seconds),
+            < 3600 => T("预计剩余 {0} 分 {1} 秒", seconds / 60, seconds % 60),
+            < 86400 => T("预计剩余 {0} 小时 {1} 分", seconds / 3600, seconds / 60 % 60),
+            _ => T("预计剩余 1 天以上")
         };
         eta.IsVisible = true;
     }

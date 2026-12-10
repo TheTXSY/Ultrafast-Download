@@ -64,16 +64,23 @@ impl RouteStats {
     }
 
     fn sample(&self, throughput: u64) {
-        let _ = self
-            .throughput
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |previous| {
-                Some(if previous == 0 {
-                    throughput
-                } else {
-                    previous.saturating_mul(3).saturating_add(throughput) / 4
-                })
-            });
+        smooth_sample(&self.throughput, throughput);
         self.failures.store(0, Ordering::Relaxed);
+    }
+}
+
+fn smooth_sample(value: &AtomicU64, sample: u64) {
+    let mut previous = value.load(Ordering::Relaxed);
+    loop {
+        let next = if previous == 0 {
+            sample
+        } else {
+            previous.saturating_mul(3).saturating_add(sample) / 4
+        };
+        match value.compare_exchange_weak(previous, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return,
+            Err(current) => previous = current,
+        }
     }
 }
 

@@ -180,6 +180,12 @@ impl Session {
             store.accept(&arg::<String>(p, "version")?)?;
             return Ok(Value::Null);
         }
+        if op == "language" && !store.accepted() {
+            let mut settings = store.settings()?;
+            settings.interface_language = arg(p, "interface_language")?;
+            store.save_settings(&settings)?;
+            return Ok(json!(settings.interface_language));
+        }
         store.require_consent()?;
         let private = flag(p, "local");
         let access = ResumeAccess {
@@ -220,24 +226,25 @@ impl Session {
                             .await?
                     ));
                 }
-                let page = if op == "dav" {
-                    Discovery {
+                if op == "dav" {
+                    Ok(json!(Discovery {
                         title: "WebDAV".into(),
                         assets: self.engine.webdav(&url, private).await?,
                         note: None,
-                    }
+                    }))
                 } else {
                     let found = self.engine.crawl(&url, options).await?;
-                    Discovery {
-                        title: "站点资源".into(),
-                        assets: found.assets,
-                        note: Some(format!("已查找 {} 页", found.pages.len())),
-                    }
-                };
-                Ok(json!(page))
+                    Ok(json!({
+                        "assets": found.assets,
+                        "pages_searched": found.pages.len()
+                    }))
+                }
             }
             "settings" => {
                 let mut s = store.settings()?;
+                if p.get("interface_language").is_some() {
+                    s.interface_language = arg(p, "interface_language")?;
+                }
                 if let Some(v) = p.get("performance") {
                     s.performance = serde_json::from_value(v.clone())?;
                 }

@@ -24,7 +24,7 @@ public partial class MainWindow
     private Control BuildVisualFormats(JsonArray assets)
     {
         var target = new ComboBox { MinWidth = 170, MaxWidth = 295, VerticalAlignment = VerticalAlignment.Center };
-        AutomationProperties.SetName(target, "要设置保存方式的视频");
+        AutomationProperties.SetName(target, T("要设置保存方式的视频"));
         var title = Text("", 13, Teal, true);
         title.MaxWidth = 180;
         title.TextWrapping = TextWrapping.NoWrap;
@@ -32,7 +32,7 @@ public partial class MainWindow
         var buttons = new Dictionary<string, Button>();
         var choices = Actions(title, target);
         int[] videos = [];
-        foreach (var (kind, label) in new[] { ("original", "完整视频"), ("original-audio", "原声"), ("clip", "截取片段") })
+        foreach (var (kind, label) in new[] { ("original", T("完整视频")), ("original-audio", T("原声")), ("clip", T("截取片段")) })
         {
             var button = Button(label, () =>
             {
@@ -105,8 +105,8 @@ public partial class MainWindow
             string? mode = chosen.Contains(index) ? visualFormats.GetValueOrDefault(index) : null;
             label.Text = mode switch
             {
-                "original-audio" => text + "   ·   原声",
-                "clip" => text + "   ·   截取片段",
+                "original-audio" => text + T("   ·   原声"),
+                "clip" => text + T("   ·   截取片段"),
                 _ => text
             };
         }
@@ -124,8 +124,8 @@ public partial class MainWindow
             new Size(capture["width"]!.GetValue<int>(), capture["height"]!.GetValue<int>()),
             regions, capture["area"] is { } area ? ReadBounds(area) : null, chosen, SyncChecks);
         visualSurface = surface;
-        AutomationProperties.SetName(visualSurface, "网页框选画面");
-        AutomationProperties.SetHelpText(visualSurface, "拖框添加素材，点按单项可选中或取消。键盘用户可切换到素材列表。");
+        AutomationProperties.SetName(visualSurface, T("网页框选画面"));
+        AutomationProperties.SetHelpText(visualSurface, T("拖框添加素材，点按单项可选中或取消。键盘用户可切换到素材列表。"));
         var frame = new Border
         {
             CornerRadius = new CornerRadius(14),
@@ -133,13 +133,13 @@ public partial class MainWindow
             Background = Brush.Parse("#EAF1F0"),
             Child = visualSurface
         };
-        var save = BusyButton("保存框内画面", "正在保存…", async () =>
+        var save = BusyButton(T("保存框内画面"), T("正在保存…"), async () =>
         {
-            var png = new FilePickerFileType("PNG 图片") { Patterns = ["*.png"] };
+            var png = new FilePickerFileType(T("PNG 图片")) { Patterns = ["*.png"] };
             var destination = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
             {
-                Title = "保存框内画面",
-                SuggestedFileName = "UFD 网页选区.png",
+                Title = T("保存框内画面"),
+                SuggestedFileName = T("UFD 网页选区.png"),
                 DefaultExtension = "png",
                 FileTypeChoices = [png]
             });
@@ -147,14 +147,14 @@ public partial class MainWindow
                 return;
             await using var output = await destination.OpenWriteAsync();
             surface.SaveCrop(output);
-            Alert("框内画面已保存。", false);
+            Alert(T("框内画面已保存。"), false);
         }, "surface");
         void UpdateSave() => save.IsEnabled = surface.CanSaveCrop;
         UpdateSave();
         surface.CropChanged += UpdateSave;
         return (Stack(8, frame, Text(regions.Length > 0
-            ? "拖框选取 · 单击选中或取消"
-            : "拖框保存可见画面 · 素材列表可查看原件", 12, Muted)), save);
+            ? T("拖框选取 · 单击选中或取消")
+            : T("拖框保存可见画面 · 素材列表可查看原件"), 12, Muted)), save);
     }
 }
 
@@ -206,7 +206,7 @@ internal sealed class VisualSelectionSurface : Control
         }
         catch (Exception error) when (error is ArgumentException or FormatException or IOException or InvalidOperationException)
         {
-            AutomationProperties.SetHelpText(this, "无法显示网页画面，可切换到素材列表。");
+            AutomationProperties.SetHelpText(this, T("无法显示网页画面，可切换到素材列表。"));
             Cursor = Cursor.Default;
             crop = null;
             CropChanged?.Invoke();
@@ -359,8 +359,8 @@ internal sealed class VisualSelectionSurface : Control
 
     public void SaveCrop(Stream output)
     {
-        var bounds = crop ?? throw new IOException("请先拖框选取画面。");
-        using var source = SKBitmap.Decode(Convert.FromBase64String(encoded)) ?? throw new IOException("无法读取网页画面。");
+        var bounds = crop ?? throw new IOException(T("请先拖框选取画面。"));
+        using var source = SKBitmap.Decode(Convert.FromBase64String(encoded)) ?? throw new IOException(T("无法读取网页画面。"));
         SaveCrop(source, bounds, output);
     }
 
@@ -372,6 +372,6 @@ internal sealed class VisualSelectionSurface : Control
             Math.Min(source.Height, (int)Math.Ceiling(pixels.Bottom)));
         using var cropped = new SKBitmap();
         if (!source.ExtractSubset(cropped, subset) || !cropped.Encode(output, SKEncodedImageFormat.Png, 100))
-            throw new IOException("无法保存框内画面。");
+            throw new IOException(T("无法保存框内画面。"));
     }
 }

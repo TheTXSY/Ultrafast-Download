@@ -1,5 +1,6 @@
 use super::{
-    RangeJob, Source, Transfer, identity_request, require_identity, strong_validator,
+    RangeJob, Source, Transfer, identity_request, require_identity, smooth_sample,
+    strong_validator,
     tuning::{PROBE_WINDOW, RouteKey, UltraTuning},
     write_chunk,
 };
@@ -412,16 +413,7 @@ impl Transfer {
         let connected = Instant::now();
         let mut response = operation(cancel, send(builder)).await??;
         let latency = (connected.elapsed().as_millis() as u64).min(30_000);
-        let _ = source
-            .stats
-            .latency_ms
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |old| {
-                Some(if old == 0 {
-                    latency
-                } else {
-                    (old * 3 + latency) / 4
-                })
-            });
+        smooth_sample(&source.stats.latency_ms, latency);
         let retry_after = admission.observe(&response);
         if matches!(
             response.status(),

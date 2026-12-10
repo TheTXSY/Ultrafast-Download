@@ -136,7 +136,7 @@ function collectPageAssets(visual) {
     const label = (anchor.getAttribute("aria-label") || anchor.getAttribute("title") || anchor.textContent).trim().slice(0, 120);
     const rel = anchor.getAttribute("rel")?.toLowerCase().split(/\s+/) ?? [];
     const explicit = anchor.hasAttribute("download") || rel.includes("download") || rel.includes("attachment") ||
-      /^(?:download\b|(?:下载|导出|保存)(?:附件|文件|文档|素材|原图|音频|视频|[\s：:。、]|$))/i.test(label);
+      /^(?:(?:download|télécharger|téléchargement)\b|(?:下载|导出|保存)(?:附件|文件|文档|素材|原图|音频|视频|[\s：:。、]|$))/i.test(label);
     add(anchor.getAttribute("href"), mimeKind(anchor.getAttribute("type")) ?? (explicit ? "file" : undefined),
       anchor.getAttribute("download") || (explicit ? label : undefined), anchor);
   }

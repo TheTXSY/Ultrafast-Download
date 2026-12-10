@@ -2,7 +2,7 @@ importScripts("bridge-client.js");
 
 chrome.runtime.onInstalled.addListener(() => {
   chrome.contextMenus.create({
-    id: "ufd-download", title: "用 UFD 下载", contexts: ["page", "link", "image", "video", "audio"],
+    id: "ufd-download", title: ufdMessage("downloadWithUfd"), contexts: ["page", "link", "image", "video", "audio"],
     documentUrlPatterns: ["https://*/*", "http://*/*"],
   });
 });
@@ -33,17 +33,17 @@ async function sendVisualPage({page, regions, selected, formats, area, width, he
       !Array.isArray(regions) || regions.length > 240 || !Array.isArray(selected) || selected.length > 96 ||
       !Array.isArray(formats) || formats.length > selected.length ||
       !Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1) {
-    throw new Error("当前网页已变化，请重新打开框选。");
+    throw new Error(ufdMessage("pageChanged"));
   }
   const {ufdPairingCode = ""} = await chrome.storage.session.get("ufdPairingCode");
-  if (!UfdBridge.validCode(ufdPairingCode)) throw new Error("请先和 UFD 完成本机配对。");
+  if (!UfdBridge.validCode(ufdPairingCode)) throw new Error(ufdMessage("pairWithUfd"));
   let changed = false;
   const switched = info => { if (info.windowId === windowId && info.tabId !== tabId) changed = true; };
   const updated = (id, change) => { if (id === tabId && (change.status === "loading" || change.url)) changed = true; };
   async function ensureActive() {
     const [tab] = await chrome.tabs.query({active:true, windowId});
     if (changed || tab?.id !== tabId || tab?.url !== sender.url || tab?.pendingUrl)
-      throw new Error("请保持原网页在当前标签页，再发送一次。");
+      throw new Error(ufdMessage("keepTabActive"));
   }
   chrome.tabs.onActivated.addListener(switched);
   chrome.tabs.onUpdated.addListener(updated);
@@ -60,7 +60,7 @@ async function sendVisualPage({page, regions, selected, formats, area, width, he
   let image;
   try {
     if (Math.abs(bitmap.width/bitmap.height - width/height) > (width/height) * .02)
-      throw new Error("网页大小已变化，请重新框选后发送。");
+      throw new Error(ufdMessage("viewportChanged"));
     const scale = Math.min(1, 1440/bitmap.width, 1000/bitmap.height);
     width = Math.max(1, Math.round(bitmap.width*scale));
     height = Math.max(1, Math.round(bitmap.height*scale));
@@ -69,7 +69,7 @@ async function sendVisualPage({page, regions, selected, formats, area, width, he
     let jpeg = await canvas.convertToBlob({type:"image/jpeg", quality:.90});
     if (jpeg.size > 1024*1024)
       jpeg = await canvas.convertToBlob({type:"image/jpeg", quality:.80});
-    if (jpeg.size > 1024*1024) throw new Error("当前画面太大，请缩小浏览器窗口后重试。");
+    if (jpeg.size > 1024*1024) throw new Error(ufdMessage("captureTooLarge"));
     const bytes = new Uint8Array(await jpeg.arrayBuffer());
     let binary = "";
     for (let offset = 0; offset < bytes.length; offset += 8192)
@@ -87,10 +87,10 @@ async function sendDownload(info, tab) {
   if (tabId == null) return;
   let message, failed = false;
   try {
-    if (!url) throw new Error("这个地址无法直接下载。可用扩展识别当前网页素材。");
+    if (!url) throw new Error(ufdMessage("notDirectDownload"));
     const { ufdPairingCode = "" } = await chrome.storage.session.get("ufdPairingCode");
     await UfdBridge.post("download", url, ufdPairingCode);
-    message = "UFD 已接收，打开桌面端查看下载或选择素材。";
+    message = ufdMessage("openDesktop");
   } catch (error) { failed = true; message = error.message; }
   await chrome.storage.session.set({ ufdLastStatus: message });
   await chrome.action.setTitle({ tabId, title: message });

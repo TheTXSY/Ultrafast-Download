@@ -18,9 +18,21 @@ pub const POLICY: &str = include_str!("../USAGE-POLICY.md");
 pub const POLICY_VERSION: &str = "1";
 const METADATA_LIMIT: u64 = 8 * 1024 * 1024;
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+pub enum InterfaceLanguage {
+    #[default]
+    #[serde(rename = "zh-CN")]
+    Chinese,
+    #[serde(rename = "en")]
+    English,
+    #[serde(rename = "fr")]
+    French,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Settings {
+    pub interface_language: InterfaceLanguage,
     pub performance: Performance,
     pub security: SecurityLevel,
     pub output_directory: Option<PathBuf>,

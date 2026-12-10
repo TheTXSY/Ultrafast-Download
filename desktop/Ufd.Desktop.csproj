@@ -3,11 +3,12 @@
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
     <AssemblyName>UFD</AssemblyName>
-    <Version>0.3.3</Version>
+    <Version>0.3.4</Version>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
     <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
+    <UseDefaultPublishRuntimeIdentifier>false</UseDefaultPublishRuntimeIdentifier>
     <PublishSingleFile>true</PublishSingleFile>
     <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
     <DebugType>embedded</DebugType>
@@ -19,6 +20,10 @@
                       PrivateAssets="contentfiles;analyzers;build;buildTransitive" />
     <EmbeddedResource Include="../browser-extension/page-assets.js" LogicalName="Ufd.PageAssets.js" />
     <EmbeddedResource Include="../browser-extension/visual-selection.js" LogicalName="Ufd.VisualPicker.js" />
+    <EmbeddedResource Include="Translations.json" LogicalName="Ufd.Translations.json" />
+    <EmbeddedResource Include="../browser-extension/_locales/zh_CN/messages.json" LogicalName="Ufd.Extension.zh_CN.json" />
+    <EmbeddedResource Include="../browser-extension/_locales/en/messages.json" LogicalName="Ufd.Extension.en.json" />
+    <EmbeddedResource Include="../browser-extension/_locales/fr/messages.json" LogicalName="Ufd.Extension.fr.json" />
   </ItemGroup>
   <Target Name="UseOnlyWebView2Core" BeforeTargets="ResolveAssemblyReferences">
     <ItemGroup>

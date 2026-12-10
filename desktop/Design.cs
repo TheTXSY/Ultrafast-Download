@@ -82,7 +82,7 @@ internal static class Design
     public static void SelectChoice(Button button, bool selected)
     {
         button.Classes.Set("selected", selected);
-        AutomationProperties.SetItemStatus(button, selected ? "已选中" : "未选中");
+        AutomationProperties.SetItemStatus(button, selected ? T("已选中") : T("未选中"));
     }
     public static Control MenuLabel(string label)
     {
@@ -151,7 +151,7 @@ internal static class Design
             bytes /= 1024;
             i++;
         }
-        return $"{bytes:0.#} {units[i]}";
+        return T("{0:0.#} {1}", bytes, units[i]);
     }
 }
 

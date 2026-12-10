@@ -5,6 +5,7 @@ using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.VisualTree;
+using Ufd.Desktop;
 
 namespace Ufd.DesktopSmoke;
 
@@ -21,14 +22,17 @@ public sealed partial class SmokeApp
             throw new InvalidOperationException("Could not hide the native test window before opening it.");
     }
 
-    private static async Task CheckLiveNative(Window window, string fixture, string data, bool checkStream)
+    private static async Task CheckLiveNative(Window window, string fixture, string data, bool checkStream, bool french)
     {
         var handle = window.TryGetPlatformHandle()!.Handle;
         Require(DwmGetWindowAttribute(handle, 14, out int cloaked, sizeof(int)) == 0 && cloaked != 0,
             "The native test window became visible.");
+        using var resource = typeof(App).Assembly.GetManifestResourceStream("Ufd.Translations.json")!;
+        var translations = JsonSerializer.Deserialize<Dictionary<string, string[]>>(resource)!;
+        string Label(string source) => french && translations.TryGetValue(source, out var labels) ? labels[1] : source;
         Task<T> Find<T>(string name) where T : Control => Until(() =>
             window.GetVisualDescendants().OfType<T>().FirstOrDefault(c => c.IsEffectivelyVisible &&
-                (AutomationProperties.GetName(c) == name || c is Button b && Equals(b.Content, name))), name);
+                (AutomationProperties.GetName(c) == Label(name) || c is Button b && Equals(b.Content, Label(name)))), name);
         async Task ClickButton(string name)
         {
             var button = await Find<Button>(name);
@@ -36,11 +40,13 @@ public sealed partial class SmokeApp
             button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         }
 
+        if (french)
+            await ClickButton("Français");
         await ClickButton("我同意，开始使用");
         await ClickButton("设置");
         await ClickButton("传输与安全");
         var options = await Until(() => window.GetVisualDescendants().OfType<Expander>()
-            .FirstOrDefault(e => e.IsEffectivelyVisible && Equals(e.Header, "扫描器与会话权限")), "session permissions");
+            .FirstOrDefault(e => e.IsEffectivelyVisible && Equals(e.Header, Label("扫描器与会话权限"))), "session permissions");
         options.IsExpanded = true;
         (await Find<CheckBox>("允许本次会话访问本地网络")).IsChecked = true;
         await ClickButton("下载");
@@ -116,6 +122,8 @@ public sealed partial class SmokeApp
         }
 
         await Wait(async () => await Element("surface") != null && await Element("film") != null, "live DOM and picker");
+        Require(await Attribute("dock", "aria-label") == (french ? "Sélection de page UFD" : "UFD 网页框选"),
+            "The web picker did not use the desktop language.");
         await Command("Input.dispatchMouseEvent", new { type = "mouseWheel", x = 170, y = 150, deltaX = 0, deltaY = 670 });
         await Wait(async () => (await Eval("scrollY"))!.GetValue<int>() > 500, "native scrolling");
         await ClickElement("start-film");
@@ -142,7 +150,8 @@ public sealed partial class SmokeApp
         await ClickElement("browse");
         await ClickElement("export-file");
         await Until(() => window.GetVisualDescendants().OfType<TextBlock>()
-            .FirstOrDefault(label => label.IsEffectivelyVisible && label.Text?.StartsWith("网页附件已找到") == true), "attachment ready");
+            .FirstOrDefault(label => label.IsEffectivelyVisible &&
+                label.Text == Label("网页附件已找到，可在「素材列表」中选择。")), "attachment ready");
         await ClickButton("素材列表");
         Require((await Find<CheckBox>("slides.pdf")).IsChecked == true && (await Find<CheckBox>("Live preview")).IsChecked == true,
             "The attachment action reset the existing selection.");
