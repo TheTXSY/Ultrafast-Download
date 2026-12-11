@@ -8,6 +8,7 @@ import pathlib
 import re
 import socketserver
 import subprocess
+from policy_fixture import policy_version
 import tempfile
 import threading
 import time
@@ -99,7 +100,7 @@ def main():
         base = f"http://127.0.0.1:{server.server_address[1]}"
         folder = pathlib.Path(folder)
         cmd = [str(exe), "--data-dir", str(folder / "data"), "--quiet"]
-        subprocess.run([*cmd, "policy", "accept", "--version", "1"], check=True, capture_output=True)
+        subprocess.run([*cmd, "policy", "accept", "--version", policy_version(subprocess.check_output([*cmd, "policy", "show"], encoding="utf-8"))], check=True, capture_output=True)
         results = []
         for repeat in range(args.repeats):
             for route, mode in [("single", "ultra-fast"), ("ranges", "lite"), ("ranges", "balanced"), ("ranges", "ultra-fast")]:

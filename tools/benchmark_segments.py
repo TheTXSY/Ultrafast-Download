@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 from statistics import median
 import subprocess
+from policy_fixture import policy_version
 import tempfile
 import threading
 import time
@@ -152,7 +153,7 @@ def main():
                 current, old = args.ufd.resolve(), args.baseline.resolve()
 
                 def cli(exe, *argv, check=True):
-                    return subprocess.run([str(exe), "--quiet", "--data-dir", str(root / "data"), *argv],
+                    return subprocess.run([str(exe), "--quiet", "--data-dir", str(root / ("data-current" if exe == current else "data-baseline")), *argv],
                                           capture_output=True, encoding="utf-8", errors="replace", env=env,
                                           timeout=90, check=check)
 
@@ -170,7 +171,9 @@ def main():
                             assert output.read_bytes() == expected, run
                     return elapsed
 
-                cli(current, "policy", "accept", "--version", "1")
+                for exe in {current, old}:
+                    version = policy_version(cli(exe, "policy", "show").stdout)
+                    cli(exe, "policy", "accept", "--version", version)
                 timings = {"old": [], "new": []}
                 for i in range(3):
                     for label, exe in ([("old", old), ("new", current)] if i % 2 == 0 else [("new", current), ("old", old)]):

@@ -18,6 +18,8 @@ internal sealed class NetworkDashboard : Border
     private readonly TextBlock state = Text(T("当前空闲"), 12, Mist);
     private readonly Border indicator = new() { Width = 6, Height = 6, CornerRadius = new(3) };
     private readonly NetworkTrend trend = new() { Height = 77, IsHitTestVisible = false };
+    private readonly StackPanel environment = Stack(7);
+    private readonly TextBlock environmentStatus = Text("", 13, Mist);
 
     public NetworkDashboard()
     {
@@ -53,7 +55,10 @@ internal sealed class NetworkDashboard : Border
         stats.VerticalAlignment = VerticalAlignment.Center;
         var metrics = Columns("192,*,126", current, chart, stats);
         metrics.RowDefinitions = new RowDefinitions("Auto,Auto");
-        Child = Stack(12, heading, metrics);
+        AutomationProperties.SetAutomationId(environmentStatus, "ufd-environment-report");
+        AutomationProperties.SetLiveSetting(environmentStatus, AutomationLiveSetting.Polite);
+        environmentStatus.IsVisible = false;
+        Child = Stack(12, heading, metrics, environment);
         bool? compact = null;
         SizeChanged += (_, e) =>
         {
@@ -72,6 +77,19 @@ internal sealed class NetworkDashboard : Border
             Grid.SetRow(chart, narrow ? 1 : 0);
         };
         Padding = new Thickness(22, 13, 22, 14);
+    }
+
+    public void AddEnvironmentButton(Button button)
+    {
+        button.HorizontalAlignment = HorizontalAlignment.Left;
+        environment.Children.Add(button);
+        environment.Children.Add(environmentStatus);
+    }
+
+    public void ShowEnvironment(string details)
+    {
+        environmentStatus.Text = details;
+        environmentStatus.IsVisible = true;
     }
 
     public bool Update(double speed, int downloading, bool online, bool animate)

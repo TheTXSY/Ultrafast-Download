@@ -162,6 +162,7 @@ mod tests {
             range_traffic: Traffic::Bulk,
             max_workers: 1,
             initial_workers: 1,
+            generation: 0,
         };
         tokio::fs::write(&job.path, b"abcdefghijkl").await?;
         write_json(

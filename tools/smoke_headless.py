@@ -61,6 +61,11 @@ def main():
         </script>"""
         responses["/live.html"] = ("text/html", live)
         responses["/live-test.mp4"] = ("video/mp4", args.live_video.read_bytes())
+        responses["/crawler-only.mp4"] = responses["/live-test.mp4"]
+        responses["/crawler-player.html"] = ("text/html", b"""<!doctype html><title>Crawler-backed player</title>
+          <meta property="og:video" content="/crawler-only.mp4"><meta property="og:video:type" content="video/mp4">
+          <video id="crawler-player" width="280" height="160" style="background:#24484b" muted></video>
+          <script>document.querySelector('video').src=URL.createObjectURL(new MediaSource());</script>""")
         responses[attachment_path] = ("text/plain", attachment_bytes)
     if args.stream_video:
         fragmented = args.stream_video.read_bytes()
@@ -133,7 +138,8 @@ def main():
         responses.update({"/visual.html": ("text/html", visual_page.encode()),
                           "/nested.html": ("text/html", b'<a download href="/inside">Nested file</a>'),
                           "/cover.svg": ("image/svg+xml", svg), "/wide.svg": ("image/svg+xml", svg),
-                          "/fallback.svg": ("image/svg+xml", svg)})
+                          "/fallback.svg": ("image/svg+xml", svg),
+                          "/outside.pdf": ("application/pdf", b"%PDF-1.4\n%%EOF\n")})
     if args.video:
         media_type, page = responses["/index.html"]
         media = args.video.read_bytes()
@@ -246,14 +252,23 @@ def main():
                         command.append("--live-stream")
                     subprocess.run(command, check=True, timeout=140)
                     assert (root / "data" / "Downloads" / "meeting-notes.txt").read_bytes() == attachment_bytes
+                    assert (root / "data" / "Downloads" / "crawler-only.mp4").read_bytes() == args.live_video.read_bytes()
                     if args.stream_video:
                         assert (root / "data" / "Downloads" / "Nested live stream.mp4").read_bytes() == fragmented
                     return
                 if args.languages:
+                    data = root / "data"
+                    data.mkdir(exist_ok=True)
+                    (data / "settings.toml").write_text("auto_site_support = true\n", encoding="utf-8")
+                    (data / "consent.json").write_text(
+                        json.dumps({"version": "1", "sha256": "0" * 64, "accepted_at": 0}),
+                        encoding="utf-8",
+                    )
                     localized = [*command, "--check-languages"]
                     subprocess.run(localized, check=True, timeout=85)
                     subprocess.run([*localized, "--check-language-restart"], check=True, timeout=30)
                     assert (root / "data" / "Downloads" / "theme.wav").read_bytes() == wave
+                    assert "auto_site_support = true" in (data / "settings.toml").read_text(encoding="utf-8")
                     return
                 if args.video:
                     command.append("--check-vsr-dialog")

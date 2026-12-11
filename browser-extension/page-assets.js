@@ -1,5 +1,5 @@
 // Chrome runs this function in the active tab's isolated world.
-function collectPageAssets(visual) {
+function collectPageAssets(visual, nativeMedia) {
   const assets = new Map();
   const kinds = {
     video: /\.(mp4|m4v|webm|avi|mov|mkv|ogv|mpg|mpeg|3gp)$/i,
@@ -121,6 +121,10 @@ function collectPageAssets(visual) {
     for (const url of manifests)
       add(url, "playlist", player?.name, player?.element);
   }
+  const mainPlayer = unresolved.get(document)?.element;
+  if (visual && nativeMedia && mainPlayer?.localName === "video" &&
+      counts.get(document) === 1 && observed.get(document)?.size === 0)
+    add(nativeMedia.url, nativeMedia.kind, nativeMedia.name, mainPlayer);
   const cover = document.querySelector("meta[property='og:image'], meta[property='og:image:secure_url']");
   add(cover?.content, "image");
   for (const preload of Array.from(document.querySelectorAll("link[rel~=preload][href][as]")).slice(0, 150)) {

@@ -2,7 +2,11 @@ use crate::{AssetKind, Discovery, Store, discovery::asset};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
-use std::{collections::HashSet, net::SocketAddr, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    net::SocketAddr,
+    time::Duration,
+};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
@@ -212,7 +216,7 @@ async fn read_import(
         return Ok(BrowserImport::Snapshot { url, html });
     }
     if route == "page-assets" {
-        let (url, discovery) = capture_page(serde_json::from_str(text)?)?;
+        let (url, discovery, _) = capture_page(serde_json::from_str(text)?)?;
         return Ok(BrowserImport::Page { url, discovery });
     }
     if route == "visual-page" {
@@ -248,13 +252,18 @@ struct CapturedAsset {
     name: Option<String>,
 }
 
-fn capture_page(mut page: CapturedPage) -> Result<(Url, Discovery)> {
+fn capture_page(mut page: CapturedPage) -> Result<(Url, Discovery, Vec<Option<usize>>)> {
     ensure!(page.assets.len() <= 96, "too many browser assets");
     ensure!(browser_asset_url(&mut page.url), "invalid browser page URL");
-    let mut seen = HashSet::new();
+    let mut seen = HashMap::new();
     let mut assets = Vec::new();
+    let mut indices = Vec::with_capacity(page.assets.len());
     for mut item in page.assets {
-        if browser_asset_url(&mut item.url) && seen.insert(item.url.clone()) {
+        if !browser_asset_url(&mut item.url) {
+            indices.push(None);
+            continue;
+        }
+        let index = *seen.entry(item.url.clone()).or_insert_with(|| {
             let name = item.name.as_deref().filter(|name| !name.trim().is_empty());
             let mut asset = asset(item.url, name);
             if asset.kind == AssetKind::File
@@ -263,8 +272,11 @@ fn capture_page(mut page: CapturedPage) -> Result<(Url, Discovery)> {
             {
                 asset.kind = item.kind;
             }
+            let index = assets.len();
             assets.push(asset);
-        }
+            index
+        });
+        indices.push(Some(index));
     }
     let mut title: String = page.title.trim().chars().take(180).collect();
     if title.is_empty() {
@@ -280,12 +292,20 @@ fn capture_page(mut page: CapturedPage) -> Result<(Url, Discovery)> {
             assets,
             note,
         },
+        indices,
     ))
 }
 
 pub fn discover_rendered_page(page: serde_json::Value) -> Result<Discovery> {
-    let (_, discovery) = capture_page(serde_json::from_value(page)?)?;
-    Ok(discovery)
+    Ok(discover_rendered_page_indexed(page)?.0)
+}
+
+/// Maps each input index to the validated catalog entry, including duplicates.
+pub fn discover_rendered_page_indexed(
+    page: serde_json::Value,
+) -> Result<(Discovery, Vec<Option<usize>>)> {
+    let (_, discovery, indices) = capture_page(serde_json::from_value(page)?)?;
+    Ok((discovery, indices))
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -350,7 +370,7 @@ struct CapturedVisual {
 fn capture_visual(captured: CapturedVisual) -> Result<BrowserImport> {
     let CapturedVisual { page, mut visual } = captured;
     let count = page.assets.len();
-    let (url, discovery) = capture_page(page)?;
+    let (url, discovery, _) = capture_page(page)?;
     ensure!(
         count == discovery.assets.len(),
         "invalid or duplicate visual assets"

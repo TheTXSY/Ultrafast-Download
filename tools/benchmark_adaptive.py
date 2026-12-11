@@ -153,7 +153,7 @@ def run(exe, base):
                         return network_done - tail_start, at - started
 
             try:
-                request("accept", version="1")
+                request("accept", version=request("init")["version"])
                 request("settings", performance="lite")
                 tail, tail_total = transfer("/tail", False)
                 request("settings", performance="ultra-fast")

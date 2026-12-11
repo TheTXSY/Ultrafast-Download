@@ -6,7 +6,7 @@ Paste a file link to download it, or open a webpage inside UFD and draw a box ar
 
 ## Start here
 
-1. Download the ZIP, extract it, and run `UFD.exe`. Choose English, Simplified Chinese, or French, then read and accept the usage policy.
+1. Download the ZIP, extract it, and run `UFD.exe`. Choose English, Simplified Chinese, or French, then follow **Continue reading** through the usage policy and accept it on the last screen.
 2. Paste a link in **Downloads**. For a file link, click **Download directly**. For a webpage, click **Find assets**.
 3. Pick the videos, audio, images, or files you want and click **Download selected**.
 
@@ -22,7 +22,7 @@ The live webpage view uses Microsoft Edge WebView2 on Windows. Available assets 
 
 ## More ways to use UFD
 
-- Pause and resume downloads from the queue. Choose **UltraFast** in Settings to let UFD tune parallel connections.
+- Pause and resume downloads from the queue. **UltraFast** uses recent transfers to plan the next download on the same route. Choose **Check environment** on the network dashboard to see local conditions and learned routes.
 - Use Chrome or Edge to send links and webpage selections to UFD. Load the bundled `browser-extension` folder and pair it under **Settings → Components and connections**.
 - Use `ufd-cli.exe` for scripts, or download the Codex skill from the release. [Codex skill setup](skills/ufd/SKILL.md)
 

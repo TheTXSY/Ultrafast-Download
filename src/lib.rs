@@ -23,7 +23,10 @@ mod transfer;
 mod update;
 
 pub use boost::{Hardware, hardware, power_helper, request_power_lease, request_power_restore};
-pub use bridge::{BROWSER_PORT, BrowserBridge, BrowserImport, discover_rendered_page};
+pub use bridge::{
+    BROWSER_PORT, BrowserBridge, BrowserImport, discover_rendered_page,
+    discover_rendered_page_indexed,
+};
 pub use components::{ComponentInfo, components};
 pub use discovery::{CrawlOptions, CrawlResult, CrawledPage, official_page_handoff};
 pub use engine::{Engine, MirrorResult};

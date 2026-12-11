@@ -204,6 +204,7 @@ try {
     } finally {$env:PATH=$beforePath}
     $handle=Wait-For {$ui.Refresh(); if($ui.MainWindowHandle -ne [IntPtr]::Zero){$ui.MainWindowHandle}} 'window'
     $window=[Windows.Automation.AutomationElement]::FromHandle($handle)
+    1..5 | ForEach-Object { Press '继续阅读' }
     if($TestAutoSite) {
         $toggle=Wait-For {Named '需要时自动获取站点解析组件（约 24.3 MiB）'} 'optional compatibility choice'
         $pref=$toggle.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)

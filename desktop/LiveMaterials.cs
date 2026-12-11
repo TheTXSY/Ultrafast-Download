@@ -15,6 +15,8 @@ public partial class MainWindow
 {
     private LiveWebControl? liveWeb;
     private Uri? liveMaterialSource;
+    private JsonNode? seededDiscovery;
+    private Dictionary<string, int> seededMaterials = new(StringComparer.Ordinal);
     private bool IsLiveMaterials => liveMaterialSource?.Equals(WebAddress(source)) == true;
 
     private static Uri? WebAddress(string? address) =>
@@ -27,12 +29,12 @@ public partial class MainWindow
             throw new IOException(T("实时网页预览目前支持 Windows。"));
         var browser = liveWeb ??= BuildLiveWorkspace();
         bool samePage = address.Equals(WebAddress(browser.Web?.Source));
-        SetLiveVisible(true);
         try
         {
             if (samePage && browser.PickerReady)
                 await SeedLivePicker(browser);
-            else if (!samePage)
+            SetLiveVisible(true);
+            if (!samePage)
                 await browser.NavigateAsync(address);
         }
         catch
@@ -118,30 +120,47 @@ public partial class MainWindow
         PositionChanged -= LiveParentMoved;
         liveWeb?.CloseBrowser();
         liveWeb = null;
+        seededDiscovery = null;
+        seededMaterials.Clear();
         LiveHost.Content = null;
     }
 
     private async Task SeedLivePicker(LiveWebControl browser)
     {
-        if (!browser.PickerReady || discovery?["assets"] is not JsonArray assets ||
+        var result = discovery;
+        if (!browser.PickerReady || result?["assets"] is not JsonArray assets ||
             WebAddress(source)?.Equals(WebAddress(browser.Web?.Source)) != true)
             return;
-        var seed = chosen.Order().Take(96).Select(i => new
+        static object PickerAsset(JsonNode? asset) =>
+            new { url = Str(asset, "url"), kind = Str(asset, "kind"), name = Str(asset, "title") };
+        var indexed = chosen.Order().Where(i => (uint)i < (uint)assets.Count && WebAddress(Str(assets[i], "url")) != null)
+            .DistinctBy(i => Str(assets[i], "url")).Take(96).ToDictionary(i => Str(assets[i], "url"), i => i, StringComparer.Ordinal);
+        var seed = indexed.Values.Select(i => new
         {
-            asset = new { url = Str(assets[i], "url"), kind = Str(assets[i], "kind"), name = Str(assets[i], "title") },
+            asset = PickerAsset(assets[i]),
             format = visualFormats.GetValueOrDefault(i)
         });
-        await browser.PickerAsync($"sync({JsonSerializer.Serialize(seed)})");
+        var videos = assets.Where(asset => (Str(asset, "kind") is "video" or "playlist") &&
+                WebAddress(Str(asset, "url")) != null).DistinctBy(asset => Str(asset, "url")).Take(2).ToArray();
+        var fallback = videos.Length == 1 ? PickerAsset(videos[0]) : null;
+        await browser.PickerAsync($"sync({JsonSerializer.Serialize(seed)}, {JsonSerializer.Serialize(fallback)})");
+        if (browser == liveWeb && result == discovery)
+        {
+            seededDiscovery = result;
+            seededMaterials = indexed;
+        }
     }
 
     private async Task ReadLiveMaterials(LiveWebControl browser)
     {
         var packet = await browser.ReadMaterialsAsync() ?? throw new IOException(T("没有读到网页素材。"));
-        if (packet["page"] is not JsonObject rendered || rendered["assets"] is not JsonArray renderedAssets ||
+        if (packet["page"] is not JsonObject rendered ||
             WebAddress(Str(rendered, "url")) is not { } address)
             throw new IOException(T("网页素材格式无效。"));
-        var catalog = await core.Call("rendered-assets", new { page = rendered });
-        if (catalog?["assets"] is not JsonArray incoming || browser != liveWeb || !LiveHost.IsVisible ||
+        var validated = await core.Call("rendered-assets", new { page = rendered });
+        var catalog = validated?["page"];
+        if (catalog?["assets"] is not JsonArray incoming || validated?["indices"] is not JsonArray mapped ||
+            browser != liveWeb || !LiveHost.IsVisible ||
             !address.Equals(WebAddress(browser.Web?.Source)))
             return;
         ++lookup;
@@ -163,15 +182,26 @@ public partial class MainWindow
             indices.TryAdd(Str(current[i], "url"), i);
         int? Index(JsonNode? index)
         {
-            if (index is not JsonValue value || !value.TryGetValue<int>(out var i) || i < 0 || i >= renderedAssets.Count)
+            if (index is not JsonValue value || !value.TryGetValue<int>(out var i) || (uint)i >= (uint)mapped.Count ||
+                mapped[i] is not JsonValue match || !match.TryGetValue<int>(out var canonical) || (uint)canonical >= (uint)incoming.Count)
                 return null;
-            return indices.TryGetValue(Str(renderedAssets[i], "url"), out var matched) ? matched : null;
+            string url = Str(incoming[canonical], "url");
+            if (seededDiscovery == discovery && seededMaterials.TryGetValue(url, out var seeded))
+                return seeded;
+            return indices.TryGetValue(url, out var matched) ? matched : null;
         }
-        chosen.Clear();
-        visualFormats.Clear();
+        if (seededDiscovery == discovery)
+            foreach (int i in seededMaterials.Values)
+            {
+                chosen.Remove(i);
+                visualFormats.Remove(i);
+            }
+        var unmatched = 0;
         foreach (var entry in packet["selected"]?.AsArray() ?? [])
             if (Index(entry) is int i)
                 chosen.Add(i);
+            else
+                unmatched++;
         foreach (var entry in packet["formats"]?.AsArray() ?? [])
             if (Index(entry?["index"]) is int i && chosen.Contains(i)
                 && Str(current[i], "kind") is "video" or "playlist"
@@ -180,6 +210,8 @@ public partial class MainWindow
         visualMode = false;
         clipSlot?.Children.Clear();
         Navigate(1, false);
+        if (unmatched > 0)
+            Alert(T("有 {0} 项框选素材没有可用的下载地址。", unmatched));
     }
 
     private async Task SaveLiveCrop(LiveWebControl browser)

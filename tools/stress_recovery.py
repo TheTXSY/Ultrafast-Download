@@ -8,6 +8,7 @@ import json
 import pathlib
 import re
 import subprocess
+from policy_fixture import policy_version
 import tempfile
 import threading
 import time
@@ -94,7 +95,8 @@ def run(executable, jobs, mib, checkpoint_exe=None):
                     raise RuntimeError(f"unexpected bytes in {path.name}")
 
         try:
-            call(["policy", "accept", "--version", "1"])
+            version = policy_version(call(["policy", "show"]))
+            call(["policy", "accept", "--version", version])
             recovered = root / "retry.bin"
             call(get("/truncated", recovered))
             verify(recovered)
@@ -103,6 +105,9 @@ def run(executable, jobs, mib, checkpoint_exe=None):
 
             restarted = root / "restart.bin"
             starter = [str(checkpoint_exe or executable), *cli[1:]]
+            if checkpoint_exe:
+                old_version = policy_version(subprocess.check_output([*starter, "policy", "show"], encoding="utf-8"))
+                subprocess.run([*starter, "policy", "accept", "--version", old_version], check=True, capture_output=True)
             with subprocess.Popen([*starter, *get("/restart", restarted)], stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE, encoding="utf-8") as process:
                 try:
@@ -130,6 +135,8 @@ def run(executable, jobs, mib, checkpoint_exe=None):
                     process.communicate(timeout=10)
             with stats_lock:
                 before = traffic.get("/restart", 0)
+            if checkpoint_exe:
+                call(["policy", "accept", "--version", version])
             call(["resume", job_id, "--allow-private"])
             verify(restarted)
             with stats_lock:

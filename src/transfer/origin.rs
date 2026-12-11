@@ -86,6 +86,10 @@ impl OriginJob {
             .then(|| origin.tuning.confirmed())
             .flatten()
     }
+
+    pub(super) fn rejected_warm_start(&self) -> bool {
+        self.origin.lock().unwrap().tuning.rejected_warm_start()
+    }
 }
 
 impl Drop for OriginJob {
@@ -144,7 +148,7 @@ impl Origin {
             next_id: 0,
             maximum,
             initial,
-            budget: initial,
+            budget: warm.map_or(initial, |sample| sample.workers.clamp(initial, maximum)),
             held: 0,
             bytes: 0,
             measured_bytes: 0,

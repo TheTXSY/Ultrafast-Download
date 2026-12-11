@@ -97,7 +97,7 @@
   const limit = 96;
   const regionLimit = 240;
   let drag, tick, mediaFocus, area, browsing = false, sending = false;
-  let scan;
+  let scan, nativeMedia;
   function close() {
     lifetime.abort();
     cancelAnimationFrame(tick);
@@ -129,7 +129,7 @@
           regions.push({url, ...rect});
         }
       return boxes.length > 0;
-    });
+    }, nativeMedia);
     const assets = new Map(page.assets.map(asset => [asset.url, asset]));
     return {page, assets, width, height, regions:regions.filter(r => assets.has(r.url))};
   }
@@ -293,7 +293,8 @@
   if (embedded) {
     globalThis.ufdLivePicker = {
       read,
-      sync(items) {
+      sync(items, fallback) {
+        nativeMedia = fallback;
         selected.clear();
         formats.clear();
         mediaFocus = undefined;

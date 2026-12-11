@@ -42,6 +42,7 @@ public sealed partial class SmokeApp
 
         if (french)
             await ClickButton("Français");
+        await ReadPolicy(window, native: true);
         await ClickButton("我同意，开始使用");
         await ClickButton("设置");
         await ClickButton("传输与安全");
@@ -222,7 +223,22 @@ public sealed partial class SmokeApp
             await ClickButton("关闭网页");
         }
         Require(native.GetType().GetProperty("Web")!.GetValue(native) == null, "Closing the page left its controller open.");
-        Console.WriteLine("PASS native in-app WebView2, actual scrolling and playback, drag selection, media choices, round-trip state and release.");
+        await ClickButton("下载");
+        (await Find<TextBox>("资源链接")).Text = new Uri(new Uri(fixture), "crawler-player.html").AbsoluteUri;
+        await ClickButton("识别链接");
+        await Find<CheckBox>("crawler-only.mp4");
+        await ClickButton("图形化查找素材");
+        native = await Find<Control>("UFD 实时网页");
+        web = await Until(() => native.GetType().GetProperty("Web")!.GetValue(native), "new WebView2 controller", 25);
+        await Wait(async () => await Element("surface") != null && await Element("crawler-player") != null, "crawler-backed player");
+        await SelectBoxMode();
+        var crawlerBox = (await Eval("document.querySelector('#crawler-player').getBoundingClientRect().toJSON()"))!;
+        await Drag(crawlerBox);
+        await ClickButton("素材列表");
+        Require((await Find<CheckBox>("crawler-only.mp4")).IsChecked == true, "The boxed player lost the crawler's asset.");
+        await ClickButton("下载所选");
+        await Until(() => File.Exists(Path.Combine(downloads, "crawler-only.mp4")) ? new object() : null, "crawler-backed download");
+        Console.WriteLine("PASS native in-app WebView2, scrolling, playback, preserved media choices, and download from a crawler-backed selection.");
     }
 
     [DllImport("dwmapi.dll")]

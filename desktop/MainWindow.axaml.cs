@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Net.NetworkInformation;
 using System.Text.Json.Nodes;
 using Avalonia;
 using Avalonia.Controls;
@@ -129,6 +130,7 @@ public partial class MainWindow : Window
         core.Notification += OnNotification;
         meter.Tick += (_, _) => RefreshMeter();
         Opened += async (_, _) => await Run(InitializeCore);
+        NetworkChange.NetworkAddressChanged += NetworkAddressChanged;
         Closing += async (_, e) =>
         {
             if (mayClose)
@@ -137,6 +139,7 @@ public partial class MainWindow : Window
             if (closing)
                 return;
             closing = true;
+            NetworkChange.NetworkAddressChanged -= NetworkAddressChanged;
             meter.Stop();
             CloseLivePage();
             try
@@ -146,6 +149,13 @@ public partial class MainWindow : Window
             finally { mayClose = true; Close(); }
         };
     }
+
+    private void NetworkAddressChanged(object? sender, EventArgs args) =>
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!closing && ready && accepted)
+                Do(() => core.Call("network-changed"));
+        });
 
     private void ResizeTabs(double windowWidth)
     {
@@ -225,31 +235,63 @@ public partial class MainWindow : Window
     }
     private void ShowPolicy(string policy, string version)
     {
-        var sections = Stack(10, Text(T("使用政策 v{0}", version), 19, Ink, true));
-        foreach (var line in policy.Split('\n').Select(s => s.Trim()).Where(s => s.Length > 0 && !s.StartsWith('#')))
+        var lines = policy.Split('\n').Select(s => s.Trim()).Where(s => s.Length > 0 && !s.StartsWith('#')).ToArray();
+        var sections = new List<(string Title, string Body)>();
+        foreach (var line in lines)
         {
             if (line.StartsWith("**") && line.IndexOf("**", 2, StringComparison.Ordinal) is var end && end > 2)
-            {
-                sections.Children.Add(Stack(3, Text(T(line[2..end].TrimEnd('。')), 14, Ink, true), Text(T(line[(end + 2)..].Trim()), 14, Muted)));
-            }
-            else
-                sections.Children.Add(Text(T(line), 15, Muted));
+                sections.Add((T(line[2..end].TrimEnd('。')), T(line[(end + 2)..].Trim())));
         }
-        var automatic = new CheckBox { Content = AutoSupportLabel, IsChecked = false, IsVisible = Capability("installable") && !Capability("portable_resolver") };
+        var index = 0;
+        var automatic = new CheckBox { Content = AutoSupportLabel, IsChecked = false };
+        bool offersComponents = Capability("installable") && !Capability("portable_resolver") &&
+            settings?["auto_site_support"]?.GetValue<bool>() != true;
+        var sectionTitle = Text("", 20, Ink, true);
+        var sectionBody = Text("", 16, Ink);
+        var progress = Text("", 13, Teal, true);
+        Avalonia.Automation.AutomationProperties.SetLiveSetting(sectionTitle, Avalonia.Automation.AutomationLiveSetting.Polite);
+        var bar = new ProgressBar { Minimum = 0, Maximum = sections.Count, Height = 5 };
+        var back = Button(T("上一条"), () => { }, "surface");
+        var next = Button(T("继续阅读"), () => { }, "primary");
         var agree = BusyButton(T("我同意，开始使用"), T("正在打开…"), async () =>
         {
+            if (index != sections.Count - 1)
+                return;
             PageHost.IsEnabled = false;
             try
             {
                 await core.Call("accept", new { version });
                 accepted = true;
-                if (automatic.IsVisible && (automatic.IsChecked == true) != (settings?["auto_site_support"]?.GetValue<bool>() == true))
-                    await Save(new { auto_site_support = automatic.IsChecked == true });
+                if (automatic.IsVisible && automatic.IsChecked == true)
+                    await Save(new { auto_site_support = true });
                 ShowStatus();
                 Navigate(0, false);
             }
             finally { PageHost.IsEnabled = ready; }
         }, "primary");
+        back.Click += (_, _) => Move(index - 1);
+        next.Click += (_, _) => Move(index + 1);
+        Avalonia.Automation.AutomationProperties.SetAutomationId(next, "ufd-policy-next");
+        Avalonia.Automation.AutomationProperties.SetAutomationId(agree, "ufd-policy-accept");
+        void Move(int section)
+        {
+            if ((uint)section >= (uint)sections.Count)
+                return;
+            index = section;
+            var last = index == sections.Count - 1;
+            var focusNext = next.IsFocused;
+            sectionTitle.Text = sections[index].Title;
+            sectionBody.Text = sections[index].Body;
+            progress.Text = T("第 {0} / {1} 条", index + 1, sections.Count);
+            bar.Value = index + 1;
+            back.IsEnabled = index > 0;
+            next.IsVisible = !last;
+            automatic.IsVisible = last && offersComponents;
+            agree.IsVisible = last;
+            agree.IsEnabled = last;
+            if (last && focusNext)
+                agree.Focus(NavigationMethod.Tab);
+        }
         var languages = LanguageChooser(Language, async code =>
         {
             PageHost.IsEnabled = false;
@@ -266,8 +308,12 @@ public partial class MainWindow : Window
             }
             finally { PageHost.IsEnabled = ready; }
         });
-        PageHost.Content = Stack(18, Header(T("欢迎使用 UFD"), T("使用前，请阅读本机下载与素材处理的使用政策。")),
-            Card(languages), Card(sections), automatic, agree);
+        var help = T(lines.FirstOrDefault(line => !line.StartsWith("**")) ?? "");
+        PageHost.Content = Stack(16, Header(T("欢迎使用 UFD"), T("使用前，请阅读本机下载与素材处理的使用政策。")),
+            Card(languages), Card(Stack(12, Text(T("使用政策 v{0}", version), 19, Ink, true), Text(help, 14, Muted),
+                progress, bar, sectionTitle, sectionBody, automatic, Actions(back, next, agree))));
+        Scroll.Offset = default;
+        Move(0);
     }
     private void Navigate(int next, bool animate = true)
     {
@@ -423,6 +469,11 @@ public partial class MainWindow : Window
     {
         if (result == null)
             return;
+        var previous = new Dictionary<(string Url, string Audio), string?>();
+        if (visual == null && visualCapture == null && WebAddress(url)?.Equals(WebAddress(source)) == true &&
+            discovery?["assets"] is JsonArray oldAssets)
+            foreach (int i in chosen.Where(i => (uint)i < (uint)oldAssets.Count))
+                previous.TryAdd(MaterialIdentity(oldAssets[i]), visualFormats.GetValueOrDefault(i));
         ReleaseClip();
         discovery = result;
         source = url;
@@ -431,6 +482,14 @@ public partial class MainWindow : Window
         visualFormats.Clear();
         visualCapture = visual;
         visualMode = visual != null;
+        if (previous.Count > 0 && result["assets"] is JsonArray assets)
+            for (int i = 0; i < assets.Count; i++)
+                if (previous.Remove(MaterialIdentity(assets[i]), out var format))
+                {
+                    chosen.Add(i);
+                    if (format != null && (Str(assets[i], "kind") is "video" or "playlist"))
+                        visualFormats[i] = format;
+                }
         if (visual?["selected"] is JsonArray selected)
             foreach (var index in selected)
                 chosen.Add(index!.GetValue<int>());

@@ -23,14 +23,10 @@ public partial class MainWindow
 
     private Control BuildVisualFormats(JsonArray assets)
     {
-        var target = new ComboBox { MinWidth = 170, MaxWidth = 295, VerticalAlignment = VerticalAlignment.Center };
+        var target = new ComboBox { Width = 210, PlaceholderText = T("先选中视频"), VerticalAlignment = VerticalAlignment.Center };
         AutomationProperties.SetName(target, T("要设置保存方式的视频"));
-        var title = Text("", 13, Teal, true);
-        title.MaxWidth = 180;
-        title.TextWrapping = TextWrapping.NoWrap;
-        title.TextTrimming = TextTrimming.CharacterEllipsis;
         var buttons = new Dictionary<string, Button>();
-        var choices = Actions(title, target);
+        var choices = Actions(target);
         int[] videos = [];
         foreach (var (kind, label) in new[] { ("original", T("完整视频")), ("original-audio", T("原声")), ("clip", T("截取片段")) })
         {
@@ -57,24 +53,24 @@ public partial class MainWindow
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(14),
             Padding = new Thickness(9, 4, 5, 4),
-            Child = choices
+            Child = choices,
+            IsVisible = assets.Any(asset => Str(asset, "kind") is "video" or "playlist")
         };
         void UpdateOptions()
         {
-            if (target.SelectedIndex < 0 || target.SelectedIndex >= videos.Length)
-                return;
-            int index = videos[target.SelectedIndex];
-            string format = visualFormats.GetValueOrDefault(index, "original");
+            int index = (uint)target.SelectedIndex < (uint)videos.Length ? videos[target.SelectedIndex] : -1;
+            string? format = index >= 0 ? visualFormats.GetValueOrDefault(index, "original") : null;
             foreach (var (kind, button) in buttons)
             {
-                button.IsEnabled = kind != "clip" || assets[index]?["companion_audio"] == null;
+                button.IsEnabled = index >= 0 && (kind != "clip" || assets[index]?["companion_audio"] == null);
                 SelectChoice(button, kind == format);
             }
         }
         target.SelectionChanged += (_, _) => UpdateOptions();
         updateVisualFormats = () =>
         {
-            var next = chosen.Where(i => Str(assets[i], "kind") is "video" or "playlist").Order().ToArray();
+            var next = chosen.Where(i => (uint)i < (uint)assets.Count &&
+                Str(assets[i], "kind") is "video" or "playlist").Order().ToArray();
             if (next.SequenceEqual(videos))
                 return;
             int previous = target.SelectedIndex >= 0 && target.SelectedIndex < videos.Length
@@ -83,17 +79,9 @@ public partial class MainWindow
             target.ItemsSource = videos.Select(i => Str(assets[i], "title")).ToArray();
             var keep = Array.IndexOf(videos, previous);
             target.SelectedIndex = keep >= 0 ? keep : videos.Length - 1;
-            title.IsVisible = videos.Length == 1;
-            target.IsVisible = videos.Length > 1;
-            if (title.IsVisible)
-            {
-                title.Text = Str(assets[videos[0]], "title");
-                ToolTip.SetTip(title, title.Text);
-            }
-            panel.IsVisible = videos.Length > 0;
             UpdateOptions();
         };
-        panel.IsVisible = false;
+        UpdateOptions();
         updateVisualFormats();
         return panel;
     }

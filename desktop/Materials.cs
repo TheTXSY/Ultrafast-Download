@@ -17,7 +17,7 @@ public partial class MainWindow
     private StackPanel? assetRows, clipSlot;
     private readonly Dictionary<int, CheckBox> checks = [];
     private readonly Dictionary<int, (TextBlock Label, string? Base)> formatLabels = [];
-    private bool submitting;
+    private bool submitting, reflectingChecks;
     private Control BuildAssets()
     {
         visualSurface = null;
@@ -109,6 +109,8 @@ public partial class MainWindow
                 Avalonia.Automation.AutomationProperties.SetName(check, title);
                 check.IsCheckedChanged += (_, _) =>
                 {
+                    if (reflectingChecks)
+                        return;
                     bool marked = check.IsChecked == true;
                     if (marked) chosen.Add(i); else chosen.Remove(i);
                     UpdateSelectedButton();
@@ -120,7 +122,7 @@ public partial class MainWindow
                 var name = Text(title, 14, Ink, true);
                 name.TextTrimming = TextTrimming.CharacterEllipsis;
                 name.TextWrapping = TextWrapping.NoWrap;
-                ToolTip.SetTip(name, title);
+                ToolTip.SetTip(check, title);
                 var label = Text((kind switch
                 {
                     "audio" => T("音频"),
@@ -138,7 +140,9 @@ public partial class MainWindow
                 save.Content = saveLabel;
                 save.MinWidth = 112;
                 save.VerticalAlignment = VerticalAlignment.Stretch;
-                check.Content = Stack(2, name, label);
+                var caption = Stack(2, name, label);
+                caption.IsHitTestVisible = false;
+                check.Content = caption;
                 async Task QueueAsset(object? action = null)
                 {
                     save.IsEnabled = false;
@@ -241,24 +245,26 @@ public partial class MainWindow
         if (selectedButton == null)
             return;
         int clips = chosen.Count(i => visualFormats.GetValueOrDefault(i) == "clip");
+        bool clipsOnly = clips > 0 && clips == chosen.Count;
         selectedButton.Content = submitting ? Waiting(T("正在加入…"), true)
-            : clips > 0 ? T("设置片段 · {0}", clips) : T("下载所选 · {0}", chosen.Count);
+            : clipsOnly ? T("设置片段 · {0}", clips) : T("下载所选 · {0}", chosen.Count);
         selectedButton.IsEnabled = chosen.Count > 0 && !submitting;
-        Avalonia.Automation.AutomationProperties.SetName(selectedButton, clips > 0 ? T("设置片段") : T("下载所选"));
+        Avalonia.Automation.AutomationProperties.SetName(selectedButton, clipsOnly ? T("设置片段") : T("下载所选"));
         Avalonia.Automation.AutomationProperties.SetHelpText(selectedButton, submitting ? T("正在加入下载队列") : T("已选择 {0} 项素材", chosen.Count));
     }
 
+    private static (string Url, string Audio) MaterialIdentity(JsonNode? material) =>
+        (Str(material, "url"), Str(material, "companion_audio"));
+
     private int AddDiscoveredMaterials(JsonArray current, JsonArray additional, bool refresh = true)
     {
-        static (string Url, string Audio) Identity(JsonNode? material) =>
-            (Str(material, "url"), Str(material, "companion_audio"));
         var known = new Dictionary<(string Url, string Audio), JsonObject>();
         foreach (var item in current.OfType<JsonObject>())
-            known.TryAdd(Identity(item), item);
+            known.TryAdd(MaterialIdentity(item), item);
         int changed = 0;
         foreach (var material in additional.OfType<JsonObject>())
         {
-            var identity = Identity(material);
+            var identity = MaterialIdentity(material);
             if (!known.TryGetValue(identity, out var previous))
             {
                 var copy = (JsonObject)material.DeepClone();
@@ -285,8 +291,13 @@ public partial class MainWindow
     }
     private void SyncChecks()
     {
-        foreach (var (i, c) in checks)
-            c.IsChecked = chosen.Contains(i);
+        reflectingChecks = true;
+        try
+        {
+            foreach (var (i, c) in checks)
+                c.IsChecked = chosen.Contains(i);
+        }
+        finally { reflectingChecks = false; }
         UpdateSelectedButton();
         updateVisualFormats?.Invoke();
         UpdateFormatLabels();
@@ -296,16 +307,18 @@ public partial class MainWindow
     {
         if (submitting || discovery?["assets"] is not JsonArray assets)
             return;
-        var clip = chosen.Order().FirstOrDefault(i => visualFormats.GetValueOrDefault(i) == "clip", -1);
-        if (clip >= 0)
+        var selected = chosen.Order().Select(i => (index: i, format: visualFormats.GetValueOrDefault(i))).ToArray();
+        var clip = selected.Where(i => i.format == "clip").Select(i => i.index).DefaultIfEmpty(-1).First();
+        var indices = selected.Where(i => i.format != "clip").ToArray();
+        if (indices.Length == 0)
         {
-            OpenClip(assets[clip]!, clip);
+            if (clip >= 0)
+                OpenClip(assets[clip]!, clip);
             return;
         }
         submitting = true;
         UpdateSelectedButton();
         var result = discovery;
-        var indices = chosen.Order().Select(i => (index: i, format: visualFormats.GetValueOrDefault(i))).ToArray();
         var failures = new List<string>();
         var finished = 0;
         using var slots = new SemaphoreSlim(4);
@@ -319,13 +332,17 @@ public partial class MainWindow
                 if (discovery == result)
                     chosen.Remove(item.index);
             }
-            catch (Exception e) { failures.Add(e.Message); }
+            catch (Exception e) { failures.Add(T("{0}：{1}", Str(assets[item.index], "title"), T(e.Message))); }
             finally { slots.Release(); }
         }));
         submitting = false;
         SyncChecks();
         if (page == 1 && result == discovery)
+        {
             Alert(failures.Count > 0 ? T("{0} 项已加入队列，{1} 项失败。{2}", finished, failures.Count, failures[0]) : T("已加入 {0} 项。", finished), failures.Count > 0, finished > 0);
+            if (clip >= 0 && chosen.Contains(clip) && visualFormats.GetValueOrDefault(clip) == "clip")
+                OpenClip(assets[clip]!, clip);
+        }
     }
     private void OpenWeb(string address) => Do(() =>
     {
