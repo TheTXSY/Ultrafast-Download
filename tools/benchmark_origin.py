@@ -8,7 +8,6 @@ from pathlib import Path
 import re
 from statistics import median
 import subprocess
-from policy_fixture import policy_version
 from tempfile import TemporaryDirectory
 from threading import Lock, Thread
 from time import monotonic, sleep
@@ -121,7 +120,7 @@ def run(exe, case):
         worker.start()
         cli = [str(exe), "--quiet", "--data-dir", str(root)]
         try:
-            subprocess.run([*cli, "policy", "accept", "--version", policy_version(subprocess.check_output([*cli, "policy", "show"], encoding="utf-8"))],
+            subprocess.run([*cli, "policy", "accept", "--version", "1"],
                            capture_output=True, check=True, timeout=10)
             urls = [f"{base}/file-{i}.bin" for i in range(scenario.count)]
             scenario.start = monotonic()

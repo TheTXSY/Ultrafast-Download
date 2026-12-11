@@ -5,7 +5,6 @@ import json
 import os
 from pathlib import Path
 import subprocess
-from policy_fixture import policy_version
 import tempfile
 import wave
 
@@ -29,7 +28,7 @@ def main():
                 raise RuntimeError((argv, run.returncode, run.stderr, run.stdout))
             return run.stdout
 
-        cli("policy", "accept", "--version", policy_version(cli("policy", "show")))
+        cli("policy", "accept", "--version", "1")
         source = root / "lecture.wav"
         with wave.open(str(source), "wb") as track:
             track.setparams((1, 2, 8000, 0, "NONE", "not compressed"))

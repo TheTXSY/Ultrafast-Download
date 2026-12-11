@@ -12,7 +12,6 @@ import pathlib
 import shutil
 import socket
 import subprocess
-from policy_fixture import policy_version
 import sys
 import tempfile
 import threading
@@ -157,7 +156,7 @@ def main():
         directory = pathlib.Path(directory)
         data = directory / "UFD Files"
         launcher = [str(exe), "--data-dir", str(data), "--quiet"]
-        command(*launcher, "policy", "accept", "--version", policy_version(command(*launcher, "policy", "show")))
+        command(*launcher, "policy", "accept", "--version", "1")
         target = data / "components" / curl.name
         try:
             target.hardlink_to(curl)

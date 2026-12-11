@@ -194,13 +194,6 @@ impl Session {
         };
         let get_url = || arg::<Url>(p, "url");
         match op {
-            "download-environment" => {
-                Ok(json!({"learned_routes":self.engine.learned_download_routes()}))
-            }
-            "network-changed" => {
-                self.engine.reset_download_plans();
-                Ok(Value::Null)
-            }
             "rendered-assets" => {
                 let (page, indices) = discover_rendered_page_indexed(arg(p, "page")?)?;
                 Ok(json!({"page":page,"indices":indices}))
@@ -410,11 +403,6 @@ impl Session {
                     "请先识别网页并选择素材"
                 );
                 let action: MediaAction = arg(p, "action")?;
-                let size_hint = if asset.companion_audio.is_none() {
-                    asset.bytes
-                } else {
-                    None
-                };
                 let (source, action, digest) = match (asset.companion_audio, action) {
                     (Some(audio), MediaAction::Original) => {
                         (asset.url, MediaAction::Merge { audio }, asset.sha256)
@@ -436,7 +424,6 @@ impl Session {
                 req.performance = settings.performance;
                 req.security = settings.security;
                 req.expected_sha256 = digest;
-                req.size_hint = size_hint;
                 req.allow_private = private;
                 req.allow_peer_upload = access.allow_peer_upload;
                 let token = self.shutdown.child_token();

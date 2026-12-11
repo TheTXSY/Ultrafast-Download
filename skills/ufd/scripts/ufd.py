@@ -18,10 +18,16 @@ PACKAGE = re.compile(r"UFD-(\d+)\.(\d+)\.(\d+)-(.+)")
 SHA256 = re.compile(r"[a-fA-F0-9]{64}")
 
 
-def project_root():
+def installation_settings():
     settings = SKILL / "installation.json"
     if settings.is_file():
-        return Path(json.loads(settings.read_text(encoding="utf-8"))["ufd_root"]).resolve()
+        return json.loads(settings.read_text(encoding="utf-8"))
+    return {}
+
+
+def project_root(settings):
+    if root := settings.get("ufd_root"):
+        return Path(root).resolve()
     checkout = SKILL.parent.parent
     if (checkout / "Cargo.toml").is_file() and (checkout / "src" / "bin" / "ufd.rs").is_file():
         return checkout
@@ -130,8 +136,9 @@ def main():
     elif prefix.command == "status" and prefix.arguments:
         parser.error("status does not take additional arguments")
 
-    override = prefix.ufd_cli or os.environ.get("UFD_CLI")
-    core, version = locate_core(override, None if override else project_root())
+    settings = installation_settings()
+    override = prefix.ufd_cli or os.environ.get("UFD_CLI") or settings.get("ufd_cli")
+    core, version = locate_core(override, None if override else project_root(settings))
     data = (prefix.data_dir or Path.cwd() / "UFD Files").expanduser().resolve()
     if prefix.command == "status":
         print(json.dumps({"cli": str(core), "version": version, "data_dir": str(data)}, ensure_ascii=True))

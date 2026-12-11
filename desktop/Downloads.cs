@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Net.NetworkInformation;
 using System.Text.Json.Nodes;
 using Avalonia;
 using Avalonia.Controls;
@@ -109,38 +108,7 @@ public partial class MainWindow
         }
         SizeChanged += (_, e) => Reflow(e.NewSize.Width);
         Reflow(Bounds.Width);
-        network.AddEnvironmentButton(BusyButton(T("环境检测"), T("检测中…"), DetectEnvironment, "surface"));
         return Stack(18, hero, network, Stack(12, head, taskList));
-    }
-
-    private async Task DetectEnvironment()
-    {
-        var destination = folder;
-        var info = await Task.Run(() =>
-        {
-            var adapters = NetworkInterface.GetAllNetworkInterfaces()
-                .Where(adapter => adapter.OperationalStatus == OperationalStatus.Up &&
-                    adapter.NetworkInterfaceType != NetworkInterfaceType.Loopback)
-                .Select(adapter => adapter.Name).Distinct().Order().Take(4).ToArray();
-            long? disk = null;
-            try
-            {
-                if (Path.GetPathRoot(destination) is { Length: > 0 } path)
-                    disk = new DriveInfo(path).AvailableFreeSpace;
-            }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException) { }
-            return (adapters, disk);
-        });
-        var result = await core.Call("download-environment");
-        var lines = new List<string>
-        {
-            info.adapters.Length > 0 ? T("网络接口 · {0}", string.Join(" / ", info.adapters)) : T("没有可用的网络接口"),
-            T("逻辑处理器 · {0}", Environment.ProcessorCount),
-            T("近期已学习线路 · {0}", result?["learned_routes"]?.GetValue<int>() ?? 0)
-        };
-        if (info.disk is long bytes)
-            lines.Add(T("目标磁盘可用 · {0}", Bytes(bytes)));
-        network.ShowEnvironment(string.Join("\n", lines));
     }
     private static Button Quick(string icon, string title, Action action)
     {

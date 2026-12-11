@@ -12,21 +12,17 @@ This guide covers the source on the main branch. For the desktop quick start, se
 | Media | Unencrypted on-demand HLS and common static single-period DASH, with bounded prefetching and segment checkpoints. Compatible MP4 video and audio can be merged natively. FFmpeg handles precise clips, transcoding, and previews. |
 | Websites | Same-origin crawling respects `robots.txt`, with up to 2,048 pages and a depth of 10 per run. Offline copies retain static content, available styles, local links, and attachments. |
 
-### Adaptive Pre-download
-
-When discovery provides a small-file size estimate, UFD can use a single HTTP request after checking the actual response. For larger files, it confirms range support and the resource version before partitioning the file.
-
-UltraFast plans its initial ranges and connections using recent measurements on the same route. Additional connections are tested one at a time. Same-origin jobs share a connection budget, the scheduler honors `Retry-After`, and spare workers can take over part of a slow range. The desktop app clears learned routes when it detects a network address change. **Check environment** on the network dashboard shows active adapters, logical processors, free space on the destination drive, and the number of recent learned routes.
+UltraFast starts with six connections for eligible range downloads and tests one additional connection at a time, up to 64. Same-origin jobs share a connection budget, the engine honors `Retry-After`, and spare workers can take over part of a slow range.
 
 Repeat `--bind-address` to supply local interface addresses for an HTTP transfer. UFD probes available routes and considers latency, throughput, and failures. Job records expose actual time spent in each phase through `elapsed_ms`.
 
 ## Command line
 
-Source builds produce `ufd`. The Windows portable package includes `ufd-cli.exe`. Review the usage policy before running downloads. The current policy is version 2.
+Source builds produce `ufd`. The Windows portable package includes `ufd-cli.exe`. Review the usage policy before running downloads. The current policy is version 1.
 
 ```text
 ufd policy show
-ufd policy accept --version 2
+ufd policy accept --version 1
 ufd get https://example.com/file.zip --mode ultra-fast
 ufd get https://example.com/file.zip --mirror-url https://mirror.example.com/file.zip --sha256 SHA256
 ufd resolve https://github.com/owner/repository/releases

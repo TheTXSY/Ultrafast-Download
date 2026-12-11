@@ -7,7 +7,6 @@ import json
 from pathlib import Path
 import re
 import subprocess
-from policy_fixture import policy_version
 import tempfile
 from threading import Lock, Thread
 from time import monotonic, sleep
@@ -67,7 +66,7 @@ def main():
                 store = root / "data"
                 output = root / "result.bin"
                 cli = [str(exe.resolve(strict=True)), "--quiet", "--data-dir", str(store)]
-                subprocess.run([*cli, "policy", "accept", "--version", policy_version(subprocess.check_output([*cli, "policy", "show"], encoding="utf-8"))], check=True, capture_output=True)
+                subprocess.run([*cli, "policy", "accept", "--version", "1"], check=True, capture_output=True)
                 call = [*cli, "get", base + "/primary", "--mirror-url", base + "/mirror",
                         "--sha256", DIGEST, "--allow-private", "--output", str(output)]
                 with lock:

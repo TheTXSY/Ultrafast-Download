@@ -10,7 +10,6 @@ import pathlib
 import socket
 import socketserver
 import subprocess
-from policy_fixture import policy_version
 import tempfile
 import threading
 import zipfile
@@ -115,7 +114,7 @@ def main():
         fixture = working / "fixture"
         fixture.mkdir()
         cmd = [str(exe), "--data-dir", str(root), "--quiet"]
-        run(*cmd, "policy", "accept", "--version", policy_version(run(*cmd, "policy", "show")))
+        run(*cmd, "policy", "accept", "--version", "1")
         components = root / "components"
         for source, tools in [(args.ffmpeg_dir, ("ffmpeg", "ffprobe", "ffplay")), (args.aria2_dir, ("aria2c",))]:
             if source:

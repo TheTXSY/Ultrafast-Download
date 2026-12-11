@@ -57,14 +57,6 @@ impl Engine {
         &self.store
     }
 
-    pub fn reset_download_plans(&self) {
-        self.transfer.reset_download_plans();
-    }
-
-    pub fn learned_download_routes(&self) -> usize {
-        self.transfer.learned_routes()
-    }
-
     pub async fn discover(&self, source: &Url, allow_private: bool) -> Result<Discovery> {
         Ok(self
             .inspect_link(source, allow_private)

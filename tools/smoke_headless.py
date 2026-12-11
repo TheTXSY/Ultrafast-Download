@@ -257,18 +257,10 @@ def main():
                         assert (root / "data" / "Downloads" / "Nested live stream.mp4").read_bytes() == fragmented
                     return
                 if args.languages:
-                    data = root / "data"
-                    data.mkdir(exist_ok=True)
-                    (data / "settings.toml").write_text("auto_site_support = true\n", encoding="utf-8")
-                    (data / "consent.json").write_text(
-                        json.dumps({"version": "1", "sha256": "0" * 64, "accepted_at": 0}),
-                        encoding="utf-8",
-                    )
                     localized = [*command, "--check-languages"]
                     subprocess.run(localized, check=True, timeout=85)
                     subprocess.run([*localized, "--check-language-restart"], check=True, timeout=30)
                     assert (root / "data" / "Downloads" / "theme.wav").read_bytes() == wave
-                    assert "auto_site_support = true" in (data / "settings.toml").read_text(encoding="utf-8")
                     return
                 if args.video:
                     command.append("--check-vsr-dialog")

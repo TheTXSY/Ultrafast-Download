@@ -42,7 +42,6 @@ public sealed partial class SmokeApp
 
         if (french)
             await ClickButton("Français");
-        await ReadPolicy(window, native: true);
         await ClickButton("我同意，开始使用");
         await ClickButton("设置");
         await ClickButton("传输与安全");

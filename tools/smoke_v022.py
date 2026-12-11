@@ -8,7 +8,6 @@ from pathlib import Path
 import socketserver
 import struct
 import subprocess
-from policy_fixture import policy_version
 import sys
 import tempfile
 from threading import Thread
@@ -146,8 +145,7 @@ def main():
         cli = [str(exe), "--quiet", "--data-dir", str(root / "app")]
         env = os.environ.copy()
         env["PATH"] = os.path.join(os.environ.get("SystemRoot", ""), "System32") if os.name == "nt" else "/nonexistent"
-        version = policy_version(subprocess.check_output(cli + ["policy", "show"], encoding="utf-8", env=env))
-        subprocess.run(cli + ["policy", "accept", "--version", version], check=True, env=env)
+        subprocess.run(cli + ["policy", "accept", "--version", "1"], check=True, env=env)
 
         def get(source, name, expected_error=None):
             dest = root / (name + ".zip")

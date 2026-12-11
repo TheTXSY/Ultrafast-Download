@@ -11,7 +11,6 @@ import socket
 import socketserver
 import struct
 import subprocess
-from policy_fixture import policy_version
 import sys
 import tempfile
 from threading import Event, Lock, Thread
@@ -93,8 +92,7 @@ def main():
         root = Path(tmp).resolve()
         store = root / "data"
         cli = [ufd, "--quiet", "--data-dir", str(store)]
-        version = policy_version(run(cli + ["policy", "show"], custom_env=env))
-        run(cli + ["policy", "accept", "--version", version], custom_env=env)
+        run(cli + ["policy", "accept", "--version", "1"], custom_env=env)
 
         def get(source, output, *options):
             return cli + ["get", source, "--allow-private", "--output", str(root / output), *options]

@@ -87,12 +87,11 @@ public sealed partial class SmokeApp : App
         }
 
         await Press("English");
-        await Find<TextBlock>("Usage policy v2");
+        await Find<TextBlock>("Usage policy v1");
         window.Width = 565;
         await Press("Français");
-        await Find<TextBlock>("Conditions d’utilisation v2");
+        await Find<TextBlock>("Conditions d’utilisation v1");
         Require(!window.FindControl<Border>("Island")!.IsVisible, "Selecting a language accepted the policy.");
-        await ReadPolicy(window);
         await Press("J’accepte, ouvrir UFD");
         await Find<TextBlock>("Espace de téléchargement");
         await Find<TextBlock>("Activité réseau");
@@ -248,15 +247,10 @@ public sealed partial class SmokeApp : App
             image.Save(Path.Combine(directory, name + ".png"), PngBitmapEncoderOptions.Default);
         }
 
-        await ReadPolicy(window);
         await Button("我同意，开始使用");
         await Find<TextBlock>("网络状况");
         Require(Meter("ufd-speed") == "0 B/s" && Meter("ufd-network-peak") == "0 B/s" &&
             Meter("ufd-network-downloads") == "0 项", "The dashboard did not start idle.");
-        await Button("环境检测");
-        await Until(() => window.GetVisualDescendants().OfType<TextBlock>().FirstOrDefault(text =>
-            AutomationProperties.GetAutomationId(text) == "ufd-environment-report" &&
-            text.IsEffectivelyVisible && text.Text?.Contains("近期已学习线路") == true), "environment report");
         await Button("设置");
         await Click(window, await Find<Button>("外观与存储"));
         var reduced = await Find<CheckBox>("减少动态效果");
@@ -451,24 +445,6 @@ public sealed partial class SmokeApp : App
         Require(File.Exists(Path.Combine(data, "Downloads", "fixture.mp4")), "The original video was not preserved.");
         Console.WriteLine(encode ? "PASS offscreen RTX submission and MKV output." :
             "PASS offscreen RTX defaults, independent size/speed/model/quality selectors, and cancel.");
-    }
-
-    private static async Task ReadPolicy(Window window, bool native = false)
-    {
-        Button? Find(string id) => window.GetVisualDescendants().OfType<Button>()
-            .FirstOrDefault(button => button.IsEffectivelyVisible && button.IsEnabled &&
-                AutomationProperties.GetAutomationId(button) == id);
-        Require(Find("ufd-policy-accept") == null, "The policy could be accepted before reading.");
-        for (int i = 0; i < 5; i++)
-        {
-            var next = await Until(() => Find("ufd-policy-next"), "next written usage term");
-            if (native)
-                next.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            else
-                await Click(window, next, verifyPaint: false);
-            Require(i == 4 || Find("ufd-policy-accept") == null, "Acceptance appeared before the final clause.");
-        }
-        await Until(() => Find("ufd-policy-accept"), "accept the complete policy");
     }
 
     private static async Task Click(Window window, Control target, bool verifyPaint = true)

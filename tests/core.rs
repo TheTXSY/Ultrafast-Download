@@ -271,14 +271,7 @@ async fn serve(
         (_, "/zero.bin") => {
             return response(&mut socket, "200 OK", "application/octet-stream", &[], "").await;
         }
-        (_, "/hinted.txt")
-            if request
-                .lines()
-                .any(|line| line.to_ascii_lowercase().starts_with("range:")) =>
-        {
-            return response(&mut socket, "405 Method Not Allowed", "text/plain", b"", "").await;
-        }
-        (_, "/plain.txt" | "/hinted.txt") => {
+        (_, "/plain.txt") => {
             return response(&mut socket, "200 OK", "text/plain", b"offline data", "").await;
         }
         (_, "/norange.bin") => {
@@ -473,8 +466,7 @@ async fn whole_download_policy_and_scope() -> Result<()> {
     let store = Store::open(directory.path().join("portable"))?;
     let engine = Engine::new(store.clone())?;
     let output = directory.path().join("data.txt");
-    let mut request = DownloadRequest::new(fixture.url("hinted.txt"), output.clone());
-    request.size_hint = Some(b"offline data".len() as u64);
+    let mut request = DownloadRequest::new(fixture.url("plain.txt"), output.clone());
     assert!(
         engine
             .download(request.clone(), CancellationToken::new(), no_progress())
@@ -483,8 +475,7 @@ async fn whole_download_policy_and_scope() -> Result<()> {
     );
     assert!(!output.exists());
     assert!(store.accept("0").is_err());
-    assert!(store.accept("1").is_err());
-    store.accept(ufd_core::POLICY_VERSION)?;
+    store.accept("1")?;
     assert!(
         engine
             .download(request.clone(), CancellationToken::new(), no_progress())
@@ -503,17 +494,6 @@ async fn whole_download_policy_and_scope() -> Result<()> {
         ads.push(":Zone.Identifier");
         assert!(std::fs::read_to_string(ads)?.contains("ZoneId=3"));
     }
-    let output = directory.path().join("now-large.bin");
-    let mut stale = DownloadRequest::new(fixture.url("ranged.bin"), output.clone());
-    stale.allow_private = true;
-    stale.size_hint = Some(1);
-    stale.expected_sha256 = Some(fixture.checksum());
-    let finished = engine
-        .download(stale, CancellationToken::new(), no_progress())
-        .await?;
-    assert_eq!(finished.phase, Phase::Complete);
-    assert_eq!(std::fs::read(output)?, *fixture.bytes);
-    assert!(fixture.ranges.load(Ordering::Relaxed) > 0);
     Ok(())
 }
 

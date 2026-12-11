@@ -15,7 +15,7 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio_util::sync::CancellationToken;
 
 pub const POLICY: &str = include_str!("../USAGE-POLICY.md");
-pub const POLICY_VERSION: &str = "2";
+pub const POLICY_VERSION: &str = "1";
 const METADATA_LIMIT: u64 = 8 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]

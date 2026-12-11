@@ -1,7 +1,7 @@
 use super::{
     RangeJob, Source, Transfer, identity_request, require_identity, smooth_sample,
     strong_validator,
-    tuning::{PROBE_WINDOW, RouteKey, UltraTuning, initial_block_size},
+    tuning::{PROBE_WINDOW, RouteKey, UltraTuning},
     write_chunk,
 };
 use crate::{
@@ -46,23 +46,24 @@ struct TailPermit {
 impl Transfer {
     pub(super) async fn download_ranges(
         &self,
-        mut job: RangeJob,
+        job: RangeJob,
         cancel: &CancellationToken,
         report: &mut (dyn FnMut(u64, Option<u64>) + Send),
     ) -> Result<()> {
         let is_ultra = matches!(job.range_traffic, Traffic::UltraRange);
         let warm_key = is_ultra.then(|| RouteKey::single_source(&job)).flatten();
-        let warm = warm_key.as_ref().and_then(|key| {
-            let history = self.warm_starts.lock().unwrap();
-            (job.generation == history.generation())
-                .then(|| history.get(key, Instant::now()))
-                .flatten()
+        let warm = warm_key
+            .as_ref()
+            .and_then(|key| self.warm_starts.lock().unwrap().get(key, Instant::now()));
+        let origin = warm_key.as_ref().map(|_| {
+            self.origins.join(
+                job.sources[0].url.origin().ascii_serialization(),
+                job.initial_workers,
+                job.max_workers,
+                warm,
+                Instant::now(),
+            )
         });
-        if is_ultra {
-            job.block_size =
-                initial_block_size(job.total, job.block_size, job.initial_workers, warm)
-                    .max(job.total.div_ceil(super::MAX_BLOCKS));
-        }
         let mut source = OpenOptions::new()
             .read(true)
             .write(true)
@@ -72,15 +73,6 @@ impl Transfer {
             .await?;
         let (mut checkpoint, mut complete, mut pending) =
             Checkpoint::restore(&job, &mut source, cancel).await?;
-        let origin = warm_key.as_ref().map(|_| {
-            self.origins.join(
-                job.sources[0].url.origin().ascii_serialization(),
-                job.initial_workers,
-                job.max_workers,
-                warm.filter(|sample| pending.len() > sample.workers),
-                Instant::now(),
-            )
-        });
         if let Some(origin) = &origin {
             origin.start(complete, Instant::now());
         }
@@ -288,14 +280,6 @@ impl Transfer {
                 .unwrap()
                 .rate_limited(key.clone(), Instant::now());
         }
-        if let (Some(key), Some(origin)) = (&warm_key, &origin)
-            && origin.rejected_warm_start()
-        {
-            let mut history = self.warm_starts.lock().unwrap();
-            if job.generation == history.generation() {
-                history.forget(key);
-            }
-        }
         if let Some(error) = failure {
             return Err(error);
         }
@@ -305,10 +289,10 @@ impl Transfer {
             && let Some(key) = warm_key
             && let Some(sample) = origin.as_ref().and_then(|origin| origin.confirmed())
         {
-            let mut history = self.warm_starts.lock().unwrap();
-            if job.generation == history.generation() {
-                history.remember(key, sample, Instant::now());
-            }
+            self.warm_starts
+                .lock()
+                .unwrap()
+                .remember(key, sample, Instant::now());
         }
         Ok(())
     }

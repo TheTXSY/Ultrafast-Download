@@ -194,9 +194,6 @@ pub struct DownloadRequest {
     /// The resolver identified a manifest served without a manifest filename.
     #[serde(default, skip_serializing_if = "is_false")]
     pub manifest: bool,
-    /// A size reported during discovery, used only to choose the first request.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub size_hint: Option<u64>,
     pub max_bytes: Option<u64>,
 }
 
@@ -219,7 +216,6 @@ impl DownloadRequest {
             http3: false,
             bind_addresses: Vec::new(),
             manifest: false,
-            size_hint: None,
             max_bytes: None,
         }
     }

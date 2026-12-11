@@ -7,7 +7,6 @@ import json
 import os
 from pathlib import Path
 import subprocess
-from policy_fixture import policy_version
 import tempfile
 import threading
 from urllib.parse import urlsplit
@@ -125,7 +124,7 @@ def main():
                             raise RuntimeError(p.stderr)
                         return p.stdout
 
-                    cli("policy", "accept", "--version", policy_version(cli("policy", "show")))
+                    cli("policy", "accept", "--version", "1")
                     found = {}
                     for page, expected in EXPECTED.items():
                         counter.clear()

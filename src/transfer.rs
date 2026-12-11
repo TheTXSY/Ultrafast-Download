@@ -33,14 +33,12 @@ mod tuning;
 
 const DEFAULT_LIMIT: u64 = 4 * 1024 * 1024 * 1024 * 1024;
 const MAX_BLOCKS: u64 = 8192;
-const SMALL_FILE: u64 = 512 * 1024;
 
 #[derive(Clone)]
 struct Source {
     url: Url,
     validator: String,
     local: Option<IpAddr>,
-    peer: Option<IpAddr>,
     stats: Arc<RouteStats>,
 }
 
@@ -125,14 +123,6 @@ impl Transfer {
         }
     }
 
-    pub(crate) fn reset_download_plans(&self) {
-        self.warm_starts.lock().unwrap().reset();
-    }
-
-    pub(crate) fn learned_routes(&self) -> usize {
-        self.warm_starts.lock().unwrap().learned(Instant::now())
-    }
-
     /// Fetch an opening sample without starting a download or writing a resume journal.
     pub(crate) async fn preview_prefix(
         &self,
@@ -211,37 +201,10 @@ impl Transfer {
             "mirror downloads require a trusted SHA-256"
         );
         let checkpoint_path = path.with_extension("checkpoint.json");
-        let staged = path.exists();
-        if staged {
+        if path.exists() {
             ensure_regular_file(path)?;
         }
         let permit = operation(cancel, self.slots.acquire()).await??;
-        let generation = self.warm_starts.lock().unwrap().generation();
-        if !staged
-            && !checkpoint_path.exists()
-            && request.mirrors.is_empty()
-            && request.bind_addresses.is_empty()
-            && request.size_hint.is_some_and(|size| size <= SMALL_FILE)
-        {
-            let admission =
-                operation(cancel, self.http.admit(&request.source, Traffic::Bulk)).await??;
-            let response = operation(
-                cancel,
-                self.whole_response(&request.source, request.allow_private, false, None),
-            )
-            .await??;
-            admission.observe(&response);
-            if response.status() == StatusCode::OK
-                && identity_encoded(response.headers())
-                && response
-                    .content_length()
-                    .is_some_and(|length| length <= SMALL_FILE)
-            {
-                return self
-                    .stream(response, path, max_bytes, cancel, &mut report)
-                    .await;
-            }
-        }
         let (probe, candidates) = self.discover_routes(request, cancel).await?;
         match probe {
             Probe::Whole(response, _admission) => {
@@ -314,7 +277,6 @@ impl Transfer {
                             request.performance.connections()
                         },
                         initial_workers: request.performance.initial_connections(),
-                        generation,
                     },
                     cancel,
                     &mut report,
@@ -419,9 +381,8 @@ impl Transfer {
         let client = self.http.route(url, allow_private, local)?;
         let builder = identity_request(&client, url).header(header::RANGE, "bytes=0-0");
         let response = operation(cancel, send(builder)).await??;
-        let peer = response.remote_addr().map(|addr| addr.ip());
         if admission.observe(&response).is_some() {
-            let key = tuning::RouteKey::new(response.url(), local, peer, allow_private);
+            let key = tuning::RouteKey::new(response.url(), local, allow_private);
             self.warm_starts
                 .lock()
                 .unwrap()
@@ -459,12 +420,7 @@ impl Transfer {
                         .header(header::IF_RANGE, &validator);
                     let conditional = operation(cancel, send(request)).await??;
                     if admission.observe(&conditional).is_some() {
-                        let key = tuning::RouteKey::new(
-                            conditional.url(),
-                            local,
-                            conditional.remote_addr().map(|addr| addr.ip()),
-                            allow_private,
-                        );
+                        let key = tuning::RouteKey::new(conditional.url(), local, allow_private);
                         self.warm_starts
                             .lock()
                             .unwrap()
@@ -495,7 +451,6 @@ impl Transfer {
                         url,
                         validator,
                         local,
-                        peer,
                         stats: Arc::default(),
                     },
                     total,
@@ -604,7 +559,6 @@ struct RangeJob {
     range_traffic: Traffic,
     max_workers: usize,
     initial_workers: usize,
-    generation: u64,
 }
 
 fn strong_validator(headers: &header::HeaderMap) -> Option<String> {
