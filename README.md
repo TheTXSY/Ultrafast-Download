@@ -26,6 +26,6 @@ The live webpage view uses Microsoft Edge WebView2 on Windows. Available assets 
 - Use Chrome or Edge to send links and webpage selections to UFD. Load the bundled `browser-extension` folder and pair it under **Settings → Components and connections**.
 - Use `ufd-cli.exe` for scripts, or download the Codex skill from the release. [Codex skill setup](skills/ufd/SKILL.md)
 
-For supported protocols, CLI examples, and build instructions, see the [0.3.4 technical reference](https://github.com/TheTXSY/Ultrafast-Download/blob/v0.3.4/README.md#capabilities).
+For supported protocols, CLI examples, and build instructions, see the [technical reference](https://github.com/TheTXSY/Ultrafast-Download/blob/main/docs/technical-reference.md).
 
 UFD is for personal and other permitted noncommercial use. [License](LICENSE) · [Usage policy](USAGE-POLICY.md)
