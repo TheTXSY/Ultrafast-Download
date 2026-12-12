@@ -18,7 +18,7 @@ Repeat `--bind-address` to supply local interface addresses for an HTTP transfer
 
 ## Command line
 
-Source builds produce `ufd`. The Windows portable package includes `ufd-cli.exe`. Review the usage policy before running downloads. The current policy is version 1.
+Source builds produce `ufd`. In the examples below, substitute `ufd-cli.exe` on Windows or `./ufd-cli` on macOS and Linux when using a release archive. Review the usage policy before running downloads. The current policy is version 1.
 
 ```text
 ufd policy show
@@ -39,7 +39,7 @@ ufd cache --clear
 
 Use `--mode lite`, `--mode balanced`, or `--mode ultra-fast` independently of the security setting. Reauthorize local network access when resuming a job that needs it with `ufd resume TASK_ID --allow-private`. Source links with query parameters are omitted from resumable records. Supply the link again using `ufd resume TASK_ID --source URL`.
 
-UFD keeps data in `UFD Files` beside the executable. Use `--data-dir` before the command to select a different location and use the same location for policy acceptance and subsequent jobs. Completed files go in `Downloads` by default. `staging` holds partial or pending files, `quarantine` holds isolated files, and `cache` can be cleared independently.
+UFD keeps data in `UFD Files` beside the executable. The macOS app and its CLI launcher use `~/Library/Application Support/UFD/UFD Files` to keep the app bundle intact. Use `--data-dir` before the command to select a different location and use the same location for policy acceptance and subsequent jobs. Completed files go in `Downloads` by default. `staging` holds partial or pending files, `quarantine` holds isolated files, and `cache` can be cleared independently.
 
 ## Web assets and optional components
 

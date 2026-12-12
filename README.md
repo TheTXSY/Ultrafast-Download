@@ -2,29 +2,43 @@
 
 Paste a file link to download it, or open a webpage inside UFD and draw a box around what you want to save. Pick a video, keep just its audio, or grab the cover images next to it.
 
-**[Download for Windows x64](https://github.com/TheTXSY/Ultrafast-Download/releases/latest)**
+**[Download UFD for Windows, macOS or Linux](https://github.com/TheTXSY/Ultrafast-Download/releases/latest)**
+
+Choose the archive for your machine, extract it, then start UFD.
+
+| Platform | Filename ends in | Launch |
+| --- | --- | --- |
+| Windows x64 | `x86_64-pc-windows-msvc.zip` | Open `UFD.exe` |
+| Mac with Apple silicon | `aarch64-apple-darwin.zip` | Open `UFD.app` |
+| Intel Mac | `x86_64-apple-darwin.zip` | Open `UFD.app` |
+| Linux x64 | `x86_64-unknown-linux-gnu.tar.gz` | Run `./UFD` |
+| Linux ARM64 | `aarch64-unknown-linux-gnu.tar.gz` | Run `./UFD` |
+
+The Mac app is ad-hoc signed, without Apple Developer ID signing or notarization. macOS may block it on first launch. Linux builds target glibc desktops with X11 or XWayland.
 
 ## Start here
 
-1. Download the ZIP, extract it, and run `UFD.exe`. Choose English, Simplified Chinese, or French, then read and accept the usage policy.
+1. Choose English, Simplified Chinese, or French, then read and accept the usage policy.
 2. Paste a link in **Downloads**. For a file link, click **Download directly**. For a webpage, click **Find assets**.
 3. Pick the videos, audio, images, or files you want and click **Download selected**.
 
-Files are saved to `UFD Files/Downloads` beside the app by default.
+Downloads go to `UFD Files/Downloads` beside the app on Windows and Linux. On macOS they go to `~/Library/Application Support/UFD/UFD Files/Downloads`.
 
 ## Select assets on the webpage
+
+The integrated live webpage requires Microsoft Edge WebView2 on Windows. On macOS and Linux, use the asset list or the browser extension.
 
 1. In the results, click **Find assets on the page** to open the live webpage inside UFD.
 2. Use **Browse** to scroll or play media. Switch to **Select area** and drag a box around a video or a row of cover images. For a video, choose **Full video**, **Original audio**, or **Video clip**.
 3. Open **Asset list** to review your picks and download them.
 
-The live webpage view uses Microsoft Edge WebView2 on Windows. Available assets depend on what the page loads and makes accessible.
+Available assets depend on what the page loads and makes accessible.
 
 ## More ways to use UFD
 
 - Pause and resume downloads from the queue. Choose **UltraFast** in Settings to let UFD tune parallel connections.
 - Use Chrome or Edge to send links and webpage selections to UFD. Load the bundled `browser-extension` folder and pair it under **Settings → Components and connections**.
-- Use `ufd-cli.exe` for scripts, or download the Codex skill from the release. [Codex skill setup](skills/ufd/SKILL.md)
+- Use `ufd-cli.exe` on Windows or `./ufd-cli` on macOS and Linux for scripts, or download the Codex skill from the release. [Codex skill setup](skills/ufd/SKILL.md)
 
 For supported protocols, CLI examples, and build instructions, see the [technical reference](https://github.com/TheTXSY/Ultrafast-Download/blob/main/docs/technical-reference.md).
 

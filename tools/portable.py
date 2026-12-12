@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import struct
 import subprocess
 import sys
 import tempfile
@@ -47,12 +48,26 @@ def mac_bundle(root):
     for item in res.iterdir():
         if item.is_file():
             run("codesign", "--force", "--sign", "-", item)
-    data = '"$HOME/Library/Application Support/UFD/UFD Files"'
     run("clang", "-Wall", "-Werror", "tools/mac-launcher.c", "-o", binary / "Launcher")
-    (root / CLI).write_text('#!/bin/sh\nexec "$(dirname "$0")/UFD.app/Contents/Resources/ufd-cli"'
-                            ' --data-dir ' + data + ' "$@"\n')
+    (root / CLI).write_text("""#!/bin/sh
+core="$(dirname "$0")/UFD.app/Contents/Resources/ufd-cli"
+for arg do
+    case "$arg" in
+        --data-dir|--data-dir=*) exec "$core" "$@" ;;
+        --) break ;;
+    esac
+done
+exec "$core" --data-dir "$HOME/Library/Application Support/UFD/UFD Files" "$@"
+""")
     (root / CLI).chmod(0o755)
+    # The extension already ships a 128px PNG, the native ic07 icon size.
+    png = (res / "browser-extension/gauge.png").read_bytes()
+    if png[:8] != b"\x89PNG\r\n\x1a\n" or struct.unpack(">II", png[16:24]) != (128, 128):
+        raise ValueError("Expected the UFD 128x128 gauge icon")
+    (res / "UFD.icns").write_bytes(struct.pack(">4sI4sI", b"icns", len(png) + 16,
+                                               b"ic07", len(png) + 8) + png)
     info = dict(CFBundleName="UFD", CFBundleDisplayName="Ultrafast Download",
+                CFBundleIconFile="UFD.icns",
                 CFBundleIdentifier="com.github.TheTXSY.UltrafastDownload",
                 CFBundleExecutable="Launcher", CFBundlePackageType="APPL",
                 CFBundleShortVersionString=VERSION, CFBundleVersion=VERSION,
@@ -69,6 +84,9 @@ def build():
         run("unzip", "-q", archive, "-d", tmp)
         root = Path(tmp) / archive.stem
         verify(root)
+        (root / "WebView2Loader.dll").unlink(missing_ok=True)
+        # Older release tags only document the Windows archive.
+        (root / "README.md").write_bytes(Path("README.md").read_bytes())
         for name in ("UFD", CLI):
             (root / name).chmod(0o755)
         if MAC:
@@ -104,10 +122,12 @@ def test():
         version = run(root / CLI, "--version", env=env, capture_output=True, text=True)
         if version.stdout.strip().split()[-1] != VERSION:
             raise RuntimeError(version.stdout)
-        reply = run(root / CLI, "desktop-session", env=env, text=True,
+        custom = Path(tmp) / "custom state"
+        reply = run(root / CLI, "--data-dir", custom, "desktop-session", env=env, text=True,
                     input='{"op":"init","id":1}\n', stdout=subprocess.PIPE)
-        if not json.loads(reply.stdout.splitlines()[0])["value"]["policy"]:
-            raise RuntimeError("Missing desktop init response")
+        state = json.loads(reply.stdout.splitlines()[0])["value"]
+        if not state["policy"] or not custom.samefile(state["root"]):
+            raise RuntimeError("Invalid desktop init response")
         gui = root / ("UFD.app/Contents/MacOS/Launcher" if MAC else "UFD")
         proc = subprocess.Popen([gui], env=env)
         try:
