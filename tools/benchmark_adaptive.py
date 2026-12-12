@@ -153,7 +153,10 @@ def run(exe, base):
                         return network_done - tail_start, at - started
 
             try:
-                request("accept", version="1")
+                version = request("init")["version"]
+                if version not in ("1", "3"):
+                    raise ValueError(f"Unrecognized fixture policy v{version}")
+                request("accept", version=version)
                 request("settings", performance="lite")
                 tail, tail_total = transfer("/tail", False)
                 request("settings", performance="ultra-fast")

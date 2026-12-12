@@ -1,5 +1,6 @@
 """Compare single and concurrent downloads against one local, rate-limited origin."""
 
+from fixture_policy import accept_fixture_policy
 import argparse
 from hashlib import file_digest, sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -120,8 +121,7 @@ def run(exe, case):
         worker.start()
         cli = [str(exe), "--quiet", "--data-dir", str(root)]
         try:
-            subprocess.run([*cli, "policy", "accept", "--version", "1"],
-                           capture_output=True, check=True, timeout=10)
+            accept_fixture_policy(cli)
             urls = [f"{base}/file-{i}.bin" for i in range(scenario.count)]
             scenario.start = monotonic()
             result = subprocess.run([*cli, "get", "--mode", "ultra-fast", "--allow-private", *urls],

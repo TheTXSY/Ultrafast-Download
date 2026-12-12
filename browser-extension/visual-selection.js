@@ -13,11 +13,12 @@
   const style = new CSSStyleSheet();
   style.replaceSync(`
       :host { color-scheme: light; }
+      :host::backdrop { pointer-events:none; background:transparent; }
       #surface, #outlines { position:fixed; inset:0; }
       #surface { pointer-events:auto; cursor:crosshair; user-select:none; touch-action:none; }
       #surface[hidden], [hidden] { display:none; }
       #outlines { pointer-events:none; }
-      #frame, #area, .outline {
+      #frame, #area, #pending, #hover, .outline {
         box-sizing:border-box; position:absolute; border:1.5px solid #b3efe9; border-radius:8px;
         background:#83dbcf32; box-shadow:0 0 0 1px #163a3a9c,inset 0 0 0 1px #ffffff4f;
       }
@@ -26,7 +27,13 @@
       #frame[data-size]::after { content:attr(data-size); position:absolute; left:4px; top:4px;
         padding:2px 7px; color:#fffef4; background:#274c47ed; border-radius:8px;
         white-space:nowrap; font:12px/1.5 system-ui,sans-serif; font-variant-numeric:tabular-nums; }
-      #area { border-style:dashed; background:transparent; box-shadow:0 0 0 1px #183e4070; }
+      #area { border:2px dashed #e0fffb; background:#bde9e412; box-shadow:0 0 0 1px #163a3ac4,inset 0 0 0 1px #163a3a88; }
+      #hover { border-color:#d0f9ee; background:#bef9ec18; }
+      #pending { border:2px solid #c6e6ff; background:#94ccff18; box-shadow:0 0 0 1px #183e55c4,inset 0 0 0 1px #183e5588; }
+      #pending::after { content:"…"; position:absolute; top:5px; right:5px; padding:0 6px 4px;
+        background:#234b61; color:#effaff; font:bold 14px/15px system-ui; border-radius:11px; }
+      #hover:not([hidden]), #pending:not([hidden]) { animation:ufd-outline 120ms ease-out; }
+      @keyframes ufd-outline { from { opacity:.35; } }
       .outline::before { content:""; position:absolute; top:4px; right:4px; width:20px; height:20px; border-radius:50%; background:#254e4e; }
       .outline::after { content:""; position:absolute; top:9px; right:9px; width:8px; height:4px; border:solid #e1fbf6; border-width:0 0 1.5px 1.5px; transform:rotate(-45deg); }
       #dock {
@@ -79,7 +86,9 @@
   const button = (parent, id, title, attributes) => make("button", id, parent, {type:"button", ...attributes}, title);
   const surface = make("div", "surface", root, {"aria-hidden":"true"});
   const outlines = make("div", "outlines", root, {"aria-hidden":"true"});
+  const hover = make("div", "hover", outlines, {hidden:""});
   const marks = make("div", "marks", outlines);
+  const pendingBox = make("div", "pending", outlines, {hidden:""});
   make("div", "area", outlines, {hidden:""});
   const frame = make("div", "frame", outlines, {hidden:""});
   const dock = make("div", "dock", root, {role:"toolbar", "aria-label":tr("pickerTitle", "UFD 网页框选")});
@@ -97,7 +106,6 @@
     button(dock, "send", tr("sendToUfd", "发送到 UFD"), {title:tr("sendSelection", "把当前可见画面和素材发送到配对的 UFD")});
     button(dock, "quit", "×", {"aria-label":tr("quitSelection", "退出框选"), title:tr("quitShortcut", "退出框选 (Esc)")});
   }
-  document.documentElement.append(host);
 
   const get = id => root.getElementById(id);
   const selected = new Map();
@@ -107,24 +115,56 @@
   const options = {signal: lifetime.signal};
   const limit = 96;
   const regionLimit = 240;
-  let drag, tick, mediaFocus, area, browsing = false, sending = false;
-  let scan, nativeMedia;
+  let drag, tick, scrollTimer, mediaFocus, area, browsing = false, sending = false;
+  let scan, nativeMedia, pending, watcher;
+  // A maximum z-index still sits below native dialogs and fullscreen players.
+  function mount() {
+    const modal = CSS.supports("selector(:modal)") && document.querySelector("dialog:modal");
+    const parent = modal || document.fullscreenElement || document.documentElement;
+    if (host.parentNode !== parent) {
+      parent.append(host);
+      if (scan) scheduleRefresh();
+    }
+    if (host.showPopover && !host.matches(":popover-open")) {
+      host.popover = "manual";
+      try { host.showPopover(); } catch { host.removeAttribute("popover"); }
+    }
+  }
+  document.addEventListener("fullscreenchange", mount, options);
+  for (const event of ["toggle", "close"]) {
+    document.addEventListener(event, e => {
+      if (e.target.localName === "dialog") mount();
+    }, {...options, capture:true});
+  }
   function close() {
     lifetime.abort();
+    waitForSource();
     cancelAnimationFrame(tick);
+    clearTimeout(scrollTimer);
     host.remove();
     delete globalThis.ufdClosePicker;
   }
   globalThis.ufdClosePicker = close;
 
-  function scanViewport() {
+  function scanViewport(focus) {
     const width = innerWidth, height = innerHeight;
-    const rects = new WeakMap(), regions = [];
-    const page = collectPageAssets((element, url) => {
+    const rects = new WeakMap(), priority = [], others = [], targets = [];
+    const scope = host.parentElement;
+    function inScope(element) {
+      if (scope === document.documentElement) return true;
+      // Do not select a second player behind a dialog or fullscreen surface.
+      for (let node = element; node;) {
+        if (scope.contains(node)) return true;
+        const tree = node.getRootNode();
+        node = tree.nodeType === Node.DOCUMENT_FRAGMENT_NODE ? tree.host : node.ownerDocument.defaultView?.frameElement;
+      }
+      return false;
+    }
+    function boxesFor(element) {
       let boxes = rects.get(element);
       if (!boxes) {
         boxes = [];
-        if (!element.checkVisibility || element.checkVisibility({opacityProperty:true, visibilityProperty:true})) {
+        if (inScope(element) && (!element.checkVisibility || element.checkVisibility({opacityProperty:true, visibilityProperty:true}))) {
           for (const rect of Array.from(element.getClientRects()).slice(0, 8)) {
             const bounds = pageRect(rect, element.ownerDocument.defaultView);
             if (!bounds) continue;
@@ -135,14 +175,25 @@
         }
         rects.set(element, boxes);
       }
-      if (url) for (const rect of boxes) {
-          if (regions.length === regionLimit) break;
-          regions.push({url, ...rect});
-        }
+      return boxes;
+    }
+    const page = collectPageAssets((element, asset) => {
+      const boxes = boxesFor(element);
+      if (asset) for (const rect of boxes) {
+        const group = selected.has(asset.url) || focus?.(rect) || pending?.element === element ? priority : others;
+        if (group.length < regionLimit) group.push({element, asset, url:asset.url, ...rect});
+      }
       return boxes.length > 0;
-    }, nativeMedia);
-    const assets = new Map(page.assets.map(asset => [asset.url, asset]));
-    return {page, assets, width, height, regions:regions.filter(r => assets.has(r.url))};
+    }, nativeMedia, (element, kind) => {
+      for (const rect of boxesFor(element)) {
+        if (targets.length < regionLimit) targets.push({element, kind, ...rect});
+      }
+    });
+    const regions = priority.concat(others).slice(0, regionLimit);
+    const assets = new Map(regions.map(r => [r.url, r.asset]));
+    page.assets = [...assets.values()];
+    const linked = new Set(regions.filter(r => r.asset.kind !== "image").map(r => r.element));
+    return {page, assets, width, height, regions, targets:targets.filter(t => !linked.has(t.element))};
   }
 
   function pageRect(rect, view) {
@@ -164,8 +215,62 @@
   function place(element, {x, y, width, height}) {
     Object.assign(element.style, {left: x + "px", top: y + "px", width: width + "px", height: height + "px"});
   }
-  function refresh(confirmed) {
+  function isPlayer(rect) {
+    return rect.asset ? ["video", "audio", "playlist"].includes(rect.asset.kind)
+      : ["video", "audio"].includes(rect.kind);
+  }
+  function choose(asset) {
+    if (selected.size >= limit && !selected.has(asset.url)) return false;
+    selected.set(asset.url, asset);
+    if (["video", "playlist"].includes(asset.kind)) mediaFocus = asset.url;
+    return true;
+  }
+  // Only observe the actual boxed player, never poll the page for a likely URL.
+  function waitForSource(target) {
+    watcher?.disconnect();
+    watcher = undefined;
+    if (pending) {
+      pending.element.removeEventListener("loadedmetadata", retrySource);
+      pending.element.removeEventListener("loadstart", retrySource);
+    }
+    pending = target;
+    if (!target || !isPlayer(target)) return;
+    const {element} = target;
+    element.addEventListener("loadedmetadata", retrySource);
+    element.addEventListener("loadstart", retrySource);
+    watcher = new MutationObserver(retrySource);
+    watcher.observe(element, {subtree:true, childList:true, attributes:true,
+      attributeFilter:["src","data-src","data-hls","data-dash","data-manifest","data-video-url","data-audio-url","data-hls-url","data-dash-url","data-manifest-url"]});
+  }
+  function retrySource() {
+    if (pending && !drag && !sending) scheduleRefresh();
+  }
+  function resolvePending() {
+    if (!pending) return;
+    if (!pending.element.isConnected) { waitForSource(); return; }
+    const matches = scan.regions.filter(r => r.element === pending.element && isPlayer(r));
+    if (matches.length === 1 && choose(matches[0].asset)) waitForSource();
+  }
+  function refresh() {
+    hover.hidden = true;
+    if (browsing && !selected.size && !pending) {
+      scan = undefined;
+      marks.replaceChildren();
+      pendingBox.hidden = true;
+      delete pendingBox.dataset.kind;
+      return;
+    }
     scan = scanViewport();
+    resolvePending();
+    paint();
+  }
+  function paint(confirmed) {
+    const target = pending && scan.targets.find(t => t.element === pending.element);
+    pendingBox.hidden = !target || browsing;
+    if (target) {
+      pendingBox.dataset.kind = target.kind;
+      place(pendingBox, target);
+    } else delete pendingBox.dataset.kind;
     const outlines = scan.regions.filter(r => selected.has(r.url)).map(rect => {
       const node = document.createElement("div");
       node.className = confirmed?.has(rect.url) ? "outline confirmed" : "outline";
@@ -175,12 +280,15 @@
     marks.replaceChildren(...outlines);
   }
   function report(message, error = false) {
+    if (!message && pending && !browsing)
+      message = isPlayer(pending) ? tr("playerPending", "已框住播放器，暂未确定来源。可先播放或查看素材列表")
+        : tr("surfaceSelected", "已框住画面，未找到可直接下载的文件");
     status.textContent = message || (selected.size ? tr("selectedCount", "已选 {0} 项", selected.size) : area ? tr("areaSelected", "已圈出画面") : browsing ? tr("scrollAndPlay", "可滚动和播放网页") : tr("dragBox", "在页面拖出选框"));
     status.toggleAttribute("data-error", error);
-    get("clear").disabled = selected.size === 0 && !area;
+    get("clear").disabled = selected.size === 0 && !area && !pending;
     get("area").hidden = !area || browsing;
     if (area) place(get("area"), {x:area.x*innerWidth, y:area.y*innerHeight, width:area.width*innerWidth, height:area.height*innerHeight});
-    const asset = selected.get(mediaFocus);
+    const asset = !pending && selected.get(mediaFocus);
     get("media").hidden = !asset;
     if (asset) {
       const title = asset.name || tr("selectedVideo", "选中视频");
@@ -190,20 +298,43 @@
     }
   }
   function cancelDrag() {
+    if (drag && surface.hasPointerCapture(drag.id)) surface.releasePointerCapture(drag.id);
     drag = undefined;
     frame.hidden = true;
     delete frame.dataset.size;
   }
-  function scheduleRefresh() {
-    cancelDrag();
-    if (area) { area = undefined; report(); }
-    if (!sending && selected.size && !tick) {
-      tick = requestAnimationFrame(() => { tick = 0; refresh(); });
+  function scheduleRefresh(event) {
+    if (sending || drag) return;
+    if (event) {
+      // Invalidate a fixed crop only when its contents could have moved.
+      const scroller = event.target;
+      const viewport = scroller === document || scroller === window;
+      if (area && (viewport || (scroller.getBoundingClientRect && overlaps(scroller.getBoundingClientRect(), {
+        x:area.x*innerWidth, y:area.y*innerHeight, width:area.width*innerWidth, height:area.height*innerHeight
+      })))) {
+        area = undefined;
+        report();
+      }
+      if (browsing && !selected.size && !pending) return;
+      // Wait for scrolling to settle instead of crawling on every scroll frame.
+      if (viewport) hover.hidden = true;
+      clearTimeout(scrollTimer);
+      scrollTimer = setTimeout(scheduleRefresh, 90);
+      return;
     }
+    if (tick) return;
+    tick = requestAnimationFrame(() => {
+      tick = 0;
+      if (drag || sending) return;
+      const waiting = pending;
+      refresh();
+      if (waiting !== pending) report();
+    });
   }
   function mode(browse) {
     cancelDrag();
     browsing = browse;
+    mount();
     surface.hidden = browse;
     get("browse").setAttribute("aria-pressed", browse);
     get("select").setAttribute("aria-pressed", !browse);
@@ -211,23 +342,56 @@
     report();
   }
   function dragged(event) {
-    const x = Math.max(0, Math.min(scan.width, event.clientX));
-    const y = Math.max(0, Math.min(scan.height, event.clientY));
+    const x = Math.max(0, Math.min(innerWidth, event.clientX));
+    const y = Math.max(0, Math.min(innerHeight, event.clientY));
     return {x:Math.min(x, drag.x), y:Math.min(y, drag.y), width:Math.abs(x-drag.x), height:Math.abs(y-drag.y)};
   }
   const contains = (r, x, y) => r.x <= x && x < r.x+r.width && r.y <= y && y < r.y+r.height;
   const overlaps = (r, b) => r.x < b.x+b.width && b.x < r.x+r.width && r.y < b.y+b.height && b.y < r.y+r.height;
-  surface.addEventListener("pointerdown", event => {
-    if (!event.isTrusted || !event.isPrimary || event.button !== 0 || sending) return;
-    refresh();
+  function pick(box, click) {
+    const x = box.x + box.width/2, y = box.y + box.height/2;
+    const hits = scan.regions.concat(scan.targets).filter(r => click ? contains(r, x, y) : overlaps(r, box));
+    const smallest = items => items.reduce((best, r) => !best || r.width*r.height < best.width*best.height ? r : best, null);
+    // A player often has a cover image, an overlay canvas and many tiny buttons.
+    // A box centred inside one player picks that player, not the overlaid graphics.
+    const players = hits.filter(isPlayer);
+    const player = smallest(players.filter(r => contains(r, x, y)));
+    const inside = r => r && box.width <= r.width*1.25 && box.height <= r.height*1.25;
+    if (player && (click || (players.length === 1 && inside(player)))) return [player];
+    const opaque = smallest(hits.filter(r => r.kind === "iframe" && contains(r, x, y)));
+    if (inside(opaque)) return [opaque];
+    if (click) {
+      const hit = smallest(hits);
+      return hit ? [hit] : [];
+    }
+    return hits;
+  }
+  const capture = {...options, capture:true};
+  // The closed shadow tree retargets both toolbar and surface events to host.
+  const onSurface = event => event.target === host && root.elementFromPoint(event.clientX, event.clientY) === surface;
+  window.addEventListener("pointerdown", event => {
+    if (browsing || sending || !event.isTrusted || !event.isPrimary || event.button !== 0 ||
+        !onSurface(event)) return;
     event.preventDefault();
-    surface.setPointerCapture(event.pointerId);
+    event.stopPropagation();
+    hover.hidden = true;
+    try { surface.setPointerCapture(event.pointerId); } catch { /* Keep tracking in the window. */ }
     drag = {id:event.pointerId, x:event.clientX, y:event.clientY};
+    delete frame.dataset.size;
     place(frame, {x:drag.x-4, y:drag.y-4, width:8, height:8});
     frame.hidden = false;
-  });
-  surface.addEventListener("pointermove", event => {
-    if (!drag || drag.id !== event.pointerId || !event.isTrusted || !event.isPrimary) return;
+  }, capture);
+  window.addEventListener("pointermove", event => {
+    if (browsing || sending || !event.isTrusted || !event.isPrimary) return;
+    if (!drag) {
+      const [hit] = scan && !event.buttons && onSurface(event)
+        ? pick({x:event.clientX, y:event.clientY, width:0, height:0}, true) : [];
+      hover.hidden = !hit || selected.has(hit.url) || hit.element === pending?.element;
+      if (!hover.hidden) place(hover, hit);
+      return;
+    }
+    if (drag.id !== event.pointerId) return;
+    event.stopPropagation();
     if (!(event.buttons & 1)) { cancelDrag(); return; }
     const box = dragged(event);
     if (Math.max(box.width, box.height) < 5) {
@@ -238,18 +402,26 @@
     frame.dataset.size = Math.round(box.width) + " × " + Math.round(box.height);
     place(frame, box);
     frame.hidden = false;
-  });
-  surface.addEventListener("pointerup", event => {
+  }, capture);
+  window.addEventListener("pointerup", event => {
     if (!drag || drag.id !== event.pointerId || !event.isTrusted || !event.isPrimary) return;
+    event.stopPropagation();
     const box = dragged(event);
+    cancelDrag();
     const click = Math.max(box.width, box.height) < 5;
-    if (!click && box.width >= 5 && box.height >= 5)
-      area = normalized(box, scan.width, scan.height);
-    const hits = click
-      ? scan.regions.filter(r => contains(r, event.clientX, event.clientY)).reduce((best, r) => !best || r.width*r.height < best.width*best.height ? r : best, null)
-      : scan.regions.filter(r => overlaps(r, box));
+    if (box.width >= 5 && box.height >= 5) area = normalized(box, innerWidth, innerHeight);
+    // Use the current layout at release. Never block the first drag frame on a crawl.
+    waitForSource();
+    report();
+    scan = scanViewport(r => click ? contains(r, box.x, box.y) : overlaps(r, box));
+    const hits = pick(box, click);
+    const waiting = hits.find(r => !r.url && isPlayer(r)) || (hits.some(r => r.url) ? undefined : hits[0]);
+    if (waiting) {
+      if (click) area = normalized(waiting, scan.width, scan.height);
+      waitForSource(waiting);
+    }
+    const affected = new Set(hits.map(r => r.url).filter(Boolean));
     let full = false;
-    const affected = new Set((click ? (hits ? [hits] : []) : hits).map(r => r.url));
     for (const url of affected) {
       if (selected.has(url)) {
         if (click) {
@@ -258,27 +430,16 @@
           if (mediaFocus === url)
             mediaFocus = [...selected.values()].findLast(asset => ["video", "playlist"].includes(asset.kind))?.url;
         }
-      } else if (selected.size < limit) {
-        const asset = scan.assets.get(url);
-        selected.set(url, asset);
-        if (["video", "playlist"].includes(asset.kind)) mediaFocus = url;
-      } else full = true;
+      } else if (!choose(scan.assets.get(url))) full = true;
     }
-    cancelDrag();
-    refresh(affected);
+    paint(affected);
     report(full ? tr("selectionLimit", "已选满 {0} 项", limit) : undefined);
-  });
-  // WebView2 can release mouse capture between the press and the first move
-  // even while the pointer stays over the full-viewport selection surface.
-  surface.addEventListener("lostpointercapture", event => {
-    if (drag?.id === event.pointerId && event.pointerType !== "mouse") cancelDrag();
-  });
-  surface.addEventListener("pointerleave", event => {
-    if (drag?.id === event.pointerId && !surface.hasPointerCapture(event.pointerId)) cancelDrag();
-  });
-  surface.addEventListener("pointercancel", event => {
+  }, capture);
+  // WebView2 can release capture between the press and the first move.
+  // Continue in the window across toolbar edges, until a real cancellation.
+  window.addEventListener("pointercancel", event => {
     if (drag?.id === event.pointerId) cancelDrag();
-  });
+  }, capture);
   window.addEventListener("blur", cancelDrag, options);
   window.addEventListener("scroll", scheduleRefresh, {...options, capture:true, passive:true});
   window.addEventListener("resize", scheduleRefresh, options);
@@ -299,7 +460,9 @@
     });
   }
   function read(additional = []) {
-    const {page, width, height, regions} = scanViewport();
+    scan = scanViewport();
+    if (pending) { resolvePending(); paint(); report(); }
+    const {page, width, height, regions} = scan;
     const kept = new Map();
     let remaining = 53_000;
     for (const asset of [...selected.values(), ...additional, ...page.assets, ...collectPageAssets().assets]) {
@@ -345,11 +508,11 @@
         else host.style.setProperty("visibility", "hidden", "important");
       }
     };
-    mode(true);
   }
+  mode(embedded);
   for (const [id, action] of Object.entries({
     browse: () => mode(true), select: () => mode(false), quit: close,
-    clear: () => { selected.clear(); formats.clear(); area = undefined; mediaFocus = undefined; refresh(); report(); },
+    clear: () => { waitForSource(); selected.clear(); formats.clear(); area = undefined; mediaFocus = undefined; refresh(); report(); },
     send: async () => {
       sending = true;
       cancelDrag();
@@ -371,5 +534,4 @@
   })) {
     get(id)?.addEventListener("click", event => { if (event.isTrusted && !sending) action(); });
   }
-  report();
 })();

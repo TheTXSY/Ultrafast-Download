@@ -1,5 +1,6 @@
 """Compare one HTTP stream and adaptive range downloads on a local fixture."""
 
+from fixture_policy import accept_fixture_policy
 import argparse
 import hashlib
 import http.server
@@ -99,7 +100,7 @@ def main():
         base = f"http://127.0.0.1:{server.server_address[1]}"
         folder = pathlib.Path(folder)
         cmd = [str(exe), "--data-dir", str(folder / "data"), "--quiet"]
-        subprocess.run([*cmd, "policy", "accept", "--version", "1"], check=True, capture_output=True)
+        accept_fixture_policy(cmd)
         results = []
         for repeat in range(args.repeats):
             for route, mode in [("single", "ultra-fast"), ("ranges", "lite"), ("ranges", "balanced"), ("ranges", "ultra-fast")]:

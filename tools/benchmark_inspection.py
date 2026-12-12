@@ -1,4 +1,5 @@
 """Compare Windows UFD workers or two complete local CLI batches. No remote downloads."""
+from fixture_policy import accept_fixture_policy
 import argparse
 import ctypes as c
 import hashlib
@@ -120,8 +121,7 @@ def batch(exe, paths, mode, digest, trace):
     with tempfile.TemporaryDirectory(dir=paths[0].parent) as folder:
         store = Path(folder) / "data"
         cli = [exe, "--data-dir", store, "--quiet"]
-        subprocess.run([*cli, "policy", "accept", "--version", "1"], check=True,
-                       capture_output=True, timeout=20)
+        accept_fixture_policy(cli)
         job = c.c_void_p(kernel.CreateJobObjectW(None, None))
         if not job.value:
             raise c.WinError()

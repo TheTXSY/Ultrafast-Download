@@ -1,5 +1,7 @@
 # Ultrafast Download
 
+By [TheTXSY](https://github.com/TheTXSY) · [UFD Attribution License 1.0](LICENSE)
+
 Paste a file link to download it, or open a webpage inside UFD and draw a box around what you want to save. Pick a video, keep just its audio, or grab the cover images next to it.
 
 **[Download UFD for Windows, macOS or Linux](https://github.com/TheTXSY/Ultrafast-Download/releases/latest)**
@@ -46,4 +48,15 @@ Available assets depend on what the page loads and makes accessible.
 
 For supported protocols, CLI examples, and build instructions, see the [technical reference](https://github.com/TheTXSY/Ultrafast-Download/blob/main/docs/technical-reference.md).
 
-UFD is for personal and other permitted noncommercial use. [License](LICENSE) · [Usage policy](USAGE-POLICY.md)
+## License and credit
+
+The [UFD Attribution License 1.0](LICENSE) allows commercial use, modification and closed-source distribution. Include the license when redistributing UFD code or binaries.
+
+If you distribute UFD or offer a product or hosted service that uses its engine, **credit UFD and TheTXSY prominently**. We recommend these two lines together on your About page, in CLI help or near the top of your library README.
+
+> **Powered by UFD**<br>
+> Ultrafast Download · Developed by TheTXSY
+
+For a fork, try “Based on Ultrafast Download (UFD) by TheTXSY.” Equivalent wording and translations are welcome.
+
+Using UFD to download or process a file requires no UFD credit on that file. See the [usage policy](USAGE-POLICY.md) for responsible downloading.

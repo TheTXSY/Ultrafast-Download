@@ -1,0 +1,71 @@
+UFD Attribution License 1.0
+
+Copyright (c) 2026 TheTXSY and contributors to Ultrafast Download
+https://github.com/TheTXSY/Ultrafast-Download
+
+This license covers the original Ultrafast Download (UFD) software and
+documentation supplied with it. Separately licensed third-party components
+remain under their own terms.
+
+Permission
+
+Subject to the conditions below, the copyright holders grant everyone
+royalty-free permission to use, copy, modify, combine, publish, distribute,
+sublicense and sell this software for any purpose, including commercial use.
+You may keep your own source code and modifications private.
+
+1. Keep the license
+
+Include this entire license, including the copyright notice, with all
+copies or substantial portions of UFD that you distribute, in source or
+binary form, modified or unmodified. Keep these conditions in effect for
+the UFD portions of any sublicense.
+
+2. Give prominent credit
+
+If you distribute UFD or a substantial part of it, or offer others a product
+or hosted service that uses UFD as a component, you must prominently credit
+Ultrafast Download (UFD) and identify TheTXSY as its original author.
+This applies equally to forks, renamed versions and modified components.
+It expressly covers use of the UFD download engine (ufd_core), whether
+copied, linked, embedded or invoked as a separate program.
+
+For integrations, we recommend displaying these two lines together.
+
+    Powered by UFD
+    Ultrafast Download · Developed by TheTXSY
+
+For a modified version, make the origin clear. For example, use this line.
+
+    Based on Ultrafast Download (UFD) by TheTXSY.
+
+You may use equivalent wording in your audience's language. The credit
+must identify both the project and its original author. "Powered by UFD"
+alone omits the author's name.
+
+Display the credit legibly where ordinary users or recipients can readily
+find it. Use a prominent location appropriate to each form you provide.
+
+- For an app, website or interactive service, show it in the main interface
+  or near the top of an About or Credits page accessible from the main menu
+  or settings.
+- For a command-line tool, show it in the main help or version output.
+- For source distributions, libraries, APIs or products without an
+  interactive interface, show it near the top of the main README or the
+  primary user or developer documentation.
+
+An equally prominent location is acceptable. A notice buried only in source
+comments, a license file or a list of third-party licenses is insufficient.
+
+Private use and ordinary use of UFD as a tool require no public credit.
+Downloading, processing or sharing files using UFD alone does not impose
+this license or any attribution requirement on those files.
+
+Warranty and liability
+
+UFD is supplied as is. To the extent permitted by applicable law, the
+authors and copyright holders disclaim all warranties, including those
+of merchantability, fitness for a particular purpose and noninfringement,
+and accept no liability for claims, damages or losses arising from the
+software or its use. Any rights or liabilities that the law does not allow
+the parties to exclude remain unaffected.

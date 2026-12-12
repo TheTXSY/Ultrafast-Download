@@ -1,4 +1,8 @@
+//! Ultrafast Download (UFD) by TheTXSY
+//!
 //! Shared engine for the UFD desktop app, CLI and Rust integrations.
+//! The UFD Attribution License 1.0 requires prominent credit for products
+//! and services using this engine. See the LICENSE file in the crate.
 
 mod bilibili;
 mod boost;

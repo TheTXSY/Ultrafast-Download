@@ -92,7 +92,7 @@ def main():
         root = Path(tmp).resolve()
         store = root / "data"
         cli = [ufd, "--quiet", "--data-dir", str(store)]
-        run(cli + ["policy", "accept", "--version", "1"], custom_env=env)
+        run(cli + ["policy", "accept", "--version", "3"], custom_env=env)
 
         def get(source, output, *options):
             return cli + ["get", source, "--allow-private", "--output", str(root / output), *options]

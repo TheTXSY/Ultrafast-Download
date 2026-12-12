@@ -1,4 +1,5 @@
 """Compare packaged Rust cores on the same local VOD; only fixture generation needs FFmpeg."""
+from fixture_policy import accept_fixture_policy
 import argparse
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -151,8 +152,12 @@ def main():
                 base = f"http://127.0.0.1:{server.server_port}"
                 current, old = args.ufd.resolve(), args.baseline.resolve()
 
+                def command(exe):
+                    data = root / ("current-data" if exe == current else "baseline-data")
+                    return [str(exe), "--quiet", "--data-dir", str(data)]
+
                 def cli(exe, *argv, check=True):
-                    return subprocess.run([str(exe), "--quiet", "--data-dir", str(root / "data"), *argv],
+                    return subprocess.run([*command(exe), *argv],
                                           capture_output=True, encoding="utf-8", errors="replace", env=env,
                                           timeout=90, check=check)
 
@@ -170,7 +175,8 @@ def main():
                             assert output.read_bytes() == expected, run
                     return elapsed
 
-                cli(current, "policy", "accept", "--version", "1")
+                for exe in (old, current):
+                    accept_fixture_policy(command(exe), env=env)
                 timings = {"old": [], "new": []}
                 for i in range(3):
                     for label, exe in ([("old", old), ("new", current)] if i % 2 == 0 else [("new", current), ("old", old)]):

@@ -114,7 +114,7 @@ def main():
         fixture = working / "fixture"
         fixture.mkdir()
         cmd = [str(exe), "--data-dir", str(root), "--quiet"]
-        run(*cmd, "policy", "accept", "--version", "1")
+        run(*cmd, "policy", "accept", "--version", "3")
         components = root / "components"
         for source, tools in [(args.ffmpeg_dir, ("ffmpeg", "ffprobe", "ffplay")), (args.aria2_dir, ("aria2c",))]:
             if source:

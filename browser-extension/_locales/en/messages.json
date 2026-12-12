@@ -52,6 +52,8 @@
   "quitSelection": {"message":"Exit selection"},
   "quitShortcut": {"message":"Exit selection (Esc)"},
   "selectedCount": {"message":"Selected: {0}"},
+  "playerPending": {"message":"Player framed. Play it or check the asset list to identify the source."},
+  "surfaceSelected": {"message":"Area framed. No direct file found."},
   "areaSelected": {"message":"Area selected"},
   "scrollAndPlay": {"message":"Scroll the page or play media"},
   "selectedVideo": {"message":"Selected video"},

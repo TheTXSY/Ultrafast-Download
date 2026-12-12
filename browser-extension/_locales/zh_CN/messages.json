@@ -52,6 +52,8 @@
   "quitSelection": {"message":"退出框选"},
   "quitShortcut": {"message":"退出框选 (Esc)"},
   "selectedCount": {"message":"已选 {0} 项"},
+  "playerPending": {"message":"已框住播放器，暂未确定来源。可先播放或查看素材列表"},
+  "surfaceSelected": {"message":"已框住画面，未找到可直接下载的文件"},
   "areaSelected": {"message":"已圈出画面"},
   "scrollAndPlay": {"message":"可滚动和播放网页"},
   "selectedVideo": {"message":"选中视频"},

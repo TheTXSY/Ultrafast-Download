@@ -459,6 +459,18 @@ async fn media_ranges_validate_dates_and_require_whole_files_without_a_validator
     Ok(())
 }
 
+#[test]
+fn distribution_notices_and_policy_version_match() {
+    assert_eq!(
+        include_str!("../LICENSE"),
+        include_str!("../skills/ufd/LICENSE")
+    );
+    assert_eq!(
+        ufd_core::POLICY.lines().next().unwrap(),
+        format!("# UFD 使用政策 v{}", ufd_core::POLICY_VERSION)
+    );
+}
+
 #[tokio::test]
 async fn whole_download_policy_and_scope() -> Result<()> {
     let fixture = Fixture::start().await?;
@@ -475,7 +487,10 @@ async fn whole_download_policy_and_scope() -> Result<()> {
     );
     assert!(!output.exists());
     assert!(store.accept("0").is_err());
-    store.accept("1")?;
+    assert!(store.accept("1").is_err());
+    assert!(store.accept("2").is_err());
+    assert!(!store.accepted());
+    store.accept(ufd_core::POLICY_VERSION)?;
     assert!(
         engine
             .download(request.clone(), CancellationToken::new(), no_progress())

@@ -1,10 +1,12 @@
 [package]
 name = "ultrafast-download"
-version = "0.5.0"
+version = "0.5.1"
 edition = "2024"
 rust-version = "1.89"
 description = "Portable Rust download manager and media collector"
-license = "PolyForm-Noncommercial-1.0.0"
+authors = ["TheTXSY"]
+license-file = "LICENSE"
+repository = "https://github.com/TheTXSY/Ultrafast-Download"
 default-run = "ufd"
 
 [lib]

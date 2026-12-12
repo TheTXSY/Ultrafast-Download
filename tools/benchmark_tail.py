@@ -1,5 +1,6 @@
 """Compare tail splitting on a local fixture with one deliberately slow range."""
 
+from fixture_policy import accept_fixture_policy
 import argparse
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -66,7 +67,7 @@ def main():
                 store = root / "data"
                 output = root / "result.bin"
                 cli = [str(exe.resolve(strict=True)), "--quiet", "--data-dir", str(store)]
-                subprocess.run([*cli, "policy", "accept", "--version", "1"], check=True, capture_output=True)
+                accept_fixture_policy(cli)
                 call = [*cli, "get", base + "/primary", "--mirror-url", base + "/mirror",
                         "--sha256", DIGEST, "--allow-private", "--output", str(output)]
                 with lock:

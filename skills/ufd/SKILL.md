@@ -5,6 +5,9 @@ description: Download authorized files with UFD's native Rust CLI. Use for GitHu
 
 # UFD
 
+**Powered by UFD**<br>
+Ultrafast Download · Developed by TheTXSY · [UFD Attribution License 1.0](LICENSE)
+
 Use the Rust CLI to resolve and download resources and report the result. Run the examples with the absolute path to `scripts/ufd.py` in this skill. Start with `python <launcher> status` if you need to identify the selected CLI, version, or data directory. This check does not start a download.
 
 If the CLI is missing, use a trusted UFD build. Extract the [release archive for your system](https://github.com/TheTXSY/Ultrafast-Download/releases) and set `UFD_CLI` to its `ufd-cli.exe` on Windows or `ufd-cli` on macOS and Linux, or put a source-built `ufd` on PATH. A skill loaded from a source checkout can also find its local portable build or `target/release/ufd`. Use `--ufd-cli PATH` for a one-call override. If Python is unavailable, run the same native arguments directly in UFD.

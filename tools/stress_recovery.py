@@ -1,5 +1,6 @@
 """Verify interrupted downloads, process restart, and concurrent CLI use on loopback."""
 
+from fixture_policy import accept_fixture_policy
 import argparse
 import concurrent.futures
 import hashlib
@@ -94,7 +95,7 @@ def run(executable, jobs, mib, checkpoint_exe=None):
                     raise RuntimeError(f"unexpected bytes in {path.name}")
 
         try:
-            call(["policy", "accept", "--version", "1"])
+            accept_fixture_policy(cli)
             recovered = root / "retry.bin"
             call(get("/truncated", recovered))
             verify(recovered)
@@ -103,6 +104,8 @@ def run(executable, jobs, mib, checkpoint_exe=None):
 
             restarted = root / "restart.bin"
             starter = [str(checkpoint_exe or executable), *cli[1:]]
+            if checkpoint_exe:
+                accept_fixture_policy(starter)
             with subprocess.Popen([*starter, *get("/restart", restarted)], stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE, encoding="utf-8") as process:
                 try:
@@ -130,6 +133,8 @@ def run(executable, jobs, mib, checkpoint_exe=None):
                     process.communicate(timeout=10)
             with stats_lock:
                 before = traffic.get("/restart", 0)
+            if checkpoint_exe:
+                accept_fixture_policy(cli)
             call(["resume", job_id, "--allow-private"])
             verify(restarted)
             with stats_lock:

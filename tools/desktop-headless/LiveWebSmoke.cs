@@ -136,9 +136,99 @@ public sealed partial class SmokeApp
         var position = (await Eval("scrollY"))!.GetValue<int>();
         await SelectBoxMode();
         var item = (await Eval("document.querySelector('#film').getBoundingClientRect().toJSON()"))!;
-        await Drag(item);
+        // A live comment feed can scroll several times during a single drag.
+        await Eval("""
+            (() => {
+              const feed = document.createElement('div');
+              feed.id = 'feed';
+              feed.style.cssText = 'position:fixed;top:0;right:0;width:60px;height:60px;overflow:auto';
+              feed.appendChild(document.createElement('div')).style.height = '1000px';
+              document.body.append(feed);
+            })()
+            """);
         var read = native.GetType().GetMethod("PickerAsync")!;
+        // The transfer packet fits 96 assets, but viewport hit testing must
+        // still find a file after hundreds of visible download links.
+        var lateLink = (await Eval("""
+            (() => {
+              const panel = document.createElement('div');
+              panel.id = 'crowded';
+              document.body.append(panel);
+              for (let i = 0; i < 280; ++i) {
+                const link = document.createElement('a');
+                link.href = '/entry-' + i + '.pdf';
+                link.style.cssText = 'position:fixed;top:4px;left:2px;width:6px;height:6px';
+                panel.append(link);
+              }
+              panel.lastChild.style.cssText = 'position:fixed;top:15px;left:350px;width:90px;height:42px';
+              return panel.lastChild.getBoundingClientRect().toJSON();
+            })()
+            """))!;
+        await Drag(lateLink);
+        var crowded = await (Task<JsonNode?>)read.Invoke(native, ["read()"])!;
+        Require(crowded?["selected"]?.AsArray().Count == 1 && crowded["page"]!["assets"]!.AsArray().Count <= 96 &&
+            crowded["page"]!["assets"]![0]!["url"]!.ToString().EndsWith("/entry-279.pdf") &&
+            crowded["regions"]!.AsArray().Any(rect => rect?["index"]?.GetValue<int>() == 0),
+            "A later asset lost its selection or outline at the transfer limit.");
+        await ClickElement("clear");
+        await Eval("document.getElementById('crowded').remove()");
+        Console.WriteLine("PASS picking the last of 280 links while keeping the handoff bounded.");
+
+        // A modal is above all normal z-index layers. Its poster and controls
+        // should not count as the player, even before a source is assigned.
+        var modal = (await Eval("""
+            (() => {
+              const dialog = document.createElement('dialog');
+              const player = document.createElement('video');
+              player.id = 'late-player';
+              player.preload = 'none';
+              const cover = document.createElement('a');
+              cover.href = '/poster.jpg';
+              cover.style.cssText = 'position:absolute;inset:16px';
+              const controls = document.createElement('canvas');
+              controls.style.cssText = 'position:absolute;inset:16px;width:280px;height:154px';
+              dialog.append(player, cover, controls);
+              document.body.append(dialog);
+              dialog.showModal();
+              return player.getBoundingClientRect().toJSON();
+            })()
+            """))!;
+        await Wait(async () => (await Eval("!!document.querySelector('dialog [data-ufd-still]')"))?.GetValue<bool>() == true,
+            "selection controls above the native page dialog");
+        await Drag(modal);
+        var unlinked = await (Task<JsonNode?>)read.Invoke(native, ["read()"])!;
+        Require(unlinked?["selected"]?.AsArray().Count == 0 && await Attribute("pending", "data-kind") == "video",
+            "An unresolved player picked a cover or lost its outline.");
+        var pendingNode = await Element("pending");
+        var pendingBounds = (await Command("DOM.getBoxModel", new { backendNodeId = pendingNode!["backendNodeId"]!.GetValue<int>() }))!["model"]!;
+        Require(pendingBounds["width"]!.GetValue<int>() == 280 && pendingBounds["height"]!.GetValue<int>() == 154,
+            "The pending outline does not fit the player.");
+        await Eval("document.getElementById('late-player').src = '/crawler-only.mp4'");
+        await Wait(async () => await Attribute("pending", "data-kind") == "", "late source resolved on the boxed player");
+        var linked = await (Task<JsonNode?>)read.Invoke(native, ["read()"])!;
+        Require(linked?["selected"]?.AsArray().Count == 1 &&
+            linked["page"]!["assets"]![linked["selected"]![0]!.GetValue<int>()]!["url"]!.ToString().EndsWith("/crawler-only.mp4"),
+            "A late player source selected another asset or required another drag.");
+        await ClickElement("clear");
+        await Eval("document.querySelector('dialog').close()");
+        await Wait(async () => (await Eval("!!document.querySelector('html > [data-ufd-still]')"))?.GetValue<bool>() == true,
+            "returning the picker to the main page");
+        await Eval("document.querySelector('dialog').remove()");
+        Console.WriteLine("PASS boxed modal player over poster and controls, then matched its late source without a second drag.");
+
+        await Mouse("mousePressed", item["left"]!.GetValue<double>() + 6, item["top"]!.GetValue<double>() + 6, 1);
+        await Mouse("mouseMoved", item["right"]!.GetValue<double>() - 8, item["bottom"]!.GetValue<double>() - 8, 1);
+        await Wait(async () => await Attribute("frame", "data-size") != "", "a visible drag rectangle");
+        await Eval("document.getElementById('feed').scrollTop = 65");
+        await Task.Delay(120);
+        Require((await Eval("document.getElementById('feed').scrollTop"))?.GetValue<int>() == 65, "The sidebar did not scroll.");
+        Require(await Attribute("frame", "data-size") != "", "An auto-scrolling sidebar interrupted the player drag.");
+        await Mouse("mouseReleased", item["right"]!.GetValue<double>() - 8, item["bottom"]!.GetValue<double>() - 8, 0);
+        await Eval("document.getElementById('feed').scrollTop = 145");
+        await Task.Delay(120);
         var selection = await (Task<JsonNode?>)read.Invoke(native, ["read()"])!;
+        Require(selection?["area"] != null, "A sidebar scroll erased the confirmed crop.");
+        Console.WriteLine("PASS scrolling a separate panel preserves both the live drag and its crop.");
         Require(selection?["selected"]?.AsArray().Count == 1,
             $"Dragging the video at {item} did not select exactly one asset. Selected {selection?["selected"]}, area {selection?["area"]}, regions {selection?["regions"]}.");
         await ClickElement("original-audio");
@@ -218,7 +308,9 @@ public sealed partial class SmokeApp
             var ambiguous = await (Task<JsonNode?>)read.Invoke(native, ["read()"])!;
             Require(ambiguous?["selected"]?.AsArray().Count == 0,
                 "A player with two observed manifests was assigned an arbitrary stream.");
-            Console.WriteLine("PASS ambiguous streams remain selectable in the list without a guessed player association.");
+            Require(ambiguous?["area"] != null && await Attribute("pending", "data-kind") == "video",
+                "An ambiguous player must have a visible outline without a guessed URL.");
+            Console.WriteLine("PASS ambiguous streams keep a distinct box and remain selectable in the list without guessing.");
             await ClickButton("关闭网页");
         }
         else

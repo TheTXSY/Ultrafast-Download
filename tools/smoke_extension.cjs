@@ -188,6 +188,53 @@ async function visualSelection(id) {
     await mouse("mousePressed", x, y, 1);
     await mouse("mouseReleased", x, y, 0);
   }
+  async function visible(name) {
+    const element = await node(name);
+    return element && !element.attributes.includes("hidden");
+  }
+  const evaluate = async expression => {
+    const {result, exceptionDetails} = await call("Runtime.evaluate", {expression, returnByValue:true}, sessionId);
+    if (exceptionDetails) throw new Error("Fixture setup: " + exceptionDetails.text);
+    return result.value;
+  };
+  await mouse("mouseMoved", 410, 225, 0);
+  if (!await visible("hover")) throw new Error("Hover ignored a canvas without a source.");
+  await drag(437, 252, 390, 202);
+  if (!await visible("pending") || !(await node("pending")).attributes.includes("canvas") ||
+      !await visible("area") || (await node("marks")).childNodeCount)
+    throw new Error("Reverse canvas drag failed to show an area independently of downloads.");
+  await click("clear");
+  if (await visible("area") || await visible("pending")) throw new Error("Clear kept the old area.");
+  await evaluate('(' + (() => {
+    const wrapper = document.createElement("div");
+    wrapper.id = "late";
+    wrapper.dataset.videoUrl = "/mounted.mp4";
+    wrapper.style.cssText = "position:fixed;left:535px;top:158px;width:156px;height:85px";
+    const player = document.createElement("video");
+    player.width = 156;
+    player.height = 85;
+    wrapper.append(player);
+    document.body.append(wrapper);
+  }).toString() + ')()');
+  await drag(543, 163, 680, 232);
+  if (!await visible("media") || (await node("marks")).childNodeCount !== 1)
+    throw new Error("A dynamically inserted player lost its wrapper's video.");
+  await click("clear");
+  await evaluate('document.getElementById("late").remove()');
+  await evaluate('(' + (() => {
+    const frame = document.createElement("iframe");
+    frame.id = "opaque";
+    frame.setAttribute("sandbox", "");
+    frame.style.left = "535px";
+    frame.style.top = "158px";
+    document.body.append(frame);
+  }).toString() + ')()');
+  await drag(545, 165, 650, 214);
+  if (!await visible("pending") || !(await node("pending")).attributes.includes("iframe") ||
+      !await visible("area") || (await node("marks")).childNodeCount)
+    throw new Error("An opaque embed lost its outline or produced a guessed file.");
+  await click("clear");
+  await evaluate('document.getElementById("opaque").remove()');
   await drag(22, 54, 322, 338);
   const pressed = async name => (await node(name))?.attributes?.join(" ").includes("aria-pressed true");
   if (!await pressed("original")) throw new Error("The video did not reveal its format choices.");

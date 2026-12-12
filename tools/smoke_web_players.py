@@ -124,7 +124,7 @@ def main():
                             raise RuntimeError(p.stderr)
                         return p.stdout
 
-                    cli("policy", "accept", "--version", "1")
+                    cli("policy", "accept", "--version", "3")
                     found = {}
                     for page, expected in EXPECTED.items():
                         counter.clear()

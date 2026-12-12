@@ -145,7 +145,7 @@ def main():
         cli = [str(exe), "--quiet", "--data-dir", str(root / "app")]
         env = os.environ.copy()
         env["PATH"] = os.path.join(os.environ.get("SystemRoot", ""), "System32") if os.name == "nt" else "/nonexistent"
-        subprocess.run(cli + ["policy", "accept", "--version", "1"], check=True, env=env)
+        subprocess.run(cli + ["policy", "accept", "--version", "3"], check=True, env=env)
 
         def get(source, name, expected_error=None):
             dest = root / (name + ".zip")

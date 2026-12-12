@@ -4,7 +4,9 @@
     <TargetFramework>net10.0</TargetFramework>
     <ApplicationIcon>Assets/ufd.ico</ApplicationIcon>
     <AssemblyName>UFD</AssemblyName>
-    <Version>0.5.0</Version>
+    <Version>0.5.1</Version>
+    <Authors>TheTXSY</Authors>
+    <Copyright>Copyright (c) 2026 TheTXSY and contributors to Ultrafast Download</Copyright>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>

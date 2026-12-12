@@ -91,10 +91,10 @@ public sealed partial class SmokeApp : App
         }
 
         await Press("English");
-        await Find<TextBlock>("Usage policy v1");
+        await Find<TextBlock>("Usage policy v3");
         window.Width = 565;
         await Press("Français");
-        await Find<TextBlock>("Conditions d’utilisation v1");
+        await Find<TextBlock>("Conditions d’utilisation v3");
         Require(!window.FindControl<Border>("Island")!.IsVisible, "Selecting a language accepted the policy.");
         await Press("J’accepte, ouvrir UFD");
         await Find<TextBlock>("Espace de téléchargement");

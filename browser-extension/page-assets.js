@@ -1,5 +1,5 @@
 // Chrome runs this function in the active tab's isolated world.
-function collectPageAssets(visual, nativeMedia) {
+function collectPageAssets(visual, nativeMedia, target) {
   const assets = new Map();
   const kinds = {
     video: /\.(mp4|m4v|webm|avi|mov|mkv|ogv|mpg|mpeg|3gp)$/i,
@@ -60,10 +60,12 @@ function collectPageAssets(visual, nativeMedia) {
     const kind = detected === "playlist" || hint === "playlist" ? "playlist"
       : hint === "audio" && detected === "video" ? "audio" : detected ?? hint;
     if (!kind) return false;
-    if (visual && !visual(element, url.href)) return false;
+    const item = { url: url.href, kind, name: name?.slice(0, 240) };
+    // Hit testing has a separate rectangle budget. The picker applies the
+    // transfer limits only after it knows what the user actually selected.
+    if (visual) return visual(element, item);
     if (assets.has(url.href)) return true;
     if (assets.size >= 96) return false;
-    const item = { url: url.href, kind, name: name?.slice(0, 240) };
     // Allow three UTF-8 bytes per code unit after JSON escaping.
     const size = JSON.stringify(item).length * 3 + 1;
     if (size > remaining) return false;
@@ -90,6 +92,23 @@ function collectPageAssets(visual, nativeMedia) {
     }
     observed.set(doc, manifests);
   }
+  // Geometry is independent of whether the player exposes a usable URL.
+  const declarations = [
+    ["data-hls", "playlist"], ["data-dash", "playlist"], ["data-manifest", "playlist"],
+    ["data-hls-url", "playlist"], ["data-dash-url", "playlist"], ["data-manifest-url", "playlist"],
+    ["data-video-url", "video"], ["data-audio-url", "audio"]
+  ];
+  const declaredSelector = declarations.map(([key]) => "[" + key + "]").join(",");
+  function declaredMedia(source, element, name, kind) {
+    let found = false;
+    for (const [attribute, hint] of declarations) {
+      if (kind && hint !== "playlist" && hint !== kind) continue;
+      const raw = source.getAttribute(attribute)?.trim();
+      if (!raw || /^(?:true|false|null|undefined|auto|[01]|#.*)$/i.test(raw)) continue;
+      if (add(raw, hint, name, element, !found)) found = true;
+    }
+    return found;
+  }
   const unresolved = new Map();
   const players = [...elements("video, audio", 200)];
   const counts = new Map();
@@ -97,21 +116,26 @@ function collectPageAssets(visual, nativeMedia) {
     const doc = element.ownerDocument;
     counts.set(doc, (counts.get(doc) ?? 0) + 1);
     const kind = element.localName;
+    target?.(element, kind);
     const name = element.getAttribute("aria-label") || element.title || undefined;
     const current = address(element.currentSrc, element.baseURI);
     let readable = add(current?.href, observed.get(doc)?.has(current?.href) ? "playlist" : kind, name, element);
-    for (const attribute of ["src", "data-src", "data-hls", "data-dash", "data-manifest"]) {
-      const raw = element.getAttribute(attribute);
-      const hint = attribute === "data-hls" || attribute === "data-dash" || attribute === "data-manifest" ? "playlist" : kind;
-      const added = add(raw, hint, name, element, !readable);
+    for (const attribute of ["src", "data-src"]) {
+      const added = add(element.getAttribute(attribute), kind, name, element, !readable);
       readable ||= added;
     }
+    if (!readable || !visual) readable = declaredMedia(element, element, name, kind) || readable;
     for (const source of Array.from(element.querySelectorAll("source")).slice(0, 20)) {
-      const added = add(source.getAttribute("src"), mimeKind(source.type) ?? kind, name, element, !readable);
+      const added = add(source.getAttribute("src") || source.getAttribute("data-src"), mimeKind(source.type) ?? kind, name, element, !readable);
       readable ||= added;
     }
     for (const track of Array.from(element.querySelectorAll("track[src]")).slice(0, 20)) {
       add(track.src, "file", track.label || undefined);
+    }
+    if (!readable && !element.mediaKeys) {
+      const wrapper = element.parentElement?.closest(declaredSelector);
+      if (wrapper && wrapper.querySelectorAll("video,audio").length === 1)
+        readable = declaredMedia(wrapper, element, name, kind);
     }
     if (!readable && !element.mediaKeys && (element.currentSrc || element.src).startsWith("blob:"))
       unresolved.set(doc, {element, name});
@@ -130,11 +154,23 @@ function collectPageAssets(visual, nativeMedia) {
   for (const preload of Array.from(document.querySelectorAll("link[rel~=preload][href][as]")).slice(0, 150)) {
     if (["image", "audio", "video"].includes(preload.as)) add(preload.href, preload.as);
   }
-  for (const embed of elements("object[type][data], embed[type][src]", 150)) {
+  for (const element of elements(declaredSelector, 250)) {
+    if (element.matches("video,audio,source") || element.querySelector("video,audio")) continue;
+    declaredMedia(element, element, element.getAttribute("aria-label") || element.title || undefined);
+  }
+  for (const element of elements("[data-download-url]", 300)) {
+    add(element.getAttribute("data-download-url"), "file", element.getAttribute("aria-label") || undefined, element);
+  }
+  for (const embed of elements("object[data], embed[src]", 150)) {
+    target?.(embed, "embed");
     add(embed.data || embed.src, mimeKind(embed.type), undefined, embed);
   }
-  for (const frame of elements("iframe[src]", 100)) {
+  for (const frame of elements("iframe", 100)) {
+    if (!frame.contentDocument) target?.(frame, "iframe");
     add(frame.getAttribute("src"), undefined, frame.title || undefined, frame);
+  }
+  if (target) {
+    for (const canvas of elements("canvas", 300)) target(canvas, "canvas");
   }
   for (const anchor of elements("a[href]", 3000)) {
     const label = (anchor.getAttribute("aria-label") || anchor.getAttribute("title") || anchor.textContent).trim().slice(0, 120);
@@ -149,11 +185,12 @@ function collectPageAssets(visual, nativeMedia) {
     add(image.getAttribute("src"), "image", image.alt || undefined, image, !readable);
     add(image.getAttribute("data-src"), "image", image.alt || undefined, image, !readable);
   }
+  for (const image of elements("svg image", 300))
+    add(image.getAttribute("href") || image.getAttribute("xlink:href"), "image", undefined, image);
   for (const video of elements("video[poster]", 200)) {
     add(video.poster, "image");
   }
   for (const element of renderable) {
-    if (assets.size === 96) break;
     if (!visual(element)) continue;
     const background = element.ownerDocument.defaultView.getComputedStyle(element).backgroundImage;
     for (const match of background.matchAll(/url\((?:"([^"]*)"|'([^']*)'|([^)]*))\)/g))

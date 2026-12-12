@@ -18,12 +18,12 @@ Repeat `--bind-address` to supply local interface addresses for an HTTP transfer
 
 ## Command line
 
-Source builds produce `ufd`. In the examples below, substitute `ufd-cli.exe` on Windows or `./ufd-cli` on macOS and Linux when using a release archive. Review the usage policy before running downloads. The current policy is version 1.
+Source builds produce `ufd`. In the examples below, substitute `ufd-cli.exe` on Windows or `./ufd-cli` on macOS and Linux when using a release archive. Review the usage policy before running downloads. This source tree uses policy v3. For an older binary, use the version printed by that binary.
 
 ```text
 ufd policy show
 ufd security
-ufd policy accept --version 1
+ufd policy accept --version 3
 ufd get https://example.com/file.zip --mode ultra-fast
 ufd get https://example.com/file.zip --mirror-url https://mirror.example.com/file.zip --sha256 SHA256
 ufd resolve https://github.com/owner/repository/releases
@@ -88,6 +88,8 @@ dotnet restore desktop/Ufd.Desktop.csproj --locked-mode -r win-x64 -p:SelfContai
 - [Windows inspection benchmark](../tools/benchmark_inspection.py) measures worker startup, process-tree CPU time, memory and I/O.
 
 ## Integrations
+
+If you link `ufd_core` or run the CLI as part of a product or hosted service you provide to others, follow the [attribution requirements](../LICENSE). See the [credit examples](../README.md#license-and-credit) for integrations and forks.
 
 The SDK entry points are `Store`, `Engine`, `DownloadRequest`, and `ProgressHandler`. `Engine::id` lets the UI associate state with a task before it starts. `Engine::download` and `Engine::resume` accept a `CancellationToken`. `Engine::discover` and `Engine::crawl` list candidate resources.
 

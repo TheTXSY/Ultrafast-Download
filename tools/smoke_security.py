@@ -312,7 +312,7 @@ def main():
                 raise RuntimeError((argv, run.returncode, run.stderr, run.stdout))
             return run.stdout
 
-        cli("policy", "accept", "--version", "1")
+        cli("policy", "accept", "--version", "3")
         status = json.loads(cli("security"))
         assert status["engine"] == "HyperShield-EXLite v2.0 Reinforced"
         assert status["limits"]["appcontainer_required"] == (os.name == "nt")

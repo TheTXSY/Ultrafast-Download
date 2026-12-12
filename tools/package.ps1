@@ -53,7 +53,8 @@ try {
             throw 'Packaged worker differs from the pinned inspection worker'
         }
     }
-    foreach ($name in @('README.md', 'LICENSE', 'USAGE-POLICY.md')) { Copy-Item -LiteralPath $name -Destination $package -Force }
+    $documents = @('README.md', 'RELEASE-NOTES.md', 'LICENSE', 'USAGE-POLICY.md')
+    foreach ($name in $documents) { Copy-Item -LiteralPath $name -Destination $package -Force }
     $extension = Join-Path $package 'browser-extension'
     New-Item -ItemType Directory -Path $extension -Force | Out-Null
     foreach ($file in (Get-ChildItem -LiteralPath 'browser-extension' -File)) { Copy-Item -LiteralPath $file.FullName -Destination $extension -Force }
@@ -160,7 +161,11 @@ try {
     [IO.File]::WriteAllText((Join-Path $package 'Desktop-ThirdPartyNotices.txt'), $notices.ToString(), [Text.UTF8Encoding]::new($false))
     $sbom = [ordered]@{
         bomFormat = 'CycloneDX'; specVersion = '1.5'; version = 1
-        metadata = [ordered]@{ component = [ordered]@{ type = 'application'; name = 'Ultrafast Download'; version = $version } }
+        metadata = [ordered]@{ component = [ordered]@{
+            type = 'application'; name = 'Ultrafast Download'; version = $version
+            author = 'TheTXSY'
+            licenses = @(@{ license = @{ name = 'UFD Attribution License 1.0' } })
+        } }
         components = @($components)
     }
     $utf8 = [Text.UTF8Encoding]::new($false)
@@ -168,7 +173,7 @@ try {
     $lockHash = (Get-FileHash -LiteralPath 'Cargo.lock' -Algorithm SHA256).Hash.ToLowerInvariant()
     [IO.File]::WriteAllText((Join-Path $package 'BUILD.txt'), "$(rustc --version)`nDesktop SDK $(& $DotNet --version)`nTarget $hostTriple`nCargo.lock SHA-256 $lockHash`n", $utf8)
 
-    $allowed = @('BUILD.txt', 'SHA256SUMS', 'LICENSE', 'README.md', 'USAGE-POLICY.md', 'sbom.cdx.json', 'Desktop-ThirdPartyNotices.txt', 'NativeParser-Notices.txt', 'Rust-ThirdPartyNotices.txt')
+    $allowed = $documents + @('BUILD.txt', 'SHA256SUMS', 'sbom.cdx.json', 'Desktop-ThirdPartyNotices.txt', 'NativeParser-Notices.txt', 'Rust-ThirdPartyNotices.txt')
     $allowed += $desktopFiles.Name
     $allowed += "ufd-cli$executableSuffix"
     if ($executableSuffix) { $allowed += @('ufd-boost.exe', 'ufd-inspect.exe') }

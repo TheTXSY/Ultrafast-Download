@@ -23,7 +23,7 @@ use url::Url;
 #[derive(Parser)]
 #[command(
     name = "ufd",
-    about = "Portable download manager and media collector",
+    about = "Ultrafast Download (UFD) by TheTXSY — portable download manager and media collector",
     version
 )]
 struct Cli {

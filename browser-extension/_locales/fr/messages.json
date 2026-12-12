@@ -52,6 +52,8 @@
   "quitSelection": {"message":"Quitter la sélection"},
   "quitShortcut": {"message":"Quitter la sélection (Échap)"},
   "selectedCount": {"message":"Sélection : {0}"},
+  "playerPending": {"message":"Lecteur encadré. Lancez la lecture ou consultez la liste pour identifier la source."},
+  "surfaceSelected": {"message":"Zone encadrée. Aucun fichier direct trouvé."},
   "areaSelected": {"message":"Zone sélectionnée"},
   "scrollAndPlay": {"message":"Faites défiler la page ou lancez la lecture"},
   "selectedVideo": {"message":"Vidéo sélectionnée"},
