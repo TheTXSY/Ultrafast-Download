@@ -1,0 +1,65 @@
+name: Package macOS and Linux
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-22.04-arm, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    env:
+      RELEASE_TAG: ${{ inputs.tag }}
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          path: release-src
+          persist-credentials: false
+      - name: Verify source and tools
+        working-directory: release-src
+        run: |
+          test "$RELEASE_TAG" = "v$(awk -F '"' '/^version = / {print $2;exit}' Cargo.toml)"
+          git rev-parse HEAD
+          rustc -vV
+          dotnet --version
+          pwsh --version
+      - name: Prepare native desktop dependencies
+        working-directory: release-src
+        shell: pwsh
+        run: ../tools/restore-portable.ps1
+      - name: Build desktop and CLI from tag
+        working-directory: release-src
+        shell: pwsh
+        run: ./tools/package.ps1
+      - name: Assemble native archive
+        run: python3 tools/portable.py build
+      - name: Test extracted release
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            xvfb-run -a python3 tools/portable.py test
+          else
+            python3 tools/portable.py test
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: portable-${{ matrix.os }}
+          path: output/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
