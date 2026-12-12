@@ -22,6 +22,7 @@ Source builds produce `ufd`. In the examples below, substitute `ufd-cli.exe` on 
 
 ```text
 ufd policy show
+ufd security
 ufd policy accept --version 1
 ufd get https://example.com/file.zip --mode ultra-fast
 ufd get https://example.com/file.zip --mirror-url https://mirror.example.com/file.zip --sha256 SHA256
@@ -49,7 +50,17 @@ Basic discovery and compatible MP4 merging are built in. On Windows x64, **Setti
 
 **RTX Upscale** on a completed video supports 2×, 3×, 4×, or an aspect-preserving target up to 4K on supported Windows x64 hardware. The speed presets change the processing cap. The chosen model and encoding quality apply across presets. The feature needs compatible NVIDIA RTX drivers, NVEncC, and FFprobe.
 
-UFD detects file types and ZIP hazards and preserves Windows origin markings. Enable Microsoft Defender or ESET from **Settings → Transfer and security → Scanners and session permissions**. Files awaiting a required scan remain in staging until a usable result is available. Antivirus cloud protection and sample submission follow the device policy. See the [usage policy](../USAGE-POLICY.md).
+## File checks
+
+Run `ufd security` to see the active policy, selected worker, scanner availability and inspection limits in JSON. This command performs no scan. An installed scanner can be stopped or unable to return a result.
+
+- Standard checks file headers, suspicious names and ZIP structure. A limited archive inspection appears in the queue and in the optional `archive_inspection` field on a job. Its counters describe sampled headers. Other members may remain unexamined.
+- The Windows desktop and CLI run the inspector in an AppContainer. Linux and macOS pass an open, read-only file to a separate process. They currently have no supported external scanner, so Enhanced mode keeps files pending there.
+- Choose Microsoft Defender or ESET under **Settings → Transfer and security → Scanners and session permissions** on Windows. Every selected scanner must report success before delivery. Cloud protection and sample submission follow the device policy.
+- Enhanced security also holds files when no supported scanner is selected or when archive inspection is incomplete. A request cannot lower the saved security level. Retrying a task preserves its earlier requirements.
+- For `awaiting-scan`, check the reason, restore the required scanner, then choose **Check again** or use `ufd resume TASK_ID`. Quarantined files are withheld. UFD never opens them automatically.
+
+See the [resource limits and verification results](hypershield-0.5.0.md) and [usage policy](../USAGE-POLICY.md).
 
 ## Build and test
 
@@ -73,6 +84,8 @@ dotnet restore desktop/Ufd.Desktop.csproj --locked-mode -r win-x64 -p:SelfContai
 - [Adaptive benchmark](../tools/benchmark_adaptive.py) compares start-up, the last 5%, and repeat downloads against the same loopback server.
 - [Recovery stress test](../tools/stress_recovery.py) checks truncated responses, recovery from a saved checkpoint, and concurrent jobs.
 - [Headless desktop smoke tests](../tools/smoke_headless.py) exercise the real Avalonia controls and packaged core without using the foreground desktop.
+- [Delivery checks](../tools/smoke_security.py) test release, quarantine, scanner failure, archive limits and restart using disposable files.
+- [Windows inspection benchmark](../tools/benchmark_inspection.py) measures worker startup, process-tree CPU time, memory and I/O.
 
 ## Integrations
 

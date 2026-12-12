@@ -14,9 +14,18 @@ pub struct ComponentInfo {
     pub path: Option<PathBuf>,
 }
 
-pub(crate) fn executable(store: &Store, name: &str) -> Result<PathBuf> {
-    locate(store, name)
+pub(crate) async fn executable(store: &Store, name: &str) -> Result<PathBuf> {
+    optional_executable(store, name)
+        .await?
         .with_context(|| format!("install {name} in UFD Files/components or add it to PATH"))
+}
+
+pub(crate) async fn optional_executable(store: &Store, name: &str) -> Result<Option<PathBuf>> {
+    let Some(path) = locate(store, name) else {
+        return Ok(None);
+    };
+    crate::media_support::verify_managed_tool(store, &path).await?;
+    Ok(Some(path))
 }
 
 pub(crate) fn locate(store: &Store, name: &str) -> Option<PathBuf> {
@@ -38,7 +47,13 @@ pub(crate) fn locate(store: &Store, name: &str) -> Option<PathBuf> {
         components.join(name).join(&filename),
         components.join(&filename),
     ];
-    if let Some(path) = staged.into_iter().find(|path| path.is_file()) {
+    if let Some(path) = staged.into_iter().find(|path| {
+        crate::storage::ensure_directory(&components).is_ok()
+            && path
+                .parent()
+                .is_some_and(|p| crate::storage::ensure_directory(p).is_ok())
+            && crate::storage::ensure_regular_file(path).is_ok()
+    }) {
         return Some(path);
     }
     #[cfg(windows)]
@@ -69,6 +84,39 @@ pub fn components(store: &Store) -> Vec<ComponentInfo> {
         path: locate(store, name),
     })
     .collect()
+}
+
+/// Capture only bounded stdout. Callers use kill_on_drop and a deadline, and
+/// must not leave an unread stderr pipe behind.
+pub(crate) async fn read_output(
+    child: &mut tokio::process::Child,
+    limit: u64,
+) -> Result<std::process::Output> {
+    use tokio::io::AsyncReadExt;
+    let pipe = child.stdout.take().context("missing subprocess output")?;
+    let mut bytes = Vec::new();
+    pipe.take(limit + 1).read_to_end(&mut bytes).await?;
+    ensure!(
+        bytes.len() as u64 <= limit,
+        "subprocess output exceeded its limit"
+    );
+    Ok(std::process::Output {
+        status: child.wait().await?,
+        stdout: bytes,
+        stderr: Vec::new(),
+    })
+}
+
+pub(crate) async fn capture(
+    command: &mut tokio::process::Command,
+    limit: u64,
+) -> Result<std::process::Output> {
+    let mut child = command
+        .kill_on_drop(true)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    read_output(&mut child, limit).await
 }
 
 pub(crate) async fn quiet(

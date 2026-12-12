@@ -1,8 +1,6 @@
 use super::Engine;
 use crate::{
-    DownloadRequest, ScanPolicy,
-    cancel::operation,
-    media, protocols,
+    DownloadRequest, ScanPolicy, media, protocols,
     security::{self, Verdict},
 };
 use anyhow::Result;
@@ -22,11 +20,15 @@ impl Engine {
             && matches!(request.source.scheme(), "http" | "https")
         {
             let tracks = media::collect_manifest(&self.http, request, path, cancel, report).await?;
+            let mut inputs = Vec::with_capacity(tracks.len());
             for track in &tracks {
-                self.check_media_input(track, "media track", policy, cancel)
-                    .await?;
+                inputs.push(
+                    self.check_media_input(track, "media track", policy, cancel)
+                        .await?,
+                );
             }
-            media::mux_manifest(&self.store, &tracks, path, cancel).await
+            security::check_policy(&self.store, policy)?;
+            media::mux_manifest(&self.store, inputs, path, cancel).await
         } else if matches!(request.source.scheme(), "http" | "https") && !request.http3 {
             self.transfer.download(request, path, cancel, report).await
         } else {
@@ -41,16 +43,26 @@ impl Engine {
         name: &str,
         policy: ScanPolicy,
         cancel: &CancellationToken,
-    ) -> Result<()> {
-        let _permit = operation(cancel, self.scan_slots.acquire()).await??;
-        let (reason, quarantine) =
-            match security::evaluate(path, name, policy, self.inspector.as_deref(), cancel).await {
-                Ok(Verdict::Release(_)) => return Ok(()),
-                Ok(Verdict::Awaiting(reason)) => (reason, false),
-                Ok(Verdict::Quarantine(reason)) => (reason, true),
-                Err(error) if !cancel.is_cancelled() => (error.to_string(), false),
-                Err(error) => return Err(error),
-            };
+    ) -> Result<security::InputGuard> {
+        let (reason, quarantine) = match security::evaluate(
+            &self.store,
+            security::InputGuard::open(path)?,
+            name,
+            policy,
+            self.inspector.as_deref(),
+            cancel,
+            security::Purpose::Media,
+        )
+        .await
+        {
+            Ok(report) => match report.verdict {
+                Verdict::Release(_) => return Ok(report.guard),
+                Verdict::Awaiting(reason) => (reason, false),
+                Verdict::Quarantine(reason) => (reason, true),
+            },
+            Err(error) if !cancel.is_cancelled() => (error.to_string(), false),
+            Err(error) => return Err(error),
+        };
         Err(HeldMedia {
             path: path.to_owned(),
             reason,

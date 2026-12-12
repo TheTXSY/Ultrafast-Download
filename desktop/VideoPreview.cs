@@ -84,7 +84,7 @@ public partial class MainWindow
             catch (Exception error)
             {
                 if (!closed)
-                    status.Text = error.Message;
+                    status.Text = EngineMessage(error.Message);
             }
             finally
             {

@@ -1,9 +1,7 @@
 use super::{Engine, progress::Tracker};
 use crate::{
     JobRecord, Phase, ScanPolicy,
-    cancel::operation,
     security::{self, Verdict},
-    storage::hash_file,
     storage::{ensure_directory, ensure_regular_file, read_json, validate_destination, write_json},
 };
 use anyhow::{Context, Result, ensure};
@@ -19,7 +17,7 @@ use tokio_util::sync::CancellationToken;
 impl Engine {
     pub(super) async fn deliver(
         &self,
-        candidate: &Path,
+        candidate: security::InputGuard,
         policy: ScanPolicy,
         record: &mut JobRecord,
         progress: &mut Tracker,
@@ -27,30 +25,26 @@ impl Engine {
     ) -> Result<()> {
         let destination = self.store.expand_path(&record.destination);
         let name = destination.file_name().context("missing output filename")?;
-        let directory = candidate.parent().context("missing staging directory")?;
+        let path = candidate.path().to_owned();
+        let directory = path.parent().context("missing staging directory")?;
         progress.phase(
             record,
             Phase::Scanning,
             "checking the finished file",
             &self.store,
         )?;
-        let _scan = operation(cancel, self.scan_slots.acquire()).await??;
         let verdict = security::evaluate(
+            &self.store,
             candidate,
             &name.to_string_lossy(),
             policy,
             self.inspector.as_deref(),
             cancel,
+            security::Purpose::File,
         )
         .await;
-        let message = match verdict {
-            Ok(Verdict::Release(message)) => message,
-            Ok(Verdict::Awaiting(reason)) => {
-                return progress.phase(record, Phase::AwaitingScan, &reason, &self.store);
-            }
-            Ok(Verdict::Quarantine(reason)) => {
-                return self.quarantine(candidate, record, progress, &reason);
-            }
+        let report = match verdict {
+            Ok(report) => report,
             Err(error) if !cancel.is_cancelled() => {
                 return progress.phase(
                     record,
@@ -61,13 +55,34 @@ impl Engine {
             }
             Err(error) => return Err(error),
         };
+        record.archive_inspection = report.archive;
+        let guard = report.guard;
+        let message = match report.verdict {
+            Verdict::Release(message) => message,
+            Verdict::Awaiting(reason) => {
+                return progress.phase(record, Phase::AwaitingScan, &reason, &self.store);
+            }
+            Verdict::Quarantine(reason) => {
+                drop(guard);
+                return self.quarantine(&path, record, progress, &reason);
+            }
+        };
         let sha256 = record
             .sha256
             .clone()
             .context("missing verified file checksum")?;
         let approval = Approval { sha256, policy };
-        write_json(&directory.join("release.json"), &approval)?;
-        if let Err(error) = publish(candidate, &destination, &approval.sha256, cancel).await {
+        let receipt = directory.join("release.json");
+        if let Err(error) = publish(
+            &self.store,
+            guard,
+            &destination,
+            &approval,
+            Some(&receipt),
+            cancel,
+        )
+        .await
+        {
             if cancel.is_cancelled() {
                 return Err(error);
             }
@@ -81,6 +96,62 @@ impl Engine {
         progress.phase(record, Phase::Complete, &message, &self.store)?;
         finish_staging(directory);
         Ok(())
+    }
+
+    // Rendered pages contain untrusted site data too. Keep them in private
+    // staging until the exact, sanitized output passes the same release gate.
+    pub(super) async fn deliver_document(
+        &self,
+        destination: &Path,
+        contents: &[u8],
+        policy: ScanPolicy,
+        cancel: &CancellationToken,
+    ) -> Result<()> {
+        security::check_policy(&self.store, policy)?;
+        let sha256 = crate::storage::sha256(contents);
+        let candidate;
+        let existing = destination.try_exists()?;
+        let input = if existing {
+            destination
+        } else {
+            let mut staged = tempfile::Builder::new()
+                .prefix("mirror-")
+                .suffix(".part")
+                .tempfile_in(self.store.root().join("staging"))?;
+            staged.write_all(contents)?;
+            staged.as_file().sync_all()?;
+            candidate = staged.into_temp_path();
+            candidate.as_ref()
+        };
+        let name = destination.file_name().context("missing document name")?;
+        let security::Inspection {
+            verdict, mut guard, ..
+        } = security::evaluate(
+            &self.store,
+            security::InputGuard::open(input)?,
+            &name.to_string_lossy(),
+            policy,
+            self.inspector.as_deref(),
+            cancel,
+            security::Purpose::File,
+        )
+        .await?;
+        match verdict {
+            Verdict::Release(_) => (),
+            Verdict::Awaiting(reason) | Verdict::Quarantine(reason) => {
+                anyhow::bail!("离线页面未通过检查，未保存；{reason}")
+            }
+        };
+        if existing {
+            ensure!(
+                guard.sha256(cancel).await? == sha256,
+                "existing mirror document differs from this snapshot"
+            );
+            let _release = self.store.release_lock(policy)?;
+            return guard.mark_download();
+        }
+        let approval = Approval { sha256, policy };
+        publish(&self.store, guard, destination, &approval, None, cancel).await
     }
 
     pub(super) fn quarantine(
@@ -164,55 +235,93 @@ struct Approval {
     policy: ScanPolicy,
 }
 
-pub(super) async fn recover_published(
-    destination: &Path,
-    directory: &Path,
-    previous: Option<JobRecord>,
-    policy: ScanPolicy,
-    max_bytes: Option<u64>,
-    cancel: &CancellationToken,
-) -> Result<(String, u64)> {
-    let expected = read_json::<Approval>(&directory.join("release.json"))
-        .ok()
-        .filter(|approval| approval.policy.covers(policy))
-        .map(|approval| approval.sha256)
-        .or_else(|| {
-            let job = previous.filter(|job| job.phase == Phase::Complete)?;
-            // Older completed journals did not persist a trustworthy enhanced verdict.
-            job.scan_policy
-                .unwrap_or_default()
-                .covers(policy)
-                .then_some(job.sha256)
-                .flatten()
-        })
+impl Engine {
+    pub(super) async fn recover_published(
+        &self,
+        record: &mut JobRecord,
+        directory: &Path,
+        previous: Option<JobRecord>,
+        request: &crate::DownloadRequest,
+        cancel: &CancellationToken,
+    ) -> Result<(u64, String)> {
+        let destination = self.store.expand_path(&record.destination);
+        let required = record.scan_policy.context("missing security policy")?;
+        // The completed journal takes precedence over a stale pre-commit receipt.
+        let approval = match previous.filter(|j| j.phase == Phase::Complete) {
+            Some(job) => job.sha256.map(|sha256| Approval {
+                sha256,
+                policy: job.scan_policy.unwrap_or_default(),
+            }),
+            None => read_json::<Approval>(&directory.join("release.json")).ok(),
+        }
+        .filter(|approval| approval.policy.covers(required))
         .context("现有文件缺少当前安全等级的放行记录，请选用新的输出文件名")?;
-    ensure!(
-        hash_file(destination, cancel).await? == expected,
-        "已有文件与放行记录不一致，请选择其他文件名"
-    );
-    let size = fs::metadata(destination)?.len();
-    ensure!(
-        max_bytes.is_none_or(|limit| size <= limit),
-        "existing file exceeds the download byte limit"
-    );
-    security::mark_download(destination)?;
-    Ok((expected, size))
+        ensure!(
+            super::job::matches_trusted_output(request, &approval.sha256),
+            "已有文件的放行记录与指定的 SHA-256 不符"
+        );
+        security::check_policy(&self.store, approval.policy)?;
+        let mut pinned = security::InputGuard::open(&destination)?;
+        let size = fs::metadata(&destination)?.len();
+        ensure!(
+            request.max_bytes.is_none_or(|limit| size <= limit),
+            "existing file exceeds the download byte limit"
+        );
+        ensure!(
+            pinned.sha256(cancel).await? == approval.sha256,
+            "已有文件与放行记录不一致，请选择其他文件名"
+        );
+        // A receipt proves neither today's inspection coverage nor today's
+        // scanner result. Only recheck on explicit reuse, never at startup.
+        let name = destination.file_name().context("missing output filename")?;
+        let mut report = security::evaluate(
+            &self.store,
+            pinned,
+            &name.to_string_lossy(),
+            approval.policy,
+            self.inspector.as_deref(),
+            cancel,
+            security::Purpose::File,
+        )
+        .await?;
+        let detail = match report.verdict {
+            Verdict::Release(detail) => detail,
+            Verdict::Quarantine(reason) | Verdict::Awaiting(reason) => {
+                anyhow::bail!("已有文件未通过复查，原文件保持不变；{reason}")
+            }
+        };
+        let _release = self.store.release_lock(approval.policy)?;
+        ensure!(!cancel.is_cancelled(), "download paused");
+        report.guard.mark_download()?;
+        record.archive_inspection = report.archive;
+        record.sha256 = Some(approval.sha256);
+        record.scan_policy = Some(approval.policy);
+        Ok((size, detail))
+    }
 }
 
 async fn publish(
-    source: &Path,
+    store: &crate::Store,
+    mut guard: security::InputGuard,
     destination: &Path,
-    expected: &str,
+    approval: &Approval,
+    receipt: Option<&Path>,
     cancel: &CancellationToken,
 ) -> Result<()> {
     ensure!(
-        hash_file(source, cancel).await? == expected,
+        guard.sha256(cancel).await? == approval.sha256,
         "staged bytes changed after verification"
     );
+    guard.check()?;
+    security::check_policy(store, approval.policy)?;
     ensure!(!cancel.is_cancelled(), "download paused");
-    if security::mark_download(source).is_ok() {
+    if let Some(receipt) = receipt {
+        write_json(receipt, approval)?;
+    }
+    if guard.mark_download().is_ok() {
+        let _release = store.release_lock(approval.policy)?;
         ensure!(!cancel.is_cancelled(), "download paused");
-        match fs::hard_link(source, destination) {
+        match fs::hard_link(guard.path(), destination) {
             Ok(()) => {
                 #[cfg(unix)]
                 fs::File::open(destination.parent().context("missing delivery directory")?)?
@@ -225,18 +334,19 @@ async fn publish(
             Err(_) => (),
         }
     }
-    let source = source.to_owned();
+    let store = store.clone();
+    let policy = approval.policy;
     let destination = destination.to_owned();
-    let expected = expected.to_owned();
+    let expected = approval.sha256.clone();
     let cancel = cancel.clone();
     tokio::task::spawn_blocking(move || -> Result<()> {
-        ensure_regular_file(&source)?;
+        guard.check()?;
         let parent = destination.parent().context("missing delivery directory")?;
         let mut temporary = tempfile::Builder::new()
             .prefix(".ufd-publish-")
             .suffix(".part")
             .tempfile_in(parent)?;
-        let mut input = fs::File::open(&source)?;
+        let mut input = fs::File::open(guard.path())?;
         let mut digest = Sha256::new();
         let mut buffer = vec![0; 1024 * 1024];
         loop {
@@ -252,8 +362,10 @@ async fn publish(
             hex::encode(digest.finalize()) == expected,
             "staged bytes changed after verification"
         );
-        security::mark_download(temporary.path())?;
+        security::mark_copy(guard.path(), temporary.path())?;
         temporary.as_file().sync_all()?;
+        guard.check()?;
+        let _release = store.release_lock(policy)?;
         ensure!(!cancel.is_cancelled(), "download paused");
         temporary
             .persist_noclobber(&destination)

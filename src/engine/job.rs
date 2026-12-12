@@ -1,9 +1,4 @@
-use super::{
-    Engine,
-    delivery::{finish_staging, recover_published},
-    input::HeldMedia,
-    progress::Tracker,
-};
+use super::{Engine, delivery::finish_staging, input::HeldMedia, progress::Tracker};
 use crate::{
     DownloadRequest, JobRecord, MediaAction, Phase, ProgressHandler, ResumeAccess, ScanPolicy,
     SecurityLevel,
@@ -11,7 +6,7 @@ use crate::{
     discovery, media,
     net::source_label,
     protocols,
-    storage::hash_file,
+    security::InputGuard,
     storage::{read_json, sha256, unix_time, write_json},
 };
 use anyhow::{Context, Result, ensure};
@@ -139,7 +134,9 @@ impl Engine {
                             .map_or(SecurityLevel::Enhanced, |r| r.security)
                     }));
         }
-        let enabled = ScanPolicy::for_level(request.security, &self.store.settings()?);
+        let settings = self.store.settings()?;
+        request.security = request.security.max(settings.security);
+        let enabled = ScanPolicy::for_level(request.security, &settings);
         let policy = previous
             .as_ref()
             .and_then(|j| j.scan_policy)
@@ -163,6 +160,7 @@ impl Engine {
             destination: self.store.portable_path(&final_path),
             request: self.saved_request(&request),
             scan_policy: Some(policy),
+            archive_inspection: None,
             phase: Phase::Queued,
             received: 0,
             total: None,
@@ -174,27 +172,22 @@ impl Engine {
                 .map(|old| old.elapsed_ms.clone())
                 .unwrap_or_default(),
         };
-        if final_path.exists() {
-            let (expected, size) = recover_published(
-                &final_path,
-                &directory,
-                previous,
-                policy,
-                request.max_bytes,
-                &cancel,
-            )
-            .await?;
-            record.sha256 = Some(expected);
+        if final_path.try_exists()? {
+            let (size, detail) = self
+                .recover_published(&mut record, &directory, previous, &request, &cancel)
+                .await?;
             progress.received = size;
             progress.total = Some(size);
-            progress.phase(
-                &mut record,
-                Phase::Complete,
-                "file already committed",
-                &self.store,
-            )?;
+            progress.phase(&mut record, Phase::Complete, &detail, &self.store)?;
             finish_staging(&directory);
             return Ok(record);
+        }
+        // A previous, interrupted publish no longer has an output to recover.
+        // Do not let its receipt authorize a later scan attempt.
+        let receipt = directory.join("release.json");
+        if receipt.try_exists()? {
+            crate::storage::ensure_regular_file(&receipt)?;
+            fs::remove_file(receipt)?;
         }
         if !enabled.covers(policy) {
             progress.phase(
@@ -280,6 +273,7 @@ impl Engine {
                 && !media::is_manifest(&request.source);
             (raw_download || ready.policy.covers(policy))
                 && ready.identity == ready_identity
+                && matches_trusted_output(request, &ready.sha256)
                 && request
                     .max_bytes
                     .is_none_or(|limit| ready.input_bytes.is_some_and(|received| received <= limit))
@@ -291,14 +285,19 @@ impl Engine {
         };
         let candidate = directory.join(ready_kind);
         let mut input_bytes;
-        let final_hash = if let Some(ready) = ready
-            && candidate.is_file()
-            && hash_file(&candidate, cancel).await? == ready.sha256
-        {
+        // A receipt is only reusable after hashing a newly pinned candidate.
+        // Do not keep the pin if a mismatched file needs to be downloaded again.
+        let recovered = if let Some(ready) = ready.filter(|_| candidate.is_file()) {
+            let mut pin = InputGuard::open(&candidate)?;
+            (pin.sha256(cancel).await? == ready.sha256).then_some((ready, pin))
+        } else {
+            None
+        };
+        let (pinned, final_hash) = if let Some((ready, pin)) = recovered {
             input_bytes = ready.input_bytes;
             progress.received = ready.received;
             progress.total = ready.total;
-            ready.sha256
+            (pin, ready.sha256)
         } else {
             let source = directory.join("source.part");
             progress.phase(record, Phase::Downloading, "receiving source", &self.store)?;
@@ -314,12 +313,15 @@ impl Engine {
                 "checking source integrity",
                 &self.store,
             )?;
-            let input_hash = hash_file(&source, cancel).await?;
+            // The same handle survives verification, inspection and publication.
+            let mut verified_input = InputGuard::open(&source)?;
+            let input_hash = verified_input.sha256(cancel).await?;
             if request
                 .expected_sha256
                 .as_ref()
                 .is_some_and(|expected| !input_hash.eq_ignore_ascii_case(expected))
             {
+                drop(verified_input);
                 return self.quarantine(
                     &source,
                     record,
@@ -329,11 +331,14 @@ impl Engine {
             }
 
             if matches!(request.media, MediaAction::Original) {
-                input_hash
+                (verified_input, input_hash)
             } else {
                 let input_label = discovery::asset(request.source.clone(), None).title;
-                self.check_media_input(&source, &input_label, policy, cancel)
+                let source_guard = self
+                    .check_media_input(&source, &input_label, policy, cancel)
                     .await?;
+                verified_input.check()?;
+                drop(verified_input);
                 let audio = if let MediaAction::Merge { audio } = &request.media {
                     let audio_path = directory.join("audio.part");
                     let mut audio_request = DownloadRequest::new(audio.clone(), audio_path.clone());
@@ -386,14 +391,15 @@ impl Engine {
                         "checking companion audio",
                         &self.store,
                     )?;
-                    self.check_media_input(
-                        &audio_path,
-                        &discovery::asset(audio.clone(), None).title,
-                        policy,
-                        cancel,
-                    )
-                    .await?;
-                    Some(audio_path)
+                    let audio_guard = self
+                        .check_media_input(
+                            &audio_path,
+                            &discovery::asset(audio.clone(), None).title,
+                            policy,
+                            cancel,
+                        )
+                        .await?;
+                    Some(audio_guard)
                 } else {
                     None
                 };
@@ -407,10 +413,15 @@ impl Engine {
                     },
                     &self.store,
                 )?;
+                source_guard.check()?;
+                if let Some(track) = &audio {
+                    track.check()?;
+                }
+                crate::security::check_policy(&self.store, policy)?;
                 media::process_local(
                     &self.store,
                     &source,
-                    audio.as_deref(),
+                    audio.as_ref().map(|track| track.path()),
                     &candidate,
                     &request.media,
                     &mut |fraction, remaining| {
@@ -419,7 +430,13 @@ impl Engine {
                     cancel,
                 )
                 .await?;
-                hash_file(&candidate, cancel).await?
+                let mut pin = InputGuard::open(&candidate)?;
+                pin.mark_from(Some(&source_guard))?;
+                if let Some(track) = &audio {
+                    pin.mark_from(Some(track))?;
+                }
+                let digest = pin.sha256(cancel).await?;
+                (pin, digest)
             }
         };
         if let Some(limit) = request.max_bytes {
@@ -441,8 +458,7 @@ impl Engine {
             },
         )?;
         drop(transfer_slot);
-        self.deliver(&candidate, policy, record, progress, cancel)
-            .await
+        self.deliver(pinned, policy, record, progress, cancel).await
     }
 
     fn saved_request(&self, request: &DownloadRequest) -> Option<DownloadRequest> {
@@ -464,6 +480,15 @@ impl Engine {
         copy.destination = self.store.portable_path(&copy.destination);
         Some(copy)
     }
+}
+
+// For conversions the caller's checksum belongs to the source, not the export.
+pub(super) fn matches_trusted_output(request: &DownloadRequest, hash: &str) -> bool {
+    request.media != MediaAction::Original
+        || request
+            .expected_sha256
+            .as_ref()
+            .is_none_or(|trusted| trusted.eq_ignore_ascii_case(hash))
 }
 
 fn validate(request: &DownloadRequest) -> Result<()> {

@@ -252,6 +252,16 @@ pub struct Progress {
 
 pub type ProgressHandler = Arc<dyn Fn(Progress) + Send + Sync>;
 
+/// The bounded ZIP pass checks metadata and samples prefixes. The number of
+/// samples never implies a complete malware scan of any member.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ArchiveInspection {
+    pub zip_entries: Option<usize>,
+    pub sampled_entries: usize,
+    pub limited: bool,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct JobRecord {
     pub id: String,
@@ -260,6 +270,8 @@ pub struct JobRecord {
     pub request: Option<DownloadRequest>,
     #[serde(default)]
     pub scan_policy: Option<ScanPolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive_inspection: Option<ArchiveInspection>,
     pub phase: Phase,
     pub received: u64,
     pub total: Option<u64>,

@@ -601,12 +601,138 @@ async fn safety_holds_enhanced_and_quarantines_disguised_executable() -> Result<
     Ok(())
 }
 
+const LECTURE: &[u8] = b"RIFF\x26\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\x02\0\0\0\0\0";
+
+fn lecture_request(dir: &Path) -> Result<DownloadRequest> {
+    let source = dir.join("lecture.wav");
+    std::fs::write(&source, LECTURE)?;
+    Ok(DownloadRequest::new(
+        Url::from_file_path(source).unwrap(),
+        dir.join("saved.wav"),
+    ))
+}
+
+#[tokio::test]
+async fn failed_worker_is_retryable_and_open_rechecks_the_same_bytes() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let request = lecture_request(d.path())?;
+    let output = request.destination.clone();
+    let failed = engine(d.path())?.with_inspection_worker(d.path().join("missing-worker"));
+    let held = failed
+        .download(request.clone(), CancellationToken::new(), no_progress())
+        .await?;
+    assert_eq!(held.phase, Phase::AwaitingScan);
+    assert!(!output.exists());
+    assert!(
+        failed
+            .verify_open(&held.id, &CancellationToken::new())
+            .await
+            .is_err()
+    );
+    let engine = engine(d.path())?.with_inspection_worker(env!("CARGO_BIN_EXE_ufd-inspect").into());
+    let done = engine
+        .download(request, CancellationToken::new(), no_progress())
+        .await?;
+    assert_eq!(done.phase, Phase::Complete, "{}", done.detail);
+    let cancel = CancellationToken::new();
+    assert_eq!(
+        std::fs::canonicalize(engine.verify_open(&done.id, &cancel).await?)?,
+        std::fs::canonicalize(&output)?
+    );
+    let mut changed = LECTURE.to_vec();
+    *changed.last_mut().unwrap() = 8;
+    std::fs::write(&output, &changed)?;
+    let err = engine.verify_open(&done.id, &cancel).await.unwrap_err();
+    assert!(err.to_string().contains("文件已变化"), "{err:#}");
+    assert_eq!(std::fs::read(&output)?, changed);
+    assert_eq!(engine.store().job(&done.id)?.sha256, done.sha256);
+    std::fs::write(&output, LECTURE)?;
+    let mut settings = engine.store().settings()?;
+    settings.security = SecurityLevel::Enhanced;
+    engine.store().save_settings(&settings)?;
+    assert!(engine.verify_open(&done.id, &cancel).await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn raising_security_during_inspection_survives_a_restart() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let mut request = lecture_request(d.path())?;
+    let first = engine(d.path())?;
+    let store = first.store().clone();
+    let held = first
+        .download(
+            request.clone(),
+            CancellationToken::new(),
+            Arc::new(move |p| {
+                if p.phase == Phase::Scanning {
+                    let mut settings = store.settings().unwrap();
+                    settings.security = SecurityLevel::Enhanced;
+                    store.save_settings(&settings).unwrap();
+                }
+            }),
+        )
+        .await?;
+    assert_eq!(held.phase, Phase::AwaitingScan);
+    assert_eq!(held.scan_policy.unwrap().security, SecurityLevel::Enhanced);
+    assert!(!request.destination.exists());
+    drop(first);
+    let next = engine(d.path())?;
+    let get = |r| next.download(r, CancellationToken::new(), no_progress());
+    // A new request cannot relax the saved level either.
+    let mut other = request.clone();
+    other.destination = d.path().join("second.wav");
+    assert_eq!(get(other).await?.phase, Phase::AwaitingScan);
+    let mut settings = next.store().settings()?;
+    settings.security = SecurityLevel::Standard;
+    next.store().save_settings(&settings)?;
+    request.security = SecurityLevel::Standard;
+    assert_eq!(get(request.clone()).await?.phase, Phase::AwaitingScan);
+    assert!(!request.destination.exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn trusted_checksum_outweighs_stale_staging_and_release_metadata() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let mut request = lecture_request(d.path())?;
+    request.expected_sha256 = Some(hex::encode_upper(Sha256::digest(LECTURE)));
+    let engine = engine(d.path())?;
+    let failed = engine
+        .clone()
+        .with_inspection_worker(d.path().join("missing-worker"));
+    let held = failed
+        .download(request.clone(), CancellationToken::new(), no_progress())
+        .await?;
+    assert_eq!(held.phase, Phase::AwaitingScan);
+    let staged = engine.store().root().join("staging").join(&held.id);
+    let mut changed = LECTURE.to_vec();
+    *changed.last_mut().unwrap() = 4;
+    let stale = hex::encode(Sha256::digest(&changed));
+    let metadata = staged.join("verified.json");
+    let mut cache: serde_json::Value = serde_json::from_slice(&std::fs::read(&metadata)?)?;
+    cache["sha256"] = stale.clone().into();
+    std::fs::write(&metadata, serde_json::to_vec(&cache)?)?;
+    std::fs::write(staged.join("source.part"), &changed)?;
+    let get = || engine.download(request.clone(), CancellationToken::new(), no_progress());
+    let done = get().await?;
+    assert_eq!(done.phase, Phase::Complete);
+    assert_eq!(std::fs::read(&request.destination)?, LECTURE);
+    std::fs::create_dir_all(&staged)?;
+    std::fs::write(staged.join("release.json"), serde_json::to_vec(&cache)?)?;
+    std::fs::write(&request.destination, &changed)?;
+    assert!(get().await.is_err());
+    assert_eq!(engine.store().job(&done.id)?.sha256, done.sha256);
+    assert_eq!(std::fs::read(&request.destination)?, changed);
+    Ok(())
+}
+
 #[tokio::test]
 async fn retry_preserves_security_and_completed_receipts() -> Result<()> {
     let d = tempfile::tempdir()?;
     let engine = engine(d.path())?;
     let source = d.path().join("lecture.wav");
-    let wave = b"RIFF\x26\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\x02\0\0\0\0\0";
+    let wave = LECTURE;
     std::fs::write(&source, wave)?;
     let output = d.path().join("saved.wav");
     let mut request = DownloadRequest::new(Url::from_file_path(&source).unwrap(), output.clone());
@@ -887,6 +1013,28 @@ async fn crawl_dav_and_offline_mirror() -> Result<()> {
     assert_eq!(recovered.saved, mirror.saved);
     assert_eq!(recovered.index, mirror.index);
     assert!(recovered.index.is_file());
+    let mut settings = engine.store().settings()?;
+    settings.security = SecurityLevel::Enhanced;
+    engine.store().save_settings(&settings)?;
+    let held = directory.path().join("held-mirror");
+    let result = engine
+        .mirror_rendered(
+            fixture.url("index.html"),
+            b"<html><body><p>lecture</p></body></html>".to_vec(),
+            &held,
+            true,
+            CancellationToken::new(),
+            no_progress(),
+        )
+        .await
+        .unwrap_err();
+    assert!(result.to_string().contains("未通过检查"), "{result:#}");
+    assert!(std::fs::read_dir(held)?.next().is_none());
+    assert!(
+        std::fs::read_dir(engine.store().root().join("staging"))?
+            .next()
+            .is_none()
+    );
     Ok(())
 }
 

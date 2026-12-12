@@ -81,7 +81,8 @@ fn job_view(store: &Store, job: &JobRecord, restored: bool) -> Value {
         .flatten()
         .filter(|url| official_page_handoff(url).is_some());
     json!({"id":job.id,"path":store.expand_path(&job.destination), "phase":phase,
-        "received":job.received,"total":job.total,"detail":job.detail,"webpage":page})
+        "received":job.received,"total":job.total,"detail":job.detail,"webpage":page,
+        "archive_inspection":job.archive_inspection})
 }
 
 pub async fn serve(store: Store) -> Result<()> {
@@ -110,7 +111,7 @@ pub async fn serve(store: Store) -> Result<()> {
         })
         .collect();
     let session = Arc::new(Session {
-        engine: Engine::new(store.clone())?.with_inspection_worker(std::env::current_exe()?),
+        engine: Engine::new(store.clone())?.with_inspection_worker(crate::inspection_worker()?),
         jobs: Mutex::new(jobs),
         shutdown: CancellationToken::new(),
         bridge: Default::default(),
@@ -142,7 +143,7 @@ pub async fn serve(store: Store) -> Result<()> {
         if p["op"] == "init" {
             send(
                 json!({"id":id,"value":{"accepted":store.accepted(),"policy":POLICY,"version":POLICY_VERSION,
-                "settings":store.settings()?, "mediaSupport":media_support(&store), "folder":store.output_directory()?, "root":store.root(), "warnings":warnings,
+                "settings":store.settings()?, "scannerSupport":scanner_support(), "mediaSupport":media_support(&store), "folder":store.output_directory()?, "root":store.root(), "warnings":warnings,
                 "jobs":visible_jobs}}),
             );
             continue;
@@ -181,9 +182,10 @@ impl Session {
             return Ok(Value::Null);
         }
         if op == "language" && !store.accepted() {
-            let mut settings = store.settings()?;
-            settings.interface_language = arg(p, "interface_language")?;
-            store.save_settings(&settings)?;
+            let settings = store.update_settings(|settings| {
+                settings.interface_language = arg(p, "interface_language")?;
+                Ok(())
+            })?;
             return Ok(json!(settings.interface_language));
         }
         store.require_consent()?;
@@ -244,47 +246,50 @@ impl Session {
                 }
             }
             "settings" => {
-                let mut s = store.settings()?;
-                if p.get("interface_language").is_some() {
-                    s.interface_language = arg(p, "interface_language")?;
-                }
-                if let Some(v) = p.get("performance") {
-                    s.performance = serde_json::from_value(v.clone())?;
-                }
-                if let Some(v) = p.get("security") {
-                    s.security = serde_json::from_value(v.clone())?;
-                }
-                if p.get("reduced_motion").is_some() {
-                    s.reduced_motion = flag(p, "reduced_motion");
-                }
-                if p.get("auto_site_support").is_some() {
-                    s.auto_site_support = flag(p, "auto_site_support");
-                }
-                if let Some(options) = p.get("nvidia_vsr") {
-                    let options: ufd_core::NvidiaSettings =
-                        serde_json::from_value(options.clone())?;
-                    let valid_size = match options.size {
-                        ufd_core::NvidiaSize::Scale { factor } => (2..=4).contains(&factor),
-                        ufd_core::NvidiaSize::Fit { width, height } => {
-                            (2..=3840).contains(&width) && (2..=3840).contains(&height)
-                        }
-                    };
-                    ensure!(valid_size, "RTX 目标尺寸不在支持的范围内");
-                    s.nvidia_vsr = options;
-                }
-                if p.get("defender").is_some() {
-                    s.defender_scan = flag(p, "defender");
-                }
-                if p.get("eset").is_some() {
-                    s.eset_scan = flag(p, "eset");
-                }
-                if let Some(v) = p["folder"].as_str() {
-                    let f = Path::new(v);
-                    ensure!(f.is_absolute() && f.is_dir(), "请选择现有目录");
-                    s.output_directory = Some(f.into());
-                }
-                store.save_settings(&s)?;
-                Ok(json!({"settings":s,"folder":store.output_directory()?}))
+                let s = store.update_settings(|s| {
+                    if p.get("interface_language").is_some() {
+                        s.interface_language = arg(p, "interface_language")?;
+                    }
+                    if let Some(v) = p.get("performance") {
+                        s.performance = serde_json::from_value(v.clone())?;
+                    }
+                    if let Some(v) = p.get("security") {
+                        s.security = serde_json::from_value(v.clone())?;
+                    }
+                    if p.get("reduced_motion").is_some() {
+                        s.reduced_motion = flag(p, "reduced_motion");
+                    }
+                    if p.get("auto_site_support").is_some() {
+                        s.auto_site_support = flag(p, "auto_site_support");
+                    }
+                    if let Some(options) = p.get("nvidia_vsr") {
+                        let options: ufd_core::NvidiaSettings =
+                            serde_json::from_value(options.clone())?;
+                        let valid_size = match options.size {
+                            ufd_core::NvidiaSize::Scale { factor } => (2..=4).contains(&factor),
+                            ufd_core::NvidiaSize::Fit { width, height } => {
+                                (2..=3840).contains(&width) && (2..=3840).contains(&height)
+                            }
+                        };
+                        ensure!(valid_size, "RTX 目标尺寸不在支持的范围内");
+                        s.nvidia_vsr = options;
+                    }
+                    if p.get("defender").is_some() {
+                        s.defender_scan = flag(p, "defender");
+                    }
+                    if p.get("eset").is_some() {
+                        s.eset_scan = flag(p, "eset");
+                    }
+                    if let Some(v) = p["folder"].as_str() {
+                        let f = Path::new(v);
+                        ensure!(f.is_absolute() && f.is_dir(), "请选择现有目录");
+                        s.output_directory = Some(f.into());
+                    }
+                    Ok(())
+                })?;
+                Ok(
+                    json!({"settings":s,"scannerSupport":scanner_support(),"folder":store.output_directory()?}),
+                )
             }
             "components" => Ok(json!(components(store))),
             "media-support" => Ok(json!(media_support(store))),
@@ -531,6 +536,11 @@ impl Session {
                     t.cancel();
                 }
                 Ok(Value::Null)
+            }
+            "verify-open" => {
+                let id: String = arg(p, "task")?;
+                ensure!(!store.desktop_job_hidden(&id)?, "任务已从列表移除");
+                Ok(json!(self.engine.verify_open(&id, &self.shutdown).await?))
             }
             "preview-job" => {
                 let id: String = arg(p, "task")?;

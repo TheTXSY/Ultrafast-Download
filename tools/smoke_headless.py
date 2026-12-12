@@ -249,6 +249,9 @@ def main():
             check=True, timeout=120,
         )
         shutil.copy2(cli, output / ("ufd-cli.exe" if cli.suffix == ".exe" else "ufd-cli"))
+        inspector = cli.with_name("ufd-inspect.exe")
+        if cli.suffix == ".exe" and inspector.is_file():
+            shutil.copy2(inspector, output / inspector.name)
         with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()

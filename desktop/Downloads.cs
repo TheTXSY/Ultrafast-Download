@@ -422,9 +422,19 @@ public partial class MainWindow
                     await OpenFolder(Path.GetDirectoryName(row.File) ?? folder);
                     break;
                 case "open":
-                    if (row.Phase != "complete" || !JobRow.Openable(row.File) || !File.Exists(row.File))
+                    var path = row.File;
+                    if (row.Phase != "complete" || !JobRow.Openable(path) || !Path.IsPathFullyQualified(path)
+                        || !File.Exists(path) || File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint))
                         throw new IOException(T("文件无法打开"));
-                    Process.Start(new ProcessStartInfo(Path.GetFullPath(row.File)) { UseShellExecute = true, Verb = "open" })?.Dispose();
+                    // Keep the Windows file pinned across the async check and shell handoff.
+                    using (File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                    {
+                        var verified = (await core.Call("verify-open", new { task = row.Id }))?.GetValue<string>();
+                        if (string.IsNullOrEmpty(verified) || verified != path || row.Phase != "complete"
+                            || row.File != path || !jobs.TryGetValue(row.Id, out var current) || current != row)
+                            throw new IOException(T("文件无法打开"));
+                        Process.Start(new ProcessStartInfo(ShellPath(verified)) { UseShellExecute = true, Verb = "open" })?.Dispose();
+                    }
                     break;
                 case "inspect":
                     await Inspect(false, supplied: row.Webpage);
@@ -654,6 +664,7 @@ internal sealed class JobRow
                 "pause" => T("正在暂停…"),
                 "resume" => actionLabel == T("重新检查") ? T("正在检查…") : T("正在继续…"),
                 "inspect" => T("正在识别…"),
+                "open" => T("正在检查…"),
                 _ => T("正在打开…")
             };
             try
@@ -759,6 +770,7 @@ internal sealed class JobRow
         if (next != Phase || previousFile != File || previousWebpage != Webpage)
         {
             Phase = next;
+            ToolTip.SetTip(state, null);
             Badge.Background = Phase switch
             {
                 "failed" or "quarantined" => Error,
@@ -805,7 +817,19 @@ internal sealed class JobRow
         remaining = n["remaining_seconds"]?.GetValue<ulong>();
         processingFraction = n["processing_fraction"]?.GetValue<double>();
         string? engineDetail = n["detail"]?.ToString();
-        detail.Text = engineDetail == null ? null : T(engineDetail);
+        var archive = n["archive_inspection"];
+        bool limited = Phase == "complete" && (archive?["limited"]?.GetValue<bool>()
+            ?? engineDetail?.Contains("压缩包内容未能完整检查", StringComparison.Ordinal) == true);
+        detail.Text = engineDetail == null ? null : EngineMessage(engineDetail);
+        if (Phase == "complete")
+        {
+            state.Foreground = limited ? Brush.Parse("#825824") : Teal;
+            Badge.Background = limited ? Held : Normal;
+            string? report = detail.Text;
+            if (archive?["zip_entries"] is { } entries && archive["sampled_entries"] is { } samples)
+                report += Environment.NewLine + T("ZIP 共 {0} 项，抽查了 {1} 项的文件头。", entries, samples);
+            ToolTip.SetTip(state, report);
+        }
         isUpscaling = Phase == "processing" &&
             (processingFraction.HasValue || engineDetail?.StartsWith("正在运行 NVIDIA", StringComparison.Ordinal) == true);
         state.Text = Phase switch
@@ -813,7 +837,7 @@ internal sealed class JobRow
             "queued" => T("等待中"),
             "downloading" => T("下载中"),
             "paused" => T("已暂停"),
-            "complete" => T("已完成"),
+            "complete" => limited ? T("已完成 · 检查受限") : T("已完成"),
             "verifying" => T("校验中"),
             "processing" => T("处理媒体"),
             "scanning" => T("检查文件"),
@@ -824,7 +848,7 @@ internal sealed class JobRow
         info.Text = Phase == "complete" ? Bytes(received) : isUpscaling
             ? processingFraction is { } fraction ? T("超分辨率  {0:P0}", fraction) : T("正在准备 RTX 超分辨率…")
             : total > 0 ? $"{Bytes(received)}  /  {Bytes(total)}    ·    {Math.Clamp(received / total, 0, 1):P0}" : Bytes(received);
-        detail.IsVisible = Phase is "failed" or "quarantined" or "awaiting-scan" && !string.IsNullOrEmpty(detail.Text);
+        detail.IsVisible = limited || (Phase is "failed" or "quarantined" or "awaiting-scan" && !string.IsNullOrEmpty(detail.Text));
         UpdateBar(Phase == "downloading" ? rate : 0, reduced);
         UpdateEta(0);
     }

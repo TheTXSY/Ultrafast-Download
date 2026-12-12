@@ -59,7 +59,9 @@ impl Probe {
 }
 
 async fn probe(store: &Store, path: &Path, cancel: &CancellationToken) -> Result<Probe> {
-    let ffprobe = executable(store, "ffprobe").context("请启用「转码与剪辑」以读取视频尺寸")?;
+    let ffprobe = executable(store, "ffprobe")
+        .await
+        .context("请启用「转码与剪辑」以读取视频尺寸")?;
     let mut process = command(&ffprobe);
     process
         .args([
@@ -77,7 +79,14 @@ async fn probe(store: &Store, path: &Path, cancel: &CancellationToken) -> Result
             "json",
         ])
         .arg(path);
-    let result = operation(cancel, timeout(Duration::from_secs(20), process.output())).await???;
+    let result = operation(
+        cancel,
+        timeout(
+            Duration::from_secs(20),
+            crate::components::capture(&mut process, 128 * 1024),
+        ),
+    )
+    .await???;
     ensure!(
         result.status.success(),
         "无法读取 MP4、MOV、MKV 或 WebM 视频"
@@ -171,7 +180,9 @@ pub(super) async fn upscale(
         cfg!(all(windows, target_arch = "x86_64")),
         "NVIDIA 超分辨率当前支持 Windows x64"
     );
-    let encoder = executable(store, "NVEncC64").context("请先启用 NVIDIA RTX 超分辨率组件")?;
+    let encoder = executable(store, "NVEncC64")
+        .await
+        .context("请先启用 NVIDIA RTX 超分辨率组件")?;
     let source = probe(store, input, cancel).await?;
     let frames_hint = source.frame_count();
     let video = &source.streams[0];

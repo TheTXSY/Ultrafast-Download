@@ -11,9 +11,11 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
+    collections::HashMap,
     fs::{self, File},
     io::{Read, Write},
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
     time::Instant,
 };
 use tokio::io::AsyncWriteExt;
@@ -208,6 +210,81 @@ pub(crate) fn managed_executable(store: &Store, name: &str) -> Option<PathBuf> {
     Some(path)
 }
 
+/// Only first use of a managed executable reads its full contents. Keeping
+/// the verified handles open prevents replacement while this Store is alive.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ToolPins(Arc<Mutex<HashMap<PathBuf, security::InputGuard>>>);
+
+impl ToolPins {
+    fn verify(&self, path: &Path, package: &Package) -> Result<()> {
+        let dir = path.parent().context("missing component directory")?;
+        ensure_directory(dir)?;
+        let mut pins = self
+            .0
+            .lock()
+            .map_err(|_| anyhow::anyhow!("组件校验状态异常"))?;
+        check_members(dir, package)?;
+        let mut new = Vec::new();
+        // Independent FFmpeg programs are large. Only pin the requested
+        // executable and the bundled shared libraries it could load.
+        for file in package.files {
+            if !file.name.ends_with(".dll") && path.file_name() != Some(file.name.as_ref()) {
+                continue;
+            }
+            let target = dir.join(file.name);
+            if let Some(pin) = pins.get(&target) {
+                pin.check()?;
+                continue;
+            }
+            let guard = security::InputGuard::open(&target)?;
+            let reader = File::open(&target)?;
+            ensure!(
+                reader.metadata()?.len() == file.size,
+                "组件大小与发布记录不符"
+            );
+            verified_copy(reader, std::io::sink(), file, &CancellationToken::new())?;
+            guard.check()?;
+            new.push((target, guard));
+        }
+        pins.extend(new);
+        ensure!(pins.contains_key(path), "组件不在发布清单内");
+        Ok(())
+    }
+}
+
+fn check_members(dir: &Path, package: &Package) -> Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        ensure!(
+            package.files.iter().any(|f| name == f.name),
+            "便携组件目录中存在发布清单以外的文件"
+        );
+        ensure_regular_file(&entry.path())?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn verify_managed_tool(store: &Store, path: &Path) -> Result<()> {
+    if !WINDOWS_X64 {
+        return Ok(());
+    }
+    let root = store.root().join("components");
+    let Some(package) = PACKAGES
+        .iter()
+        .find(|p| path.parent() == Some(root.join(p.directory).as_path()))
+    else {
+        // User-managed tools and PATH entries have no UFD digest to pin.
+        return Ok(());
+    };
+    ensure_directory(&root)?;
+    let pins = store.tool_pins.clone();
+    let path = path.to_owned();
+    tokio::task::spawn_blocking(move || pins.verify(&path, package))
+        .await?
+        .context("便携组件完整性检查失败，已阻止运行")
+}
+
 #[derive(Clone, Copy, Debug, Default, clap::ValueEnum, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum MediaPack {
@@ -322,6 +399,7 @@ fn group_matches(dir: &Path, package: &Package, cancel: &CancellationToken) -> R
         return Ok(false);
     }
     ensure_directory(dir)?;
+    check_members(dir, package)?;
     for file in package.files {
         let path = dir.join(file.name);
         if !path.try_exists()? {
@@ -428,7 +506,7 @@ fn unpack(
 
 pub(crate) async fn install(
     store: &Store,
-    worker: Option<&Path>,
+    worker: Option<&crate::security::Inspector>,
     pack: MediaPack,
     cancel: &CancellationToken,
     notify: Notify<'_>,
@@ -455,6 +533,8 @@ pub(crate) async fn install(
             )
     })?;
     let total = pack.bytes();
+    let settings = store.settings()?;
+    let policy = crate::ScanPolicy::for_level(settings.security, &settings);
     let mut done = 0;
     for package in pack.packages() {
         check_cancel(cancel)?;
@@ -478,32 +558,51 @@ pub(crate) async fn install(
         let token = cancel.clone();
         let dir = output.clone();
         tokio::task::spawn_blocking(move || unpack(package, &payload, &dir, &token)).await??;
+        let mut inspected = Vec::with_capacity(package.files.len());
         for bin in package.files {
             let name = bin.name;
             let path = output.join(name);
             security::mark_download(&path)?;
-            let settings = store.settings()?;
-            match security::evaluate(
-                &path,
+            let report = security::evaluate(
+                store,
+                security::InputGuard::open(&path)?,
                 name,
-                crate::ScanPolicy::for_level(settings.security, &settings),
+                policy,
                 worker,
                 cancel,
+                security::Purpose::File,
             )
-            .await?
-            {
-                Verdict::Release(_) => (),
+            .await?;
+            match report.verdict {
+                Verdict::Release(_) => inspected.push(report.guard),
                 Verdict::Awaiting(reason) | Verdict::Quarantine(reason) => {
                     bail!("{} 未通过文件检查：{reason}", bin.name)
                 }
             }
         }
         check_cancel(cancel)?;
+        for guard in &inspected {
+            guard.check()?;
+        }
+        drop(inspected);
+        let _release = store.release_lock(policy)?;
         if dest.try_exists()? {
             ensure_directory(&dest)?;
+            check_members(&dest, package)?;
+            // Never attempt to replace a verified, in-use executable to repair
+            // a different member of the package.
+            let pinned = store
+                .tool_pins
+                .0
+                .try_lock()
+                .map_err(|_| anyhow::anyhow!("组件正在校验，请稍后重试"))?;
             for file in package.files {
                 let name = file.name;
                 let target = dest.join(name);
+                if let Some(pin) = pinned.get(&target) {
+                    pin.check()?;
+                    continue;
+                }
                 if target.try_exists()? {
                     ensure_regular_file(&target)?;
                 }
@@ -521,6 +620,62 @@ pub(crate) async fn install(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn managed_tools_are_pinned_on_demand_and_include_adjacent_libraries() -> Result<()> {
+        // Arbitrary inert bytes. No executable is started by this test.
+        const HASH: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        let package = Package {
+            directory: "tools",
+            label: "",
+            source: "",
+            size: 9,
+            digest: "",
+            archive_prefix: None,
+            files: &[
+                Binary {
+                    name: "a.exe",
+                    size: 3,
+                    digest: HASH,
+                },
+                Binary {
+                    name: "b.exe",
+                    size: 3,
+                    digest: HASH,
+                },
+                Binary {
+                    name: "lib.dll",
+                    size: 3,
+                    digest: HASH,
+                },
+            ],
+        };
+        let dir = tempfile::tempdir()?;
+        let a = dir.path().join("a.exe");
+        let b = dir.path().join("b.exe");
+        let dll = dir.path().join("lib.dll");
+        fs::write(&a, b"abc")?;
+        fs::write(&b, b"bad")?;
+        fs::write(&dll, b"bad")?;
+        let pins = ToolPins::default();
+        assert!(pins.verify(&a, &package).is_err());
+        assert!(pins.0.lock().unwrap().is_empty());
+        fs::write(&dll, b"abc")?;
+        pins.verify(&a, &package)?;
+        pins.clone().verify(&a, &package)?;
+        assert_eq!(pins.0.lock().unwrap().len(), 2);
+        assert!(pins.verify(&b, &package).is_err());
+        #[cfg(windows)]
+        {
+            assert!(fs::write(&a, b"bad").is_err());
+            assert!(fs::write(&dll, b"bad").is_err());
+        }
+        fs::write(dir.path().join("unlisted.dll"), b"extra")?;
+        assert!(pins.verify(&a, &package).is_err());
+        drop(pins);
+        fs::write(&a, b"bad")?;
+        Ok(())
+    }
     #[test]
     fn corrupted_truncated_oversized_and_cancelled_tools_are_never_accepted() {
         let binary = Binary {

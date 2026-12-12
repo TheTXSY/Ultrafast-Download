@@ -35,6 +35,6 @@ pub use media_support::{MediaPack, MediaSupport, media_support};
 pub use model::*;
 #[cfg(feature = "plugins")]
 pub use plugin::{Plugin, install_plugin};
-pub use security::launch_inspection_worker;
+pub use security::{ScannerSupport, inspection_limits, launch_inspection_worker, scanner_support};
 pub use storage::{POLICY, POLICY_VERSION, Settings, Store, safe_filename};
 pub use update::{UpdateManifest, verify_update};

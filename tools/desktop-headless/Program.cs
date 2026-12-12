@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Text.Json.Nodes;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
@@ -97,6 +98,7 @@ public sealed partial class SmokeApp : App
         Require(!window.FindControl<Border>("Island")!.IsVisible, "Selecting a language accepted the policy.");
         await Press("J’accepte, ouvrir UFD");
         await Find<TextBlock>("Espace de téléchargement");
+        CheckArchiveFeedback();
         await Find<TextBlock>("Activité réseau");
         await Press("Paramètres");
         var scanners = await Until(() => window.GetVisualDescendants().OfType<Expander>()
@@ -443,6 +445,31 @@ public sealed partial class SmokeApp : App
         Console.WriteLine($"PASS contact paint, release and focus reversal (motion={motion}).");
     }
 
+    private static void CheckArchiveFeedback()
+    {
+        string message = Localization.EngineMessage("便携组件完整性检查失败，已阻止运行: ffprobe.exe 的 SHA-256 校验失败");
+        Require(message.Contains("ffprobe.exe") && message.Contains("SHA-256") &&
+            (Localization.Language == "zh-CN" || !message.Contains("失败")), "Component integrity notice was not localized.");
+        var row = new JobRow("fixture", (_, _) => Task.CompletedTask);
+        var record = new JsonObject
+        {
+            ["phase"] = "complete", ["path"] = "lesson.zip", ["detail"] = "archive",
+            ["archive_inspection"] = new JsonObject
+            {
+                ["zip_entries"] = 129, ["sampled_entries"] = 128, ["limited"] = true
+            }
+        };
+        row.Update(record, true);
+        var state = (TextBlock)row.Badge.Child!;
+        string? tip = ToolTip.GetTip(state)?.ToString();
+        Require(state.Text == Localization.T("已完成 · 检查受限") && tip != null &&
+            tip.Contains("129") && tip.Contains("128"), "Limited inspection did not show the ZIP counts.");
+        record["phase"] = "scanning";
+        row.Update(record, true);
+        Require(ToolTip.GetTip(state) == null, "Stale inspection report survived a phase change.");
+        Console.WriteLine("PASS structured archive notice, sampled file count and tooltip reset.");
+    }
+
     private static async Task Exercise(Window window, string fixture, string data)
     {
         Task<T> Find<T>(string name) where T : Control => Until(() =>
@@ -468,6 +495,7 @@ public sealed partial class SmokeApp : App
 
         await Button("我同意，开始使用");
         await Find<TextBlock>("网络状况");
+        CheckArchiveFeedback();
         await CheckNavigationMotion(window);
         await CheckScaledNavigation(window);
         await CheckContactAndFocus(window);
@@ -549,6 +577,14 @@ public sealed partial class SmokeApp : App
         var config = Path.Combine(data, "settings.toml");
         await Until(() => File.Exists(config) && File.ReadAllText(config).Contains("performance = \"ultra-fast\"")
             ? new object() : null, "persisted UltraFast profile");
+        await Button("加强安全");
+        var warning = await Find<TextBlock>(OperatingSystem.IsWindows()
+            ? "加强安全需要本机扫描器。请在下方选择，否则文件将留在待确认。"
+            : "此平台暂未接入文件扫描器。加强安全会保留文件，无法完成交付。");
+        await Button("默认安全");
+        await Until(() => !warning.IsVisible && File.ReadAllText(config).Contains("security = \"standard\"")
+            ? new object() : null, "restored standard security and hidden hold notice");
+        Console.WriteLine("PASS Enhanced without a scanner warns before downloading and clears after switching back.");
         var disclose = await Until(() => window.GetVisualDescendants().OfType<Expander>()
             .FirstOrDefault(item => Equals(item.Header, "扫描器与会话权限") && item.IsEffectivelyVisible), "scanner preferences");
         // The disclosure starts collapsed. Its header is the entire visible control.

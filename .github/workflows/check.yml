@@ -26,6 +26,15 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Build and run tests
         run: cargo test --locked --all-features --all-targets
+      - name: Check delivery and isolation through the CLI
+        shell: pwsh
+        run: |
+          cargo build --locked --all-features --bin ufd
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $cli = if ($IsWindows) { 'target/debug/ufd.exe' } else { 'target/debug/ufd' }
+          $python = if ($IsWindows) { 'python' } else { 'python3' }
+          $env:PYTHONUTF8 = '1'
+          & $python -B tools/smoke_security.py --ufd $cli --scratch $env:RUNNER_TEMP
       - name: Clippy
         run: cargo clippy --locked --all-features --all-targets -- -D warnings
       - name: Build without optional components

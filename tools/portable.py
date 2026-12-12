@@ -122,6 +122,10 @@ def test():
         version = run(root / CLI, "--version", env=env, capture_output=True, text=True)
         if version.stdout.strip().split()[-1] != VERSION:
             raise RuntimeError(version.stdout)
+        # Exercise the actual bundled CLI, including the macOS wrapper.
+        if tuple(map(int, VERSION.split("."))) >= (0, 5, 0):
+            run(sys.executable, "-B", "tools/smoke_security.py", "--ufd", root / CLI,
+                "--scratch", tmp, env=env)
         custom = Path(tmp) / "custom state"
         reply = run(root / CLI, "--data-dir", custom, "desktop-session", env=env, text=True,
                     input='{"op":"init","id":1}\n', stdout=subprocess.PIPE)

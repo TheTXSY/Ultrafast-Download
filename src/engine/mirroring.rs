@@ -1,13 +1,12 @@
 use super::Engine;
 use crate::{
-    CrawlOptions, DownloadRequest, MediaAction, Phase, ProgressHandler, cancel::operation,
-    destination_for, discovery, mirror, net::source_label, security, storage::sha256,
+    CrawlOptions, DownloadRequest, MediaAction, Phase, ProgressHandler, ScanPolicy,
+    cancel::operation, destination_for, discovery, mirror, net::source_label, storage::sha256,
 };
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use std::{
     collections::HashMap,
-    io::Write,
     path::{Path, PathBuf},
 };
 use tokio_util::sync::CancellationToken;
@@ -90,6 +89,7 @@ impl Engine {
         ensure!(!index.exists(), "choose a new mirror directory");
         let parent = index.parent().context("missing mirror directory")?;
         let settings = self.store.settings()?;
+        let policy = ScanPolicy::for_level(settings.security, &settings);
         let mut scoped_engine = self.clone();
         scoped_engine.http = self.http.within(scope)?;
         scoped_engine.transfer = self.transfer.within(scoped_engine.http.clone());
@@ -147,7 +147,14 @@ impl Engine {
         for page in &result.pages {
             ensure!(!cancel.is_cancelled(), "mirror paused");
             if let Some(content) = crate::mirror::render(page, &pages, &local_assets, parent) {
-                document(&parent.join(&pages[&page.url]), &page.title, &content)?;
+                self.document(
+                    &parent.join(&pages[&page.url]),
+                    &page.title,
+                    &content,
+                    policy,
+                    &cancel,
+                )
+                .await?;
                 continue;
             }
             let mut content = format!(
@@ -187,7 +194,14 @@ impl Engine {
                 }
             }
             content.push_str("</ul>");
-            document(&parent.join(&pages[&page.url]), &page.title, &content)?;
+            self.document(
+                &parent.join(&pages[&page.url]),
+                &page.title,
+                &content,
+                policy,
+                &cancel,
+            )
+            .await?;
         }
         let mut contents = String::from("<h1>Offline mirror</h1><ul>");
         for page in &result.pages {
@@ -199,7 +213,8 @@ impl Engine {
         }
         contents.push_str("</ul>");
         ensure!(!cancel.is_cancelled(), "mirror paused");
-        document(&index, "Offline mirror", &contents)?;
+        self.document(&index, "Offline mirror", &contents, policy, &cancel)
+            .await?;
         Ok(MirrorResult {
             index,
             pages: pages.len(),
@@ -207,31 +222,21 @@ impl Engine {
             failed,
         })
     }
-}
 
-fn document(path: &Path, title: &str, content: &str) -> Result<()> {
-    let contents = format!(
-        "<!doctype html><html lang='en'><meta charset='utf-8'><meta http-equiv='Content-Security-Policy' content=\"{}\"><title>{}</title><style>body{{margin:1rem;font:1rem/1.5 system-ui}}nav:first-of-type{{margin-bottom:1rem}}</style>{content}</html>",
-        crate::mirror::POLICY,
-        mirror::escape(title)
-    );
-    let parent = path.parent().context("missing mirror directory")?;
-    let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
-    temporary.write_all(contents.as_bytes())?;
-    security::mark_download(temporary.path())?;
-    temporary.as_file().sync_all()?;
-    if let Err(error) = temporary.persist_noclobber(path) {
-        if error.error.kind() != std::io::ErrorKind::AlreadyExists {
-            return Err(error).context("publishing the mirror document");
-        }
-        let existing = crate::storage::read_bounded(path, contents.len() as u64)?;
-        ensure!(
-            existing == contents.as_bytes(),
-            "existing mirror document differs from this snapshot"
+    async fn document(
+        &self,
+        path: &Path,
+        title: &str,
+        content: &str,
+        policy: ScanPolicy,
+        cancel: &CancellationToken,
+    ) -> Result<()> {
+        let contents = format!(
+            "<!doctype html><html lang='en'><meta charset='utf-8'><meta http-equiv='Content-Security-Policy' content=\"{}\"><title>{}</title><style>body{{margin:1rem;font:1rem/1.5 system-ui}}nav:first-of-type{{margin-bottom:1rem}}</style>{content}</html>",
+            crate::mirror::POLICY,
+            mirror::escape(title)
         );
-        security::mark_download(path)?;
+        self.deliver_document(path, contents.as_bytes(), policy, cancel)
+            .await
     }
-    #[cfg(unix)]
-    std::fs::File::open(parent)?.sync_all()?;
-    Ok(())
 }

@@ -2,7 +2,7 @@ mod proxy;
 
 use crate::{
     Asset, AssetKind, Discovery, Store,
-    components::{executable, locate},
+    components::{executable, locate, optional_executable},
     discovery::asset,
     media,
     net::{Http, bounded_body, send, validate_url},
@@ -145,7 +145,7 @@ pub(crate) async fn resolve(http: &Http, store: &Store, source: &Url) -> Result<
         source.scheme() == "https",
         "通用媒体解析需要 HTTPS 网页地址。"
     );
-    let program = executable(store, "yt-dlp")?;
+    let program = executable(store, "yt-dlp").await?;
     let proxy = proxy::Proxy::start()
         .await
         .context("启动媒体解析的本机连接失败")?;
@@ -184,16 +184,16 @@ pub(crate) async fn resolve(http: &Http, store: &Store, source: &Url) -> Result<
             "--proxy",
         ])
         .arg(&proxy.url);
-    if let Some(deno) = locate(store, "deno") {
+    if let Some(deno) = optional_executable(store, "deno").await? {
         process
             .arg("--js-runtimes")
             .arg(format!("deno:{}", deno.display()))
             .env("DENO_DIR", scratch.path());
-    } else if let Some(qjs) = locate(store, "qjs") {
+    } else if let Some(qjs) = optional_executable(store, "qjs").await? {
         process
             .arg("--js-runtimes")
             .arg(format!("quickjs:{}", qjs.display()));
-    } else if let Some(node) = locate(store, "node") {
+    } else if let Some(node) = optional_executable(store, "node").await? {
         process
             .arg("--js-runtimes")
             .arg(format!("node:{}", node.display()));

@@ -39,6 +39,32 @@ internal static class Localization
         return args.Length == 0 ? text : string.Format(culture, text, args);
     }
 
+    internal static string EngineMessage(string source)
+    {
+        const string held = "media input held: ";
+        if (source.StartsWith(held, StringComparison.Ordinal))
+            source = source[held.Length..];
+        if (!source.Contains('；'))
+            return TranslateDetail(source);
+        return string.Join(" · ", source.Split('；', StringSplitOptions.RemoveEmptyEntries).Select(TranslateDetail));
+
+        static string TranslateDetail(string item)
+        {
+            if (translationIndex < 0)
+                return item;
+            int split = item.IndexOf(": ", StringComparison.Ordinal);
+            if (split > 0 && catalog.ContainsKey(item[..split]))
+            {
+                var cause = item[(split + 2)..];
+                const string mismatch = " 的 SHA-256 校验失败";
+                string detail = cause.EndsWith(mismatch, StringComparison.Ordinal)
+                    ? T("{0} 的 SHA-256 校验失败", cause[..^mismatch.Length]) : T(cause);
+                return T(item[..split]) + " " + detail;
+            }
+            return T(item);
+        }
+    }
+
     internal static string ExtensionMessages()
     {
         string locale = Language == DefaultLanguage ? "zh_CN" : Language;

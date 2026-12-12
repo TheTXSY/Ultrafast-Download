@@ -28,9 +28,8 @@ pub struct Engine {
     http: Http,
     transfer: Transfer,
     slots: Arc<Semaphore>,
-    scan_slots: Arc<Semaphore>,
     resolver_slots: Arc<Semaphore>,
-    inspector: Option<PathBuf>,
+    inspector: Option<Arc<crate::security::Inspector>>,
 }
 
 impl Engine {
@@ -42,14 +41,13 @@ impl Engine {
             http,
             transfer,
             slots: Arc::new(Semaphore::new(8)),
-            scan_slots: Arc::new(Semaphore::new(2)),
             resolver_slots: Arc::new(Semaphore::new(2)),
             inspector: None,
         })
     }
 
     pub fn with_inspection_worker(mut self, executable: PathBuf) -> Self {
-        self.inspector = Some(executable);
+        self.inspector = Some(Arc::new(crate::security::Inspector::new(executable)));
         self
     }
 

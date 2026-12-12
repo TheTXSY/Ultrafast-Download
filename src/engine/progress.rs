@@ -75,6 +75,14 @@ impl Tracker {
         record.total = self.total;
         record.detail = detail.to_owned();
         record.updated_at = unix_time();
+        if phase == Phase::AwaitingScan
+            && let Ok(settings) = store.settings()
+        {
+            // If the user tightened the policy during inspection, a subsequent
+            // retry must remember that choice even after a restart.
+            let current = crate::ScanPolicy::for_level(settings.security, &settings);
+            record.scan_policy = Some(record.scan_policy.unwrap_or_default().combined(current));
+        }
         store.save_job(record)?;
         let _ = store.log(&serde_json::json!({"time": record.updated_at, "id": record.id, "phase": phase, "bytes": record.received}));
         self.samples.clear();

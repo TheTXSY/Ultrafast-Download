@@ -54,6 +54,7 @@ struct Consent {
 #[derive(Clone, Debug)]
 pub struct Store {
     root: PathBuf,
+    pub(crate) tool_pins: crate::media_support::ToolPins,
 }
 
 impl Store {
@@ -85,7 +86,10 @@ impl Store {
                 crate::security::restrict_directory(&directory)?;
             }
         }
-        Ok(Self { root })
+        Ok(Self {
+            root,
+            tool_pins: Default::default(),
+        })
     }
 
     pub fn root(&self) -> &Path {
@@ -94,20 +98,77 @@ impl Store {
 
     pub fn settings(&self) -> Result<Settings> {
         let path = self.root.join("settings.toml");
-        if !path.exists() {
-            return Ok(Settings::default());
+        match fs::symlink_metadata(&path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Settings::default());
+            }
+            Err(error) => return Err(error.into()),
+            Ok(_) => (),
         }
-        Ok(toml::from_str(&String::from_utf8(read_bounded(
-            &path,
-            METADATA_LIMIT,
-        )?)?)?)
+        let contents = String::from_utf8(read_bounded(&path, METADATA_LIMIT)?)?;
+        ensure!(!contents.trim().is_empty(), "设置文件为空，请检查设置");
+        Ok(toml::from_str(&contents)?)
     }
 
     pub fn save_settings(&self, settings: &Settings) -> Result<()> {
+        let _lock = self.settings_lock(true)?;
+        self.write_settings(settings)
+    }
+
+    /// Serialize read-modify-write across desktop sessions and the CLI.
+    pub fn update_settings(
+        &self,
+        change: impl FnOnce(&mut Settings) -> Result<()>,
+    ) -> Result<Settings> {
+        let _lock = self.settings_lock(true)?;
+        let mut settings = self.settings()?;
+        change(&mut settings)?;
+        self.write_settings(&settings)?;
+        Ok(settings)
+    }
+
+    fn write_settings(&self, settings: &Settings) -> Result<()> {
         atomic_write(
             &self.root.join("settings.toml"),
             toml::to_string_pretty(settings)?.as_bytes(),
         )
+    }
+
+    // Short, synchronous critical sections only. Never hold across a transfer,
+    // scanner run, hash or asynchronous await. Independent releases may overlap.
+    fn settings_lock(&self, exclusive: bool) -> Result<File> {
+        let path = self.root.join("tasks/settings.lock");
+        if path.try_exists()? {
+            ensure_regular_file(&path)?;
+        }
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)?;
+        let mut delay = 1;
+        loop {
+            let lock = if exclusive {
+                file.try_lock()
+            } else {
+                file.try_lock_shared()
+            };
+            match lock {
+                Ok(()) => return Ok(file),
+                Err(fs::TryLockError::WouldBlock) if delay <= 64 => {
+                    std::thread::sleep(std::time::Duration::from_millis(delay));
+                    delay *= 2;
+                }
+                Err(error) => return Err(error).context("设置正在更新，请重试"),
+            }
+        }
+    }
+
+    pub(crate) fn release_lock(&self, policy: crate::ScanPolicy) -> Result<File> {
+        let lock = self.settings_lock(false)?;
+        crate::security::check_policy(self, policy)?;
+        Ok(lock)
     }
 
     pub fn accepted(&self) -> bool {
@@ -479,10 +540,16 @@ pub(crate) async fn hash_file(path: &Path, cancel: &CancellationToken) -> Result
     ensure_regular_file(path)?;
     let mut file = tokio::fs::File::open(path).await?;
     let length = file.metadata().await?.len();
-    if length == 0 {
-        return Ok(sha256(&[]));
-    }
-    hash_span(&mut file, 0, length, cancel).await
+    let hash = if length == 0 {
+        sha256(&[])
+    } else {
+        hash_span(&mut file, 0, length, cancel).await?
+    };
+    ensure!(
+        file.metadata().await?.len() == length,
+        "文件校验期间大小已变化"
+    );
+    Ok(hash)
 }
 
 pub(crate) fn unix_time() -> u64 {
@@ -503,21 +570,7 @@ pub fn safe_filename(value: &str) -> String {
         })
         .collect();
     name = name.trim_matches([' ', '.']).to_owned();
-    let stem = name
-        .split('.')
-        .next()
-        .unwrap_or_default()
-        .trim_end()
-        .to_ascii_uppercase();
-    if matches!(
-        stem.as_str(),
-        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-    ) || ((stem.starts_with("COM") || stem.starts_with("LPT"))
-        && matches!(
-            stem.get(3..),
-            Some("1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")
-        ))
-    {
+    if reserved_filename(&name) {
         name.insert(0, '_');
     }
     if name.is_empty() {
@@ -525,6 +578,23 @@ pub fn safe_filename(value: &str) -> String {
     } else {
         name
     }
+}
+
+pub(crate) fn reserved_filename(name: &str) -> bool {
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .to_ascii_uppercase();
+    matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || ((stem.starts_with("COM") || stem.starts_with("LPT"))
+        && matches!(
+            stem.get(3..),
+            Some("1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")
+        ))
 }
 
 pub(crate) fn validate_destination(path: &Path) -> Result<()> {
@@ -543,6 +613,57 @@ pub(crate) fn validate_destination(path: &Path) -> Result<()> {
         .and_then(|v| v.to_str())
         .context("invalid output name")?;
     ensure!(safe_filename(name) == name, "invalid output name: {name}");
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn settings_writes_are_atomic_with_respect_to_each_other_and_delivery() -> Result<()> {
+    use crate::ScanPolicy;
+    use std::{sync::mpsc, thread, time::Duration};
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    let other = Store::open(dir.path())?;
+    let first = store.release_lock(ScanPolicy::default())?;
+    let second = other.release_lock(ScanPolicy::default())?;
+    let (tx, rx) = mpsc::channel();
+    thread::scope(|scope| -> Result<()> {
+        let writer = scope.spawn(|| {
+            other.update_settings(|s| {
+                tx.send(())?;
+                s.security = SecurityLevel::Enhanced;
+                Ok(())
+            })
+        });
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_millis(10)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ));
+        drop(first);
+        drop(second);
+        rx.recv_timeout(Duration::from_secs(2))?;
+        writer.join().unwrap()?;
+        Ok(())
+    })?;
+    assert!(store.release_lock(ScanPolicy::default()).is_err());
+    let settings = store.update_settings(|s| {
+        s.reduced_motion = true;
+        Ok(())
+    })?;
+    assert_eq!(settings.security, SecurityLevel::Enhanced);
+    assert!(other.settings()?.reduced_motion);
+    assert!(
+        store
+            .update_settings(|s| {
+                s.security = SecurityLevel::Standard;
+                anyhow::bail!("cancelled edit")
+            })
+            .is_err()
+    );
+    assert_eq!(other.settings()?.security, SecurityLevel::Enhanced);
+    fs::write(dir.path().join("settings.toml"), b"")?;
+    assert!(store.settings().is_err());
+    assert!(other.release_lock(ScanPolicy::default()).is_err());
     Ok(())
 }
 

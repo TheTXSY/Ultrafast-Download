@@ -3,8 +3,7 @@ use crate::{
     Asset, DownloadRequest, JobRecord, MediaAction, Phase, ScanPolicy,
     cancel::operation,
     discovery, media, protocols,
-    security::{self, Verdict},
-    storage::hash_file,
+    security::{self, InputGuard},
 };
 use anyhow::{Context, Result, ensure};
 use std::{fs, time::Duration};
@@ -43,7 +42,7 @@ impl Engine {
         discovery::require_file_url(&asset.url)?;
         let settings = self.store.settings()?;
         let policy = ScanPolicy::for_level(settings.security, &settings);
-        crate::components::executable(&self.store, "ffprobe")?;
+        crate::components::executable(&self.store, "ffprobe").await?;
         let _slot = operation(&cancel, self.slots.acquire()).await??;
         let directory = tempfile::tempdir_in(self.store.root().join("staging"))?;
         let path = directory.path().join("preview.part");
@@ -86,24 +85,18 @@ impl Engine {
                 .await?;
             false
         };
-        let _scan = operation(&cancel, self.scan_slots.acquire()).await??;
-        match security::evaluate(
-            &path,
-            &asset.title,
-            policy,
-            self.inspector.as_deref(),
-            &cancel,
-        )
-        .await?
-        {
-            Verdict::Release(_) => (),
-            Verdict::Awaiting(reason) | Verdict::Quarantine(reason) => {
-                anyhow::bail!("preview held: {reason}")
-            }
+        let mut input = self
+            .check_media_input(&path, &asset.title, policy, &cancel)
+            .await?;
+        if let Some(expected) = &asset.sha256 {
+            ensure!(!partial, "仅有文件片段，无法核对 SHA-256，请下载完成后预览");
+            ensure!(
+                input.sha256(&cancel).await?.eq_ignore_ascii_case(expected),
+                "预览内容与 SHA-256 不一致"
+            );
         }
-        drop(_scan);
         let result =
-            media::MediaPreview::open(self.store.clone(), Some(directory), path, policy, partial)
+            media::MediaPreview::open(self.store.clone(), Some(directory), input, policy, partial)
                 .await;
         if partial {
             result.context(media::OPENING_FRAME_UNAVAILABLE)
@@ -157,18 +150,54 @@ impl Engine {
         policy: ScanPolicy,
         cancel: &CancellationToken,
     ) -> Result<media::MediaPreview> {
-        ensure!(job.phase == Phase::Complete, "请先完成视频下载和安全检查");
+        let input = self.verify_released(job, policy, cancel).await?;
+        media::MediaPreview::open(self.store.clone(), None, input, policy, false).await
+    }
+
+    /// Verify the bytes and current policy just before an explicit user open.
+    /// This never opens a shell, moves the file or changes the download record.
+    pub async fn verify_open(
+        &self,
+        id: &str,
+        cancel: &CancellationToken,
+    ) -> Result<std::path::PathBuf> {
+        self.store.require_consent()?;
+        let job = self.store.job(id)?;
+        let settings = self.store.settings()?;
+        let policy = ScanPolicy::for_level(settings.security, &settings);
+        let input = self.verify_released(&job, policy, cancel).await?;
+        Ok(input.path().to_owned())
+    }
+
+    async fn verify_released(
+        &self,
+        job: &JobRecord,
+        policy: ScanPolicy,
+        cancel: &CancellationToken,
+    ) -> Result<InputGuard> {
+        static READERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+        ensure!(job.phase == Phase::Complete, "请先完成下载和安全检查");
+        let policy = policy.combined(job.scan_policy.unwrap_or_default());
+        security::check_policy(&self.store, policy)?;
+        let _slot = operation(cancel, READERS.acquire()).await??;
         let path = self.store.expand_path(&job.destination);
-        let checksum = job.sha256.as_deref().context("视频缺少完整性记录")?;
+        let checksum = job.sha256.as_deref().context("文件缺少完整性记录")?;
         ensure!(
-            hash_file(&path, cancel).await? == checksum,
-            "视频已变化，请重新下载后预览"
+            job.request
+                .as_ref()
+                .is_none_or(|request| super::job::matches_trusted_output(request, checksum)),
+            "已有文件的放行记录与指定的 SHA-256 不符"
         );
-        if !job.scan_policy.unwrap_or_default().covers(policy) {
-            let name = path.file_name().context("视频缺少文件名")?;
-            self.check_media_input(&path, &name.to_string_lossy(), policy, cancel)
-                .await?;
-        }
-        media::MediaPreview::open(self.store.clone(), None, path, policy, false).await
+        let name = path.file_name().context("文件缺少名称")?;
+        let mut input = self
+            .check_media_input(&path, &name.to_string_lossy(), policy, cancel)
+            .await?;
+        ensure!(
+            input.sha256(cancel).await? == checksum,
+            "文件已变化，已阻止打开，请核对来源"
+        );
+        input.check()?;
+        security::check_policy(&self.store, policy)?;
+        Ok(input)
     }
 }

@@ -29,7 +29,7 @@ public partial class MainWindow : Window
     private bool accepted, ready, closing, mayClose, reduceMotion, local, peers;
     private int page = -1, lookup;
     private string folder = "", root = "", pairToken = "";
-    private JsonNode? settings, discovery;
+    private JsonNode? settings, discovery, scannerSupport;
     private string? source;
     private readonly HashSet<int> chosen = [];
     private string category = "all", queueFilter = "all";
@@ -263,7 +263,7 @@ public partial class MainWindow : Window
         SetGlyph(Dismiss, "close", T("关闭"));
         ToolTip.SetTip(Dismiss, T("关闭提示 (Esc)"));
         EngineLabel.Text = T("正在连接");
-        Mode.Text = T("便携版 {0}", typeof(MainWindow).Assembly.GetName().Version?.ToString(3));
+        Mode.Text = T("便携版 {0}", typeof(MainWindow).Assembly.GetName().Version?.ToString(3)) + "  ·  Beyond Safety";
         ResizeTabs(Bounds.Width);
     }
 
@@ -274,6 +274,7 @@ public partial class MainWindow : Window
         root = Str(init, "root");
         folder = ShellPath(Str(init, "folder"));
         settings = init["settings"];
+        scannerSupport = init["scannerSupport"];
         SetLanguage(Str(settings, "interface_language"));
         RefreshLanguage();
         network = new NetworkDashboard();
@@ -569,7 +570,7 @@ public partial class MainWindow : Window
     {
         if (closing)
             return;
-        NoticeText.Text = T(message);
+        NoticeText.Text = EngineMessage(message);
         ShowQueue.IsVisible = queue;
         CancelSetup.IsVisible = false;
         Notice.Background = Brush.Parse(error ? "#F7EAE0" : "#E2EFEB");

@@ -24,6 +24,10 @@ The Mac app is ad-hoc signed, without Apple Developer ID signing or notarization
 
 Downloads go to `UFD Files/Downloads` beside the app on Windows and Linux. On macOS they go to `~/Library/Application Support/UFD/UFD Files/Downloads`.
 
+**File checks** run before delivery. On Windows, UFD gives an isolated inspector read-only access to the file. If isolation fails, the file stays under **Needs review**.
+
+For antivirus scans on Windows, select Microsoft Defender or ESET in **Settings → Transfer and security**. Enhanced security requires a clean result from every selected scanner. Without a supported scanner, files stay under **Needs review**.
+
 ## Select assets on the webpage
 
 The integrated live webpage requires Microsoft Edge WebView2 on Windows. On macOS and Linux, use the asset list or the browser extension.

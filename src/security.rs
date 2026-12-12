@@ -1,24 +1,70 @@
-use crate::{SecurityLevel, cancel::operation, storage::ensure_regular_file};
+#[cfg(any(windows, test))]
+use crate::storage::ensure_regular_file;
+use crate::{SecurityLevel, cancel::operation};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use std::{
-    fs::File,
-    io::{Read, Seek, SeekFrom},
-    path::Path,
-    process::Stdio,
-    time::Duration,
-};
+use std::{fs::File, io::Read, path::Path, process::Stdio};
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
-const ENTRIES_LIMIT: usize = 8192;
-const ZIP_DIRECTORY_LIMIT: u64 = 16 * 1024 * 1024;
-const EXPANDED_LIMIT: u64 = 8 * 1024 * 1024 * 1024;
+mod archive;
+use archive::inspect_zip;
+#[cfg(test)]
+use archive::{ENTRIES_LIMIT, zip_directory_entries};
+mod guard;
+mod scanners;
+mod worker;
+pub(crate) use guard::InputGuard;
+use scanners::{Scan, scan_defender, scan_eset};
+pub use scanners::{ScannerSupport, scanner_support};
+pub(crate) use worker::Inspector;
+
+// Shared across all engines in this process, including media and preview jobs.
+const WORKER_SLOTS: usize = 2;
+const DEEP_SLOTS: usize = 1;
+const PREFIX_BYTES: usize = 8192;
+const AMSI_BUFFER_LIMIT: u64 = 32 * 1024 * 1024;
+static INSPECTIONS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(WORKER_SLOTS);
+static DEEP_SCAN: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(DEEP_SLOTS);
+
+/// Configuration only. This operation performs no test scan and starts no worker.
+pub fn inspection_limits() -> serde_json::Value {
+    serde_json::json!({
+        "appcontainer_required": cfg!(windows),
+        "worker_slots": WORKER_SLOTS,
+        "deep_scan_slots": DEEP_SLOTS,
+        "external_scan_slots": DEEP_SLOTS,
+        "inline_enhanced_max_bytes": PREFIX_BYTES,
+        "amsi_max_bytes": cfg!(windows).then_some(AMSI_BUFFER_LIMIT),
+        "worker_timeout_seconds": worker::TIMEOUT_SECONDS,
+        "worker_commit_bytes": cfg!(windows).then_some(worker::COMMIT_LIMIT),
+        "file_prefix_bytes":PREFIX_BYTES,
+        "zip_max_entries":archive::ENTRIES_LIMIT, "zip_sample_limit":archive::PROBES,
+        "zip_probe_input_bytes":archive::PROBE_INPUT, "zip_probe_output_bytes":archive::PROBE_OUTPUT,
+    })
+}
+
+fn requires_serial_slot(policy: crate::ScanPolicy, size: u64) -> bool {
+    // When the entire input already fits in the header, the local check
+    // needs no additional file buffer. Never overlap external scanners.
+    policy.eset_scan
+        || policy.defender_scan
+        || (policy.security == SecurityLevel::Enhanced && size > PREFIX_BYTES as u64)
+}
 
 #[derive(Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Risk {
     issues: Vec<String>,
-    unknown_archive: bool,
+    archive: crate::ArchiveInspection,
+    // A valid download (e.g. an installer) can still be an invalid decoder input.
+    not_media: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Purpose {
+    File,
+    Media,
 }
 
 #[derive(Debug)]
@@ -28,48 +74,118 @@ pub(crate) enum Verdict {
     Quarantine(String),
 }
 
+pub(crate) struct Inspection {
+    pub verdict: Verdict,
+    pub guard: InputGuard,
+    pub archive: Option<crate::ArchiveInspection>,
+}
+
+pub(crate) fn check_policy(store: &crate::Store, policy: crate::ScanPolicy) -> Result<()> {
+    let settings = store.settings()?;
+    let current = crate::ScanPolicy::for_level(settings.security, &settings);
+    ensure!(
+        policy.covers(current)
+            && current.eset_scan == policy.eset_scan
+            && current.defender_scan == policy.defender_scan,
+        "安全设置已变化，请重新检查"
+    );
+    Ok(())
+}
+
 pub(crate) async fn evaluate(
-    file: &Path,
+    store: &crate::Store,
+    guard: InputGuard,
     filename: &str,
     policy: crate::ScanPolicy,
-    worker: Option<&Path>,
+    worker: Option<&Inspector>,
     cancel: &CancellationToken,
-) -> Result<Verdict> {
-    ensure_regular_file(file)?;
+    purpose: Purpose,
+) -> Result<Inspection> {
     let thorough = policy.security == SecurityLevel::Enhanced;
-    let mut risk = if let Some(executable) = worker {
-        let output = command(executable)
-            .arg("--ufd-inspect-file")
-            .arg(file)
-            .arg(filename)
-            .arg(if thorough { "enhanced" } else { "standard" })
-            .output();
-        let output = operation(
+    let deep = if requires_serial_slot(policy, guard.length()) {
+        Some(operation(cancel, DEEP_SCAN.acquire()).await??)
+    } else {
+        None
+    };
+    let permit = operation(cancel, INSPECTIONS.acquire()).await??;
+    guard.check()?;
+    let file = guard.path();
+    let (mut risk, _deep) = if let Some(executable) = worker {
+        worker::run(
+            executable,
+            &guard,
+            filename,
+            thorough,
             cancel,
-            tokio::time::timeout(Duration::from_secs(20), output),
+            (permit, deep),
         )
         .await?
-        .context("file inspection timed out")??;
-        ensure!(output.status.success(), "file inspection process failed");
-        serde_json::from_slice::<Risk>(&output.stdout)?
     } else {
         let file = file.to_owned();
         let filename = filename.to_owned();
-        tokio::task::spawn_blocking(move || inspect(&file, &filename, thorough)).await??
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            inspect(&file, &filename, thorough).map(|risk| (risk, deep))
+        })
+        .await??
     };
 
-    if risk.issues.is_empty() && !thorough && !policy.eset_scan && !policy.defender_scan {
-        return Ok(Verdict::Release("基础文件检查已完成".into()));
+    guard.check()?;
+    let archive =
+        (risk.archive.limited || risk.archive.zip_entries.is_some()).then_some(risk.archive);
+    let inspected = |verdict, guard| Inspection {
+        verdict,
+        guard,
+        archive,
+    };
+    if purpose == Purpose::Media && risk.not_media && risk.issues.is_empty() {
+        risk.issues.push("文件内容不适用于媒体解码".into());
     }
-    risk.unknown_archive &= thorough;
+    if let Err(error) = check_policy(store, policy) {
+        // A settings change must never turn a known quarantine into a retry.
+        if !risk.issues.is_empty() {
+            return Ok(inspected(
+                Verdict::Quarantine(risk.issues.join("；")),
+                guard,
+            ));
+        }
+        return Err(error);
+    }
+    if risk.issues.is_empty() && !thorough && !policy.eset_scan && !policy.defender_scan {
+        return Ok(inspected(
+            Verdict::Release(
+                if risk.archive.limited {
+                    "基础检查已完成，压缩包内容未能完整检查"
+                } else {
+                    "基础文件检查已完成"
+                }
+                .into(),
+            ),
+            guard,
+        ));
+    }
+    let partial = risk.archive.limited && !thorough;
+    risk.archive.limited &= thorough;
     let mut reports = Vec::with_capacity(2);
     if policy.eset_scan {
         reports.push(("ESET", scan_eset(file, cancel).await));
     }
     if policy.defender_scan {
-        reports.push(("Microsoft Defender", scan_defender(file, cancel).await));
+        let result = match check_policy(store, policy) {
+            Ok(()) => scan_defender(file, cancel).await,
+            Err(error) => Err(error),
+        };
+        reports.push(("Microsoft Defender", result));
     }
-    scan_verdict(risk, reports)
+    let mut verdict = scan_verdict(risk, reports)?;
+    if matches!(verdict, Verdict::Release(_)) {
+        guard.check()?;
+        check_policy(store, policy)?;
+    }
+    if partial && let Verdict::Release(message) = &mut verdict {
+        message.push_str("；压缩包内容未能完整检查");
+    }
+    Ok(inspected(verdict, guard))
 }
 
 fn scan_verdict(risk: Risk, reports: Vec<(&str, Result<Scan>)>) -> Result<Verdict> {
@@ -78,7 +194,10 @@ fn scan_verdict(risk: Risk, reports: Vec<(&str, Result<Scan>)>) -> Result<Verdic
     let mut clean = Vec::new();
     let mut interrupted = None;
     if reports.is_empty() {
+        #[cfg(windows)]
         pending.push("尚未启用文件扫描器。可在设置中选择本机扫描器，再点「重新检查」。".into());
+        #[cfg(not(windows))]
+        pending.push("此平台暂未接入文件扫描器。加强安全会保留文件，无法完成交付。".into());
     }
     for (name, report) in reports {
         match report {
@@ -94,7 +213,7 @@ fn scan_verdict(risk: Risk, reports: Vec<(&str, Result<Scan>)>) -> Result<Verdic
     if let Some(e) = interrupted {
         return Err(e);
     }
-    if risk.unknown_archive {
+    if risk.archive.limited {
         pending.push("压缩包内容未能完整检查".into());
     }
     if !pending.is_empty() {
@@ -109,10 +228,36 @@ fn scan_verdict(risk: Risk, reports: Vec<(&str, Result<Scan>)>) -> Result<Verdic
 /// Dispatch before initializing the GUI or CLI when starting the file inspection worker.
 pub fn launch_inspection_worker() -> Option<Result<()>> {
     let mut arguments = std::env::args_os().skip(1);
-    if arguments.next().as_deref() != Some(std::ffi::OsStr::new("--ufd-inspect-file")) {
-        return None;
+    let entry = arguments.next()?;
+    #[cfg(windows)]
+    if entry == worker::ISOLATED {
+        return Some(worker::inspect_handle(arguments));
     }
+    #[cfg(unix)]
+    if entry == worker::PINNED {
+        use std::os::fd::AsFd;
+        return Some((|| {
+            let name = arguments.next().context("missing inspection filename")?;
+            let mode = arguments.next().context("missing inspection mode")?;
+            ensure!((mode == "standard" || mode == "enhanced") && arguments.next().is_none());
+            let input = File::from(std::io::stdin().as_fd().try_clone_to_owned()?);
+            let guard = InputGuard::from_file(Path::new(&name), input)?;
+            let risk = inspect_open(guard, &name.to_string_lossy(), mode == "enhanced", true)?;
+            serde_json::to_writer(std::io::stdout().lock(), &risk)?;
+            Ok(())
+        })());
+    }
+    let gated = match entry.to_str()? {
+        "--ufd-inspect-file" => false,
+        worker::GATED => true,
+        _ => return None,
+    };
     Some((|| {
+        if gated {
+            let mut byte = [0];
+            std::io::stdin().read_exact(&mut byte)?;
+            ensure!(byte == [1], "invalid worker start");
+        }
         let path = arguments.next().context("missing inspection path")?;
         let name = arguments.next().context("missing inspection filename")?;
         let mode = arguments.next().context("missing inspection mode")?;
@@ -121,21 +266,68 @@ pub fn launch_inspection_worker() -> Option<Result<()>> {
             "invalid inspection mode"
         );
         ensure!(arguments.next().is_none(), "unexpected inspection argument");
-        let result = inspect(
+        let result = inspect_file(
             Path::new(&path),
             &name.to_string_lossy(),
             mode == "enhanced",
+            true,
         )?;
         println!("{}", serde_json::to_string(&result)?);
         Ok(())
     })())
 }
 
+fn zip_magic(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"PK\x03\x04") || bytes.starts_with(b"PK\x05\x06")
+}
+
+fn shortcut_kind(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"L\0\0\0\x01\x14\x02\0\0\0\0\0\xc0\0\0\0\0\0\0\x46") {
+        return Some("lnk");
+    }
+    let text = bytes
+        .strip_prefix(b"\xef\xbb\xbf")
+        .unwrap_or(bytes)
+        .trim_ascii_start();
+    let line = text
+        .split(|b| *b == b'\n' || *b == b'\r')
+        .next()?
+        .trim_ascii_end();
+    if line.eq_ignore_ascii_case(b"[InternetShortcut]") {
+        Some("url")
+    } else if line == b"[Desktop Entry]" {
+        Some("desktop")
+    } else {
+        None
+    }
+}
+
+fn executable_header(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"\x7fELF") || bytes.starts_with(b"\0asm") || infer::app::is_mach(bytes)
+}
+
+fn disguised_payload(bytes: &[u8]) -> bool {
+    // Avoid classifying plain text that starts with the letters MZ as a PE.
+    (bytes.starts_with(b"MZ") && bytes.contains(&0))
+        || executable_header(bytes)
+        || shortcut_kind(bytes).is_some()
+}
+
 fn inspect(path: &Path, filename: &str, thorough: bool) -> Result<Risk> {
-    ensure_regular_file(path)?;
-    let mut file = File::open(path)?;
-    let mut prefix = Vec::new();
-    (&mut file).take(8192).read_to_end(&mut prefix)?;
+    inspect_file(path, filename, thorough, false)
+}
+
+fn inspect_file(path: &Path, filename: &str, thorough: bool, worker: bool) -> Result<Risk> {
+    inspect_open(InputGuard::open(path)?, filename, thorough, worker)
+}
+
+fn inspect_open(guard: InputGuard, filename: &str, thorough: bool, worker: bool) -> Result<Risk> {
+    let mut file = guard.reader()?;
+    let mut header = [0; PREFIX_BYTES];
+    let size = guard.length();
+    let len = size.min(header.len() as u64) as usize;
+    file.read_exact(&mut header[..len])?;
+    let prefix = &header[..len];
     let mut result = Risk::default();
     let extension = Path::new(filename)
         .extension()
@@ -144,16 +336,34 @@ fn inspect(path: &Path, filename: &str, thorough: bool) -> Result<Risk> {
         .to_ascii_lowercase();
     let final_is_executable = matches!(
         extension.as_str(),
-        "exe" | "dll" | "scr" | "com" | "msi" | "cpl" | "sys" | "elf" | "bin" | "appimage"
+        "exe"
+            | "dll"
+            | "scr"
+            | "com"
+            | "msi"
+            | "cpl"
+            | "sys"
+            | "elf"
+            | "bin"
+            | "appimage"
+            | "mach"
+            | "dylib"
+            | "so"
     );
-    let inferred = infer::get(&prefix);
-    let executable_magic = prefix.starts_with(b"MZ")
-        || prefix.starts_with(b"\x7fELF")
-        || inferred.is_some_and(|kind| {
-            kind.matcher_type() == infer::MatcherType::App
-                && matches!(kind.extension(), "exe" | "dll" | "elf" | "wasm" | "macho")
-        });
-    if executable_magic && !final_is_executable && extension != "wasm" {
+    let inferred = infer::get(prefix);
+    let executable_magic = prefix.starts_with(b"MZ") || executable_header(prefix);
+    let shortcut = shortcut_kind(prefix);
+    result.not_media = executable_magic
+        || shortcut.is_some()
+        || zip_magic(prefix)
+        || inferred.is_some_and(|k| archive_extension(k.extension()));
+    if shortcut.is_some_and(|kind| extension != kind) {
+        result.issues.push("快捷方式内容与文件扩展名不符".into());
+    }
+    if executable_magic
+        && !final_is_executable
+        && !(extension == "wasm" && prefix.starts_with(b"\0asm"))
+    {
         result
             .issues
             .push("executable contents disguised as another file type".to_owned());
@@ -176,40 +386,85 @@ fn inspect(path: &Path, filename: &str, thorough: bool) -> Result<Risk> {
             kind.mime_type()
         ));
     }
-    if prefix.starts_with(b"PK\x03\x04") || prefix.starts_with(b"PK\x05\x06") {
+    if zip_magic(prefix) {
         inspect_zip(file, &mut result)?;
     } else if inferred.is_some_and(|k| archive_extension(k.extension()))
         || archive_extension(&extension)
     {
-        result.unknown_archive = true;
+        result.archive.limited = true;
     }
     #[cfg(windows)]
-    if prefix.starts_with(b"MZ") && final_is_executable && invalid_signature(path) {
+    if prefix.starts_with(b"MZ") && final_is_executable && invalid_signature(&guard) {
         result
             .issues
             .push("Windows reported a damaged Authenticode signature".to_owned());
     }
     #[cfg(windows)]
-    if (thorough || !result.issues.is_empty()) && amsi_detection(path, filename) {
+    if (thorough || !result.issues.is_empty())
+        && size <= AMSI_BUFFER_LIMIT
+        && amsi_detection(
+            guard,
+            filename,
+            (size == len as u64).then_some(prefix),
+            worker,
+        )
+    {
         result
             .issues
             .push("the Windows antimalware provider reported a threat or policy block".to_owned());
     }
     #[cfg(not(windows))]
-    let _ = thorough;
+    let _ = (thorough, worker);
     Ok(result)
 }
 
+#[cfg(test)]
+fn amsi_buffer(path: &Path) -> Result<Vec<u8>> {
+    ensure_regular_file(path)?;
+    read_amsi_buffer(File::open(path)?)
+}
+
+#[cfg(any(windows, test))]
+fn read_amsi_buffer(mut file: File) -> Result<Vec<u8>> {
+    let len = file.metadata()?.len();
+    ensure!(len <= AMSI_BUFFER_LIMIT, "above AMSI buffer limit");
+    let mut data = vec![0; len as usize];
+    file.read_exact(&mut data)?;
+    ensure!(file.read(&mut [0])? == 0, "file grew during inspection");
+    Ok(data)
+}
+
 #[cfg(windows)]
-fn amsi_detection(path: &Path, filename: &str) -> bool {
+fn amsi_detection(
+    guard: InputGuard,
+    filename: &str,
+    complete_prefix: Option<&[u8]>,
+    worker: bool,
+) -> bool {
     use windows_sys::Win32::System::Antimalware::{
         AMSI_RESULT_BLOCKED_BY_ADMIN_END, AMSI_RESULT_BLOCKED_BY_ADMIN_START, AMSI_RESULT_DETECTED,
         AmsiInitialize, AmsiScanBuffer, AmsiUninitialize,
     };
-    let Ok(bytes) = crate::storage::read_bounded(path, 32 * 1024 * 1024) else {
-        return false;
+    // Keep the SDK's in-process path buffered. An I/O fault on a mapped page
+    // must be confined to a disposable child, whose failure blocks delivery.
+    let mapped = if worker && complete_prefix.is_none() {
+        guard.amsi_view().ok()
+    } else {
+        None
     };
-    if bytes.is_empty() {
+    let owned;
+    let (bytes, len) = if let Some(prefix) = complete_prefix {
+        (prefix.as_ptr(), prefix.len())
+    } else if let Some(view) = &mapped {
+        (view.as_ptr(), view.len())
+    } else {
+        let Ok(buffer) = guard.reader().and_then(read_amsi_buffer) else {
+            return false;
+        };
+        owned = buffer;
+        (owned.as_ptr(), owned.len())
+    };
+    if len == 0 {
         return false;
     }
     let app: Vec<u16> = "Ultrafast Download\0".encode_utf16().collect();
@@ -219,11 +474,13 @@ fn amsi_detection(path: &Path, filename: &str) -> bool {
         return false;
     }
     let mut result = 0;
+    // SAFETY: the complete prefix, read-only view (with its pin), or owned
+    // fallback stays live for this synchronous call. All lengths are <= 32 MiB.
     let code = unsafe {
         AmsiScanBuffer(
             context,
-            bytes.as_ptr().cast(),
-            bytes.len() as u32,
+            bytes.cast(),
+            len as u32,
             name.as_ptr(),
             std::ptr::null_mut(),
             &mut result,
@@ -268,14 +525,32 @@ fn directional_name(s: &str) -> bool {
 }
 
 fn suspicious_double_extension(filename: &str) -> bool {
+    let compact;
+    let filename =
+        if filename.contains(['\u{200b}', '\u{200c}', '\u{200d}', '\u{2060}', '\u{feff}']) {
+            compact = filename.replace(
+                ['\u{200b}', '\u{200c}', '\u{200d}', '\u{2060}', '\u{feff}'],
+                "",
+            );
+            &compact
+        } else {
+            filename
+        };
     let Some((stem, final_ext)) = filename.rsplit_once('.') else {
         return false;
     };
     let Some((_, apparent)) = stem.rsplit_once('.') else {
         return false;
     };
+    let apparent = apparent.trim();
+    // Auto-numbered downloads may already have a " (2)" suffix.
+    let apparent = apparent
+        .strip_suffix(')')
+        .and_then(|s| s.rsplit_once('('))
+        .filter(|(_, number)| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
+        .map_or(apparent, |(ext, _)| ext);
     matches!(
-        apparent.to_ascii_lowercase().as_str(),
+        apparent.trim().to_ascii_lowercase().as_str(),
         "pdf"
             | "doc"
             | "docx"
@@ -291,8 +566,21 @@ fn suspicious_double_extension(filename: &str) -> bool {
             | "mp4"
             | "wav"
             | "zip"
+            | "gif"
+            | "webp"
+            | "svg"
+            | "mkv"
+            | "avi"
+            | "mov"
+            | "flac"
+            | "m4a"
+            | "csv"
+            | "rtf"
+            | "7z"
+            | "rar"
+            | "webm"
     ) && matches!(
-        final_ext.to_ascii_lowercase().as_str(),
+        final_ext.trim().to_ascii_lowercase().as_str(),
         "exe"
             | "scr"
             | "com"
@@ -306,6 +594,19 @@ fn suspicious_double_extension(filename: &str) -> bool {
             | "vbs"
             | "js"
             | "hta"
+            | "jse"
+            | "vbe"
+            | "wsf"
+            | "wsh"
+            | "reg"
+            | "pif"
+            | "chm"
+            | "msix"
+            | "application"
+            | "scf"
+            | "command"
+            | "desktop"
+            | "app"
     )
 }
 
@@ -323,148 +624,6 @@ fn incompatible(expected: &str, actual: &str) -> bool {
     !(actual.starts_with(expected) || (expected == "video/" && actual == "application/mp4"))
 }
 
-fn inspect_zip(mut file: File, risk: &mut Risk) -> Result<()> {
-    let (entries, offset) = match zip_directory_entries(&mut file) {
-        Ok(directory) => directory,
-        Err(error) => {
-            risk.issues.push(error.to_string());
-            return Ok(());
-        }
-    };
-    file.seek(SeekFrom::Start(0))?;
-    let config = zip::read::Config {
-        archive_offset: zip::read::ArchiveOffset::Known(0),
-    };
-    let Ok(mut archive) = zip::ZipArchive::with_config(config, file) else {
-        risk.issues
-            .push("archive directory failed validation".to_owned());
-        return Ok(());
-    };
-    if archive.len() != entries
-        || archive.central_directory_start() != offset
-        || archive.has_duplicate_names()
-    {
-        risk.issues
-            .push("archive entry count differs from its directory".to_owned());
-        return Ok(());
-    }
-    let mut expanded = 0_u64;
-    for index in 0..archive.len() {
-        let entry = archive.by_index_raw(index)?;
-        let Some(enclosed) = entry.enclosed_name() else {
-            risk.issues.push("unsafe archive entry path".to_owned());
-            return Ok(());
-        };
-        if entry.is_symlink()
-            || entry
-                .unix_mode()
-                .is_some_and(|mode| !matches!(mode & 0o170000, 0 | 0o040000 | 0o100000))
-        {
-            risk.issues.push("压缩包包含链接或特殊文件".into());
-            return Ok(());
-        }
-        if entry.name()?.split(['/', '\\']).any(|part| {
-            part == ".."
-                || part.contains(':')
-                || directional_name(part)
-                || suspicious_double_extension(part)
-        }) {
-            risk.issues.push("压缩包条目含不安全路径或伪装后缀".into());
-            return Ok(());
-        }
-        let nested = enclosed
-            .extension()
-            .and_then(|value| value.to_str())
-            .is_some_and(|value| archive_extension(&value.to_ascii_lowercase()));
-        risk.unknown_archive |= entry.encrypted() || nested;
-        expanded = expanded.saturating_add(entry.size());
-        if expanded > EXPANDED_LIMIT
-            || (entry.size() > 32 * 1024 * 1024
-                && entry.size() / entry.compressed_size().max(1) > 1200)
-        {
-            risk.issues
-                .push("archive expansion exceeds safety limits".to_owned());
-            return Ok(());
-        }
-    }
-    Ok(())
-}
-
-fn zip_directory_entries(file: &mut File) -> Result<(usize, u64)> {
-    let length = file.metadata()?.len();
-    let tail_size = length.min(65_557) as usize;
-    let mut tail = vec![0; tail_size];
-    file.seek(SeekFrom::End(-(tail_size as i64)))?;
-    file.read_exact(&mut tail)?;
-    let (index, footer) = tail
-        .windows(22)
-        .enumerate()
-        .rev()
-        .find(|(index, footer)| {
-            footer.starts_with(b"PK\x05\x06")
-                && index + 22 + u16::from_le_bytes([footer[20], footer[21]]) as usize == tail_size
-        })
-        .context("archive directory is missing or truncated")?;
-    ensure!(
-        footer[4..8] == [0; 4] && footer[8..10] == footer[10..12],
-        "multi-disk archive cannot be inspected"
-    );
-    let footer_start = length - tail_size as u64 + index as u64;
-    let mut entries = u16::from_le_bytes(footer[10..12].try_into()?) as u64;
-    let mut size = u32::from_le_bytes(footer[12..16].try_into()?) as u64;
-    let mut offset = u32::from_le_bytes(footer[16..20].try_into()?) as u64;
-    let mut directory_end = footer_start;
-    if let Some(locator_offset) = footer_start.checked_sub(20) {
-        let mut locator = [0; 20];
-        file.seek(SeekFrom::Start(locator_offset))?;
-        file.read_exact(&mut locator)?;
-        if locator.starts_with(b"PK\x06\x07") {
-            ensure!(
-                locator[4..8] == [0; 4] && locator[16..20] == [1, 0, 0, 0],
-                "multi-disk ZIP64 archive cannot be inspected"
-            );
-            let record_offset = u64::from_le_bytes(locator[8..16].try_into()?);
-            ensure!(
-                record_offset
-                    .checked_add(56)
-                    .is_some_and(|end| end <= locator_offset),
-                "invalid ZIP64 directory boundary"
-            );
-            file.seek(SeekFrom::Start(record_offset))?;
-            let mut record = [0; 56];
-            file.read_exact(&mut record)?;
-            let record_size = u64::from_le_bytes(record[4..12].try_into()?);
-            ensure!(
-                record.starts_with(b"PK\x06\x06")
-                    && (44..=65536).contains(&record_size)
-                    && record_offset.checked_add(12 + record_size) == Some(locator_offset),
-                "invalid ZIP64 directory record"
-            );
-            ensure!(
-                record[16..24] == [0; 8] && record[24..32] == record[32..40],
-                "multi-disk ZIP64 archive cannot be inspected"
-            );
-            entries = u64::from_le_bytes(record[32..40].try_into()?);
-            size = u64::from_le_bytes(record[40..48].try_into()?);
-            offset = u64::from_le_bytes(record[48..56].try_into()?);
-            directory_end = record_offset;
-        }
-    }
-    ensure!(
-        entries <= ENTRIES_LIMIT as u64,
-        "archive contains too many entries to inspect"
-    );
-    ensure!(
-        size <= ZIP_DIRECTORY_LIMIT
-            && size >= entries * 46
-            && offset
-                .checked_add(size)
-                .is_some_and(|end| end <= directory_end),
-        "archive directory exceeds its bounds"
-    );
-    Ok((entries as usize, offset))
-}
-
 pub(crate) fn command(program: &Path) -> Command {
     let mut command = Command::new(program);
     command.stdin(Stdio::null()).kill_on_drop(true);
@@ -473,138 +632,13 @@ pub(crate) fn command(program: &Path) -> Command {
     command
 }
 
-#[allow(dead_code)]
-enum Scan {
-    NoDetection,
-    Detection,
-    Unavailable(String),
-}
-
-async fn scan_eset(path: &Path, cancel: &CancellationToken) -> Result<Scan> {
-    #[cfg(windows)]
-    {
-        let Some(program) = eset_path() else {
-            return Ok(Scan::Unavailable("ESET scanner not found".into()));
-        };
-        let mut scanner = command(&program);
-        scanner
-            .args([
-                "/files",
-                "/no-subdir",
-                "/no-symlink",
-                "/arch",
-                "/pattern",
-                "/heur",
-                "/clean-mode=none",
-                "/log-all",
-            ])
-            .arg(path)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        let result = operation(
-            cancel,
-            tokio::time::timeout(Duration::from_secs(180), scanner.status()),
-        )
-        .await?;
-        Ok(match result {
-            Ok(Ok(status)) => match status.code() {
-                Some(0) => Scan::NoDetection,
-                Some(1 | 50) => Scan::Detection,
-                other => {
-                    Scan::Unavailable(format!("ESET could not confirm a full scan ({other:?})"))
-                }
-            },
-            Ok(Err(error)) => Scan::Unavailable(format!("ESET could not start: {error}")),
-            Err(_) => Scan::Unavailable("ESET scan timed out".into()),
-        })
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (path, cancel);
-        Ok(Scan::Unavailable(
-            "ESET Windows integration is unavailable".to_owned(),
-        ))
-    }
-}
-
 #[cfg(windows)]
-fn program_files() -> Option<std::path::PathBuf> {
-    use std::os::windows::ffi::OsStringExt;
-    use windows_sys::Win32::UI::Shell::{CSIDL_PROGRAM_FILES, SHGetFolderPathW};
-    let mut buf = [0_u16; 260];
-    let status = unsafe {
-        SHGetFolderPathW(
-            std::ptr::null_mut(),
-            CSIDL_PROGRAM_FILES as i32,
-            std::ptr::null_mut(),
-            0,
-            buf.as_mut_ptr(),
-        )
+fn invalid_signature(guard: &InputGuard) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    let path = guard.path();
+    let Ok(input) = guard.reader() else {
+        return false;
     };
-    if status != 0 {
-        return None;
-    }
-    let n = buf.iter().position(|c| *c == 0)?;
-    Some(std::ffi::OsString::from_wide(&buf[..n]).into())
-}
-
-async fn scan_defender(path: &Path, cancel: &CancellationToken) -> Result<Scan> {
-    #[cfg(windows)]
-    {
-        let Some(program) = program_files()
-            .map(|p| p.join("Windows Defender/MpCmdRun.exe"))
-            .filter(|p| p.is_file())
-        else {
-            return Ok(Scan::Unavailable(
-                "未找到 Microsoft Defender 单文件扫描器".into(),
-            ));
-        };
-        let mut child = command(&program);
-        child
-            .args(["-Scan", "-ScanType", "3", "-DisableRemediation", "-File"])
-            .arg(path)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        let status = operation(
-            cancel,
-            tokio::time::timeout(Duration::from_secs(180), child.status()),
-        )
-        .await?;
-        Ok(match status {
-            Ok(Ok(s)) if s.success() => Scan::NoDetection,
-            // Exit 2 can indicate either a detection or a scanner error.
-            Ok(Ok(s)) => Scan::Unavailable(format!(
-                "Microsoft Defender 未确认通过（{s}），文件已保留，可检查扫描器状态后重试。"
-            )),
-            Ok(Err(e)) => Scan::Unavailable(format!("无法启动 Microsoft Defender：{e}")),
-            Err(_) => Scan::Unavailable("Microsoft Defender 扫描超时".into()),
-        })
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (path, cancel);
-        Ok(Scan::Unavailable(
-            "当前系统不支持 Microsoft Defender Windows 扫描器".into(),
-        ))
-    }
-}
-
-#[cfg(windows)]
-fn eset_path() -> Option<std::path::PathBuf> {
-    let root = program_files()?.join("ESET");
-    [
-        "ESET Security",
-        "ESET Endpoint Security",
-        "ESET Endpoint Antivirus",
-        "ESET NOD32 Antivirus",
-    ]
-    .into_iter()
-    .map(|name| root.join(name).join("ecls.exe"))
-    .find(|path| path.is_file())
-}
-
-#[cfg(windows)]
-fn invalid_signature(path: &Path) -> bool {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::{
         Foundation::{INVALID_HANDLE_VALUE, TRUST_E_BAD_DIGEST},
@@ -617,6 +651,7 @@ fn invalid_signature(path: &Path) -> bool {
     let mut file = WINTRUST_FILE_INFO {
         cbStruct: size_of::<WINTRUST_FILE_INFO>() as u32,
         pcwszFilePath: wide.as_ptr(),
+        hFile: input.as_raw_handle(),
         ..Default::default()
     };
     let mut data = WINTRUST_DATA {
@@ -637,15 +672,81 @@ fn invalid_signature(path: &Path) -> bool {
 
 pub(crate) fn mark_download(path: &Path) -> Result<()> {
     #[cfg(windows)]
-    {
-        let mut stream = path.as_os_str().to_owned();
-        stream.push(":Zone.Identifier");
-        std::fs::write(stream, b"[ZoneTransfer]\r\nZoneId=3\r\n")
-            .context("destination does not preserve Mark of the Web")?;
-    }
+    enforce_zone(path, 3)?;
     #[cfg(not(windows))]
     let _ = path;
     Ok(())
+}
+
+// Inherit restrictions, never a source URL or token, when creating a new copy.
+pub(crate) fn mark_copy(source: &Path, destination: &Path) -> Result<()> {
+    #[cfg(windows)]
+    enforce_zone(destination, read_zone(source)?.unwrap_or(3))?;
+    #[cfg(not(windows))]
+    let _ = (source, destination);
+    Ok(())
+}
+
+#[cfg(windows)]
+fn zone_path(path: &Path) -> std::ffi::OsString {
+    let mut stream = path.as_os_str().to_owned();
+    stream.push(":Zone.Identifier");
+    stream
+}
+
+#[cfg(windows)]
+fn enforce_zone(path: &Path, minimum: u8) -> Result<()> {
+    if read_zone(path)?.is_some_and(|zone| zone >= minimum) {
+        return Ok(());
+    }
+    std::fs::write(
+        zone_path(path),
+        format!("[ZoneTransfer]\r\nZoneId={minimum}\r\n"),
+    )
+    .context("destination does not preserve Mark of the Web")?;
+    ensure!(read_zone(path)? == Some(minimum), "下载来源标记未能保留");
+    Ok(())
+}
+
+#[cfg(windows)]
+fn read_zone(path: &Path) -> Result<Option<u8>> {
+    let stream = match File::open(zone_path(path)) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error).context("读取下载来源标记失败"),
+    };
+    const LIMIT: u64 = 16 * 1024;
+    let mut data = Vec::new();
+    stream.take(LIMIT + 1).read_to_end(&mut data)?;
+    ensure!(data.len() as u64 <= LIMIT, "下载来源标记过长");
+    let mut lines = data
+        .strip_prefix(b"\xef\xbb\xbf")
+        .unwrap_or(&data)
+        .split(|&b| b == b'\n')
+        .map(<[u8]>::trim_ascii);
+    if !lines
+        .next()
+        .is_some_and(|s| s.eq_ignore_ascii_case(b"[ZoneTransfer]"))
+        || data.contains(&0)
+    {
+        return Ok(None);
+    }
+    let mut found = None;
+    for line in lines {
+        if line.starts_with(b"[") {
+            return Ok(None);
+        }
+        if let Some(eq) = line.iter().position(|&b| b == b'=')
+            && line[..eq].trim_ascii().eq_ignore_ascii_case(b"ZoneId")
+        {
+            found = match (found, line[eq + 1..].trim_ascii()) {
+                (None, b"3") => Some(3),
+                (None, b"4") => Some(4),
+                _ => return Ok(None),
+            };
+        }
+    }
+    Ok(found)
 }
 
 pub(crate) fn restrict_directory(path: &Path) -> Result<()> {
@@ -701,6 +802,189 @@ mod tests {
     use super::*;
 
     #[test]
+    fn overlapping_tiny_checks_never_include_external_scans_or_larger_enhanced_inputs() {
+        let mut policy = crate::ScanPolicy {
+            security: SecurityLevel::Enhanced,
+            ..Default::default()
+        };
+        assert!(!requires_serial_slot(policy, PREFIX_BYTES as u64));
+        assert!(requires_serial_slot(policy, PREFIX_BYTES as u64 + 1));
+        for level in [SecurityLevel::Standard, SecurityLevel::Enhanced] {
+            policy.security = level;
+            policy.defender_scan = true;
+            policy.eset_scan = false;
+            assert!(requires_serial_slot(policy, 1));
+            policy.defender_scan = false;
+            policy.eset_scan = true;
+            assert!(requires_serial_slot(policy, 1));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn marks_keep_existing_restrictions_and_repair_inconsistent_values() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("notes.txt");
+        let mark = dir.path().join("notes.txt:Zone.Identifier");
+        std::fs::write(&path, b"notes")?;
+        let strict = b"[ZoneTransfer]\r\nZoneId=4\r\nHostUrl=https://example.invalid/notes\r\n";
+        std::fs::write(&mark, strict)?;
+        InputGuard::open(&path)?.mark_download()?;
+        assert_eq!(std::fs::read(&mark)?, strict);
+        let copy = dir.path().join("copy.txt");
+        std::fs::write(&copy, b"copy")?;
+        mark_download(&copy)?;
+        InputGuard::open(&copy)?.mark_from(Some(&InputGuard::open(&path)?))?;
+        let copied_mark = dir.path().join("copy.txt:Zone.Identifier");
+        assert_eq!(
+            std::fs::read(&copied_mark)?,
+            b"[ZoneTransfer]\r\nZoneId=4\r\n"
+        );
+        for weak in [
+            "[ZoneTransfer]\r\nZoneId=1",
+            "[ZoneTransfer]\r\nZoneId=3\r\nZoneId=0",
+            "",
+        ] {
+            std::fs::write(&mark, weak)?;
+            InputGuard::open(&path)?.mark_download()?;
+            assert_eq!(std::fs::read(&mark)?, b"[ZoneTransfer]\r\nZoneId=3\r\n");
+        }
+        mark_copy(&path, &copy)?;
+        assert_eq!(read_zone(&copy)?, Some(4));
+        std::fs::write(&mark, vec![0; 16 * 1024 + 1])?;
+        assert!(mark_copy(&path, &copy).is_err());
+        assert_eq!(std::fs::read(&path)?, b"notes");
+        Ok(())
+    }
+
+    #[test]
+    fn binary_and_shortcut_headers_never_reach_media_decoders() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("sample.part");
+        for (name, marker) in [
+            ("lecture.wasm", b"\0asm\x01\0\0\0".as_slice()),
+            ("lecture.elf", b"\x7fELF"),
+            ("lecture.dylib", b"\xcf\xfa\xed\xfe"),
+            ("lecture.url", b"\xef\xbb\xbf[InternetShortcut]\r\n"),
+            ("lecture.desktop", b"[Desktop Entry]\n"),
+            (
+                "lecture.lnk",
+                b"L\0\0\0\x01\x14\x02\0\0\0\0\0\xc0\0\0\0\0\0\0\x46",
+            ),
+        ] {
+            assert!(disguised_payload(marker), "{name}");
+            std::fs::write(&path, marker)?;
+            let matching = inspect(&path, name, false)?;
+            assert!(matching.not_media && matching.issues.is_empty(), "{name}");
+            let wrong = inspect(&path, "lecture.jpg", false)?;
+            assert!(wrong.not_media && !wrong.issues.is_empty(), "{name}");
+        }
+        assert!(!disguised_payload(b"MZ is a pair of letters"));
+        assert!(!disguised_payload(b"[Desktop Entry] in a sentence"));
+        assert!(!suspicious_double_extension("library.min.js"));
+        assert!(!suspicious_double_extension("lecture.v2.pdf"));
+        Ok(())
+    }
+
+    #[test]
+    fn bounded_amsi_buffer_and_names() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("data");
+        std::fs::write(&file, b"abc")?;
+        assert_eq!(amsi_buffer(&file)?, b"abc");
+        File::create(&file)?.set_len(32 * 1024 * 1024 + 1)?;
+        assert!(amsi_buffer(&file).is_err());
+        for name in ["report.csv .WSF", "video.webm.desktop", "notes.rtf.command"] {
+            assert!(suspicious_double_extension(name));
+        }
+        assert!(!suspicious_double_extension("report.csv.zip"));
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn mapped_scanner_input_is_pinned_and_bounded() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("mapped.wav");
+        std::fs::write(&path, b"")?;
+        assert!(InputGuard::open(&path)?.amsi_view().is_err());
+        let expected = vec![0x31; PREFIX_BYTES + 1];
+        std::fs::write(&path, &expected)?;
+        let pin = InputGuard::open(&path)?;
+        let view = pin.amsi_view()?;
+        assert!(std::fs::write(&path, b"changed").is_err());
+        assert_eq!(view.len(), expected.len());
+        // SAFETY: a private fixture with a write-denying handle and a live view.
+        assert_eq!(
+            unsafe { std::slice::from_raw_parts(view.as_ptr(), view.len()) },
+            expected
+        );
+        drop(view);
+        drop(pin);
+        File::create(&path)?.set_len(AMSI_BUFFER_LIMIT + 1)?;
+        assert!(InputGuard::open(&path)?.amsi_view().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn zip_probes_and_directory_conflicts() -> Result<()> {
+        use std::io::Write;
+        let sample = |count, method, content: &[u8]| -> Result<Vec<u8>> {
+            let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+            for i in 0..count {
+                writer.start_file(
+                    format!("item{i}.txt"),
+                    zip::write::SimpleFileOptions::default().compression_method(method),
+                )?;
+                writer.write_all(content)?;
+            }
+            Ok(writer.finish()?.into_inner())
+        };
+        let check = |data: &[u8]| -> Result<Risk> {
+            let mut f = tempfile::tempfile()?;
+            f.write_all(data)?;
+            let mut risk = Risk::default();
+            inspect_zip(f, &mut risk)?;
+            Ok(risk)
+        };
+        for method in [
+            zip::CompressionMethod::Stored,
+            zip::CompressionMethod::Deflated,
+        ] {
+            let clean = sample(1, method, b"ordinary text")?;
+            let normal = check(&clean)?;
+            assert!(!normal.archive.limited && normal.issues.is_empty());
+            for index in [30, 8, 14, 18, 22] {
+                let mut altered = clean.clone();
+                altered[index] ^= 1;
+                assert!(!check(&altered)?.issues.is_empty());
+            }
+            assert!(
+                !check(&sample(1, method, b"\x7fELF harmless marker")?)?
+                    .issues
+                    .is_empty()
+            );
+            assert!(
+                check(&sample(1, method, b"PK\x03\x04 marker")?)?
+                    .archive
+                    .limited
+            );
+        }
+        let method = zip::CompressionMethod::Stored;
+        assert!(!check(&sample(128, method, b"hello")?)?.archive.limited);
+        let limited = check(&sample(129, method, b"hello")?)?;
+        assert!(limited.archive.limited && limited.issues.is_empty());
+        let mut overlap = sample(2, method, b"hello")?;
+        let second = overlap
+            .windows(4)
+            .rposition(|s| s == b"PK\x01\x02")
+            .unwrap();
+        overlap[second + 42..second + 46].fill(0);
+        assert!(!check(&overlap)?.issues.is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn every_enabled_scanner_must_complete_and_detection_takes_priority() -> Result<()> {
         let report = |a, b| scan_verdict(Risk::default(), vec![("A", a), ("B", b)]);
         assert!(matches!(
@@ -726,8 +1010,11 @@ mod tests {
         assert!(matches!(
             scan_verdict(
                 Risk {
-                    unknown_archive: true,
-                    issues: vec![]
+                    archive: crate::ArchiveInspection {
+                        limited: true,
+                        ..Default::default()
+                    },
+                    ..Default::default()
                 },
                 vec![("A", Ok(Scan::NoDetection))]
             )?,
@@ -743,7 +1030,7 @@ mod tests {
         std::fs::write(&path, b"plain lecture notes")?;
         assert!(!inspect(&path, "notes.pdf.LNK", false)?.issues.is_empty());
         assert!(inspect(&path, "notes.v2.pdf", false)?.issues.is_empty());
-        assert!(inspect(&path, "notes.zip", true)?.unknown_archive);
+        assert!(inspect(&path, "notes.zip", true)?.archive.limited);
         let mut zip = zip::ZipWriter::new(File::create(&path)?);
         zip.start_file(
             "course/notes.txt.cmd",
@@ -758,7 +1045,7 @@ mod tests {
             zip::write::SimpleFileOptions::default(),
         )?;
         drop(zip.finish()?);
-        assert!(inspect(&path, "lesson.zip", true)?.unknown_archive);
+        assert!(inspect(&path, "lesson.zip", true)?.archive.limited);
         let mut zip = zip::ZipWriter::new(File::create(&path)?);
         zip.start_file(
             "course/notes\u{202e}.txt",

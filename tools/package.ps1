@@ -8,12 +8,23 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 Push-Location -LiteralPath $root
 try {
-    $buildArgs = @('build', '--locked', '--release', '--bin', 'ufd', '--bin', 'ufd-boost')
-    if ($Offline) { $buildArgs += '--offline' }
-    & cargo @buildArgs
-    if ($LASTEXITCODE -ne 0) { throw 'UFD release build failed' }
-
     $hostTriple = ((rustc -vV | Select-String -Pattern '^host: ').Line -replace '^host: ', '').Trim()
+    $buildArgs = @('build', '--locked', '--release')
+    if ($Offline) { $buildArgs += '--offline' }
+    $previousInspectorHash = $env:UFD_INSPECTOR_SHA256
+    try {
+        if ($hostTriple -like '*windows*') {
+            & cargo @buildArgs --bin ufd-inspect
+            if ($LASTEXITCODE -ne 0) { throw 'UFD inspection worker build failed' }
+            $inspectorHash = (Get-FileHash -LiteralPath 'target/release/ufd-inspect.exe' -Algorithm SHA256).Hash
+            $env:UFD_INSPECTOR_SHA256 = $inspectorHash
+        }
+        & cargo @buildArgs --bin ufd --bin ufd-boost
+        if ($LASTEXITCODE -ne 0) { throw 'UFD release build failed' }
+    } finally {
+        $env:UFD_INSPECTOR_SHA256 = $previousInspectorHash
+    }
+
     $version = ((Get-Content -LiteralPath 'Cargo.toml' | Select-String -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value)
     $dist = if ($OutputDirectory) { [IO.Path]::GetFullPath($OutputDirectory, $root) } else { Join-Path $root 'dist' }
     $label = "UFD-$version-$hostTriple"
@@ -36,7 +47,12 @@ try {
     })
     foreach ($file in $desktopFiles) { Copy-Item -LiteralPath $file.FullName -Destination $package -Force }
     Copy-Item -LiteralPath "target/release/ufd$executableSuffix" -Destination (Join-Path $package "ufd-cli$executableSuffix") -Force
-    if ($executableSuffix) { Copy-Item -LiteralPath 'target/release/ufd-boost.exe' -Destination $package -Force }
+    if ($executableSuffix) {
+        Copy-Item -LiteralPath 'target/release/ufd-boost.exe','target/release/ufd-inspect.exe' -Destination $package -Force
+        if ((Get-FileHash -LiteralPath (Join-Path $package 'ufd-inspect.exe')).Hash -ne $inspectorHash) {
+            throw 'Packaged worker differs from the pinned inspection worker'
+        }
+    }
     foreach ($name in @('README.md', 'LICENSE', 'USAGE-POLICY.md')) { Copy-Item -LiteralPath $name -Destination $package -Force }
     $extension = Join-Path $package 'browser-extension'
     New-Item -ItemType Directory -Path $extension -Force | Out-Null
@@ -144,7 +160,7 @@ try {
     [IO.File]::WriteAllText((Join-Path $package 'Desktop-ThirdPartyNotices.txt'), $notices.ToString(), [Text.UTF8Encoding]::new($false))
     $sbom = [ordered]@{
         bomFormat = 'CycloneDX'; specVersion = '1.5'; version = 1
-        metadata = @{ component = @{ type = 'application'; name = 'Ultrafast Download'; version = $version } }
+        metadata = [ordered]@{ component = [ordered]@{ type = 'application'; name = 'Ultrafast Download'; version = $version } }
         components = @($components)
     }
     $utf8 = [Text.UTF8Encoding]::new($false)
@@ -155,7 +171,7 @@ try {
     $allowed = @('BUILD.txt', 'SHA256SUMS', 'LICENSE', 'README.md', 'USAGE-POLICY.md', 'sbom.cdx.json', 'Desktop-ThirdPartyNotices.txt', 'NativeParser-Notices.txt', 'Rust-ThirdPartyNotices.txt')
     $allowed += $desktopFiles.Name
     $allowed += "ufd-cli$executableSuffix"
-    if ($executableSuffix) { $allowed += 'ufd-boost.exe' }
+    if ($executableSuffix) { $allowed += @('ufd-boost.exe', 'ufd-inspect.exe') }
     $allowed += @(Get-ChildItem -LiteralPath 'browser-extension' -File | ForEach-Object { 'browser-extension/' + $_.Name })
     $allowed += $extensionLocales
     $files = $allowed | Sort-Object

@@ -1,7 +1,7 @@
 use crate::{
     DownloadRequest, MediaAction, Performance, Store,
     cancel::operation,
-    components::{executable, quiet},
+    components::{capture, executable, quiet},
     net::{Http, Traffic, checked, decoded_body, send},
     security::command,
     storage::ensure_regular_file,
@@ -177,28 +177,39 @@ pub(crate) async fn preview_manifest(
 
 pub(crate) async fn mux_manifest(
     store: &Store,
-    paths: &[PathBuf],
+    inputs: Vec<crate::security::InputGuard>,
     path: &Path,
     cancel: &CancellationToken,
 ) -> Result<()> {
+    let mut paths = Vec::with_capacity(inputs.len());
+    for input in &inputs {
+        input.check()?;
+        paths.push(input.path().to_owned());
+    }
     // A single fragmented MP4 already carries the source track offsets and edit lists.
-    if let [track] = paths
+    if let [track] = paths.as_slice()
         && crate::native_mp4::standalone_fragmented(track, cancel).await?
     {
         ensure!(!cancel.is_cancelled(), "合并已取消");
         if path.exists() {
             ensure_regular_file(path)?;
         }
+        inputs[0].check()?;
+        drop(inputs);
         tokio::fs::rename(track, path).await?;
         return Ok(());
     }
-    if crate::native_mp4::try_mux(paths, path, false, cancel).await? {
+    if crate::native_mp4::try_mux(&paths, path, false, cancel).await? {
+        for input in &inputs {
+            input.check()?;
+        }
         return Ok(());
     }
-    let ffmpeg =
-        executable(store, "ffmpeg").context("这种流媒体封装需要在设置中启用「转码与剪辑」")?;
+    let ffmpeg = executable(store, "ffmpeg")
+        .await
+        .context("这种流媒体封装需要在设置中启用「转码与剪辑」")?;
     let mut args = media_args();
-    for input in paths {
+    for input in &paths {
         add_input(&mut args, input);
     }
     if paths.len() == 2 {
@@ -209,7 +220,11 @@ pub(crate) async fn mux_manifest(
         ["-c", "copy", "-movflags", "+faststart", "-f", "mp4"],
     );
     checked_output(&mut args, path)?;
-    quiet(&ffmpeg, &args, cancel, Duration::from_secs(1200)).await
+    quiet(&ffmpeg, &args, cancel, Duration::from_secs(1200)).await?;
+    for input in &inputs {
+        input.check()?;
+    }
+    Ok(())
 }
 
 pub(crate) async fn process_local(
@@ -259,8 +274,9 @@ pub(crate) async fn process_local(
         );
         return Ok(());
     }
-    let ffmpeg =
-        executable(store, "ffmpeg").context("这种媒体处理需要在设置中启用「转码与剪辑」")?;
+    let ffmpeg = executable(store, "ffmpeg")
+        .await
+        .context("这种媒体处理需要在设置中启用「转码与剪辑」")?;
     let mut args = media_args();
     add_input(&mut args, input);
     match action {
@@ -925,23 +941,29 @@ pub fn destination_for(
 pub struct MediaPreview {
     pub scan_policy: crate::ScanPolicy,
     store: Store,
+    // The read guard must close before TempDir cleans up on Windows.
+    input: crate::security::InputGuard,
     _directory: Option<tempfile::TempDir>,
-    input: PathBuf,
-    input_stamp: (u64, std::time::SystemTime),
     pub duration: f64,
     pub partial: bool,
 }
+
+// Two permits preserve side-by-side comparisons while bounding concurrent
+// decoders across all preview windows in one core process.
+static PREVIEW_TOOLS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 
 impl MediaPreview {
     pub(crate) async fn open(
         store: Store,
         directory: Option<tempfile::TempDir>,
-        input: PathBuf,
+        input: crate::security::InputGuard,
         scan_policy: crate::ScanPolicy,
         partial: bool,
     ) -> Result<Self> {
-        let input_stamp = preview_stamp(&input)?;
-        let ffprobe = executable(&store, "ffprobe")?;
+        let _permit = PREVIEW_TOOLS.acquire().await?;
+        let ffprobe = executable(&store, "ffprobe").await?;
+        input.check()?;
+        crate::security::check_policy(&store, scan_policy)?;
         let mut process = command(&ffprobe);
         process
             .args([
@@ -956,8 +978,11 @@ impl MediaPreview {
                 "-of",
                 "default=nw=1:nk=1",
             ])
-            .arg(&input);
-        let output = tokio::time::timeout(Duration::from_secs(15), process.output()).await??;
+            .arg(input.path());
+        let output =
+            tokio::time::timeout(Duration::from_secs(15), capture(&mut process, 4096)).await??;
+        input.check()?;
+        crate::security::check_policy(&store, scan_policy)?;
         ensure!(
             output.status.success(),
             "FFprobe did not recognize this media file"
@@ -973,7 +998,6 @@ impl MediaPreview {
             store,
             _directory: directory,
             input,
-            input_stamp,
             duration,
             partial,
         })
@@ -984,15 +1008,14 @@ impl MediaPreview {
             position.is_finite() && position >= 0.0 && position <= self.duration,
             "invalid preview position"
         );
-        ensure!(
-            preview_stamp(&self.input)? == self.input_stamp,
-            "预览文件已变化，请重新打开预览"
-        );
-        let ffmpeg = executable(&self.store, "ffmpeg")?;
+        let _permit = PREVIEW_TOOLS.acquire().await?;
+        let ffmpeg = executable(&self.store, "ffmpeg").await?;
+        self.check_input()?;
         let mut process = command(&ffmpeg);
         let mut args = media_args();
+        push(&mut args, ["-threads", "1", "-filter_threads", "1"]);
         args.extend(["-ss".into(), format!("{position:.3}").into()]);
-        add_input(&mut args, &self.input);
+        add_input(&mut args, self.input.path());
         push(
             &mut args,
             [
@@ -1009,8 +1032,12 @@ impl MediaPreview {
                 "pipe:1",
             ],
         );
-        let output =
-            tokio::time::timeout(Duration::from_secs(15), process.args(args).output()).await??;
+        let output = tokio::time::timeout(
+            Duration::from_secs(15),
+            capture(process.args(args), 2 * 1024 * 1024),
+        )
+        .await??;
+        self.check_input()?;
         if !output.status.success()
             || output.stdout.is_empty()
             || output.stdout.len() >= 2 * 1024 * 1024
@@ -1025,12 +1052,19 @@ impl MediaPreview {
         Ok(output.stdout)
     }
 
+    fn check_input(&self) -> Result<()> {
+        self.input.check()?;
+        crate::security::check_policy(&self.store, self.scan_policy)
+    }
+
     pub async fn audition(&self, start: f64, end: f64, cancel: &CancellationToken) -> Result<()> {
         ensure!(
             start.is_finite() && end.is_finite() && start >= 0.0 && start < end,
             "invalid audition selection"
         );
-        let ffplay = executable(&self.store, "ffplay")?;
+        let _permit = operation(cancel, PREVIEW_TOOLS.acquire()).await??;
+        let ffplay = executable(&self.store, "ffplay").await?;
+        self.check_input()?;
         let duration = (end - start).min(12.0);
         let mut args = [
             "-hide_banner",
@@ -1051,16 +1085,10 @@ impl MediaPreview {
             format!("{start:.3}").into(),
             "-t".into(),
             format!("{duration:.3}").into(),
-            self.input.as_os_str().into(),
+            self.input.path().as_os_str().into(),
         ]);
         quiet(&ffplay, &args, cancel, Duration::from_secs(20)).await
     }
-}
-
-fn preview_stamp(path: &Path) -> Result<(u64, std::time::SystemTime)> {
-    ensure_regular_file(path)?;
-    let metadata = std::fs::metadata(path)?;
-    Ok((metadata.len(), metadata.modified()?))
 }
 
 #[cfg(test)]

@@ -1,6 +1,10 @@
 #[path = "../desktop/service.rs"]
 mod desktop_service;
 
+#[cfg(windows)]
+#[path = "../desktop/inspector.rs"]
+mod inspector;
+
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use std::{
@@ -89,6 +93,8 @@ enum Action {
         #[arg(long)]
         clear: bool,
     },
+    /// Report the inspection worker, resource limits and available local scanners without scanning.
+    Security,
     /// Locate optional helper executables.
     Components,
     /// Show media capabilities or install the verified portable media tools.
@@ -227,6 +233,7 @@ struct Get {
     sha256: Option<String>,
     #[arg(long)]
     mode: Option<Mode>,
+    /// Request a minimum safety level. Saved settings and previous requirements still apply.
     #[arg(long)]
     safety: Option<Safety>,
     #[arg(long)]
@@ -266,14 +273,18 @@ struct Get {
     allow_peer_upload: bool,
 }
 
-#[tokio::main(flavor = "multi_thread", worker_threads = 4)]
-async fn main() {
+fn main() {
     if let Some(result) = ufd_core::launch_inspection_worker() {
         if result.is_err() {
             std::process::exit(1);
         }
         return;
     }
+    run_cli();
+}
+
+#[tokio::main(flavor = "multi_thread", worker_threads = 4)]
+async fn run_cli() {
     let status = match run(Cli::parse()).await {
         Ok(status) => status,
         Err(error) => {
@@ -284,6 +295,17 @@ async fn main() {
     if status != 0 {
         std::process::exit(status);
     }
+}
+
+fn inspection_worker() -> Result<PathBuf> {
+    let this = std::env::current_exe()?;
+    // A standalone CLI remains a full inspection worker. Never start an
+    // unverified sibling, including in a partially upgraded portable folder.
+    #[cfg(windows)]
+    if let Some(worker) = inspector::packaged(&this) {
+        return Ok(worker);
+    }
+    Ok(this)
 }
 
 async fn run(cli: Cli) -> Result<i32> {
@@ -311,6 +333,17 @@ async fn run(cli: Cli) -> Result<i32> {
                 store.cache_bytes()?
             };
             println!("{size} bytes {}", if clear { "cleared" } else { "cached" });
+        }
+        Action::Security => {
+            let settings = store.settings()?;
+            let worker = inspection_worker()?;
+            json(&serde_json::json!({
+                "engine": "HyperShield-EXLite v2.0 Reinforced",
+                "worker": worker.file_name().and_then(|s| s.to_str()),
+                "settings": ufd_core::ScanPolicy::for_level(settings.security, &settings),
+                "scanner_support": ufd_core::scanner_support(),
+                "limits": ufd_core::inspection_limits(),
+            }))?;
         }
         Action::Components => json(&ufd_core::components(&store))?,
         Action::Jobs => json(&store.jobs()?)?,
@@ -352,7 +385,7 @@ async fn run(cli: Cli) -> Result<i32> {
             )?;
         }
         command => {
-            let engine = Engine::new(store)?.with_inspection_worker(std::env::current_exe()?);
+            let engine = Engine::new(store)?.with_inspection_worker(inspection_worker()?);
             match command {
                 Action::MediaSupport { install, pack } => {
                     if install {
@@ -459,40 +492,42 @@ async fn run(cli: Cli) -> Result<i32> {
 }
 
 fn configure(store: &Store, options: Settings) -> Result<()> {
-    let mut settings = store.settings()?;
     let changed = options.mode.is_some()
         || options.safety.is_some()
         || options.output_directory.is_some()
         || options.ipfs_gateway.is_some()
         || options.eset_scan.is_some()
         || options.defender_scan.is_some();
-    if let Some(mode) = options.mode {
-        settings.performance = mode.into();
+    if !changed {
+        return json(&store.settings()?);
     }
-    if let Some(safety) = options.safety {
-        settings.security = safety.into();
-    }
-    if let Some(directory) = options.output_directory {
-        settings.output_directory = Some(std::path::absolute(directory)?);
-    }
-    if let Some(url) = options.ipfs_gateway {
-        ensure!(
-            matches!(url.scheme(), "http" | "https")
-                && url.username().is_empty()
-                && url.password().is_none(),
-            "use an HTTP(S) IPFS gateway without credentials"
-        );
-        settings.ipfs_gateway = Some(url.into());
-    }
-    if let Some(enable) = options.defender_scan {
-        settings.defender_scan = enable;
-    }
-    if let Some(enable) = options.eset_scan {
-        settings.eset_scan = enable;
-    }
-    if changed {
-        store.save_settings(&settings)?;
-    }
+    let settings = store.update_settings(|settings| {
+        if let Some(mode) = options.mode {
+            settings.performance = mode.into();
+        }
+        if let Some(safety) = options.safety {
+            settings.security = safety.into();
+        }
+        if let Some(directory) = options.output_directory {
+            settings.output_directory = Some(std::path::absolute(directory)?);
+        }
+        if let Some(url) = options.ipfs_gateway {
+            ensure!(
+                matches!(url.scheme(), "http" | "https")
+                    && url.username().is_empty()
+                    && url.password().is_none(),
+                "use an HTTP(S) IPFS gateway without credentials"
+            );
+            settings.ipfs_gateway = Some(url.into());
+        }
+        if let Some(enable) = options.defender_scan {
+            settings.defender_scan = enable;
+        }
+        if let Some(enable) = options.eset_scan {
+            settings.eset_scan = enable;
+        }
+        Ok(())
+    })?;
     json(&settings)
 }
 

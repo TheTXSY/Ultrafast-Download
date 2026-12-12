@@ -7,7 +7,7 @@ description: Download authorized files with UFD's native Rust CLI. Use for GitHu
 
 Use the Rust CLI to resolve and download resources and report the result. Run the examples with the absolute path to `scripts/ufd.py` in this skill. Start with `python <launcher> status` if you need to identify the selected CLI, version, or data directory. This check does not start a download.
 
-If the CLI is missing, use a trusted UFD build. Extract the [Windows portable ZIP](https://github.com/TheTXSY/Ultrafast-Download/releases) and set `UFD_CLI` to its `ufd-cli.exe`, or put a source-built `ufd` on PATH. A skill loaded from a source checkout can also find its local portable build or `target/release/ufd`. Use `--ufd-cli PATH` for a one-call override. If Python is unavailable, run the same native arguments directly in UFD.
+If the CLI is missing, use a trusted UFD build. Extract the [release archive for your system](https://github.com/TheTXSY/Ultrafast-Download/releases) and set `UFD_CLI` to its `ufd-cli.exe` on Windows or `ufd-cli` on macOS and Linux, or put a source-built `ufd` on PATH. A skill loaded from a source checkout can also find its local portable build or `target/release/ufd`. Use `--ufd-cli PATH` for a one-call override. If Python is unavailable, run the same native arguments directly in UFD.
 
 Choose an absolute output path in the user's workspace, unless the user supplies another destination. The launcher defaults to `UFD Files` in the working directory. Use the same directory or an explicit `--data-dir` for a download, `jobs`, and `resume`.
 
@@ -35,3 +35,5 @@ Use `native get --help` and `native --help` for additional protocols, batch limi
 If UFD reports that the current usage policy needs acceptance, show it with `native policy show`. Record acceptance with `native policy accept --version VERSION` only after the user explicitly agrees in this workflow. If network permission is required, request it through the execution tool and keep the command scoped to the intended transfer.
 
 Wait for a terminal job result. Check that the returned phase is `complete` and the destination exists. If a job pauses, fails, or awaits scanning, report that phase and use the job ID for in-scope recovery. A publisher checksum supplied to UFD verifies against that publisher value. A checksum returned by UFD without an expected checksum describes the locally received file. Execution or installation is a separate action from downloading.
+
+On UFD 0.5.0 or later, use `native security` to check the configured inspection policy and scanner availability without starting a scan. For `awaiting-scan` or `quarantined`, explain the recorded reason and keep the file in place. Do not relax security settings to complete a job. If `archive_inspection.limited` is true, mention the partial check even when the file was delivered.

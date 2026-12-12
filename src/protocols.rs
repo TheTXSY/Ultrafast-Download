@@ -178,7 +178,8 @@ async fn local_copy(
     if path.exists() {
         ensure_regular_file(path)?;
     }
-    let mut source = tokio::fs::File::open(input).await?;
+    let pinned = crate::security::InputGuard::open(&input)?;
+    let mut source = tokio::fs::File::open(&input).await?;
     let length = source.metadata().await?.len();
     let limit = request.max_bytes.unwrap_or(256 * 1024 * 1024 * 1024);
     ensure!(length <= limit, "the media exceeds the import size limit");
@@ -204,6 +205,8 @@ async fn local_copy(
         }
     }
     ensure!(received == length, "local media changed during import");
+    pinned.check()?;
+    crate::security::mark_copy(&input, temporary.path())?;
     output.sync_all().await?;
     drop(output);
     ensure!(!cancel.is_cancelled(), "download paused");
@@ -233,13 +236,13 @@ async fn curl_download(
     let host = url.host_str().context("transport URL has no host")?;
     let host_check = Url::parse(&format!("http://{host}/"))?;
     validate_url(&host_check, request.allow_private)?;
-    let curl = executable(store, "curl")?;
+    let curl = executable(store, "curl").await?;
     let mut version = command(&curl);
     let output = operation(
         cancel,
         tokio::time::timeout(
             Duration::from_secs(5),
-            version.args(["--disable", "--version"]).output(),
+            crate::components::capture(version.args(["--disable", "--version"]), 64 * 1024),
         ),
     )
     .await??
@@ -462,7 +465,7 @@ async fn peer_download(
             return native_peer::download(request, path, Some(metadata), cancel, report).await;
         }
     }
-    let program = executable(store, "aria2c")?;
+    let program = executable(store, "aria2c").await?;
     let root = path.with_extension("torrent-data");
     crate::storage::create_directory(&root)?;
     let input = if request.source.scheme() == "file" {

@@ -248,6 +248,7 @@ public partial class MainWindow
         {
             var r = await core.Call("settings", changes);
             settings = r?["settings"];
+            scannerSupport = r?["scannerSupport"];
             folder = ShellPath(Str(r, "folder"));
             RefreshMotion();
             ShowStatus();
@@ -375,12 +376,17 @@ public partial class MainWindow
         var disconnect = Button(T("断开"), () => Do(DisconnectBrowser), "flat");
         disconnect.IsVisible = pairToken.Length > 0;
         var scanners = Stack(5);
-        if (OperatingSystem.IsWindows())
-        {
-            scanners.Children.Add(Toggle(T("调用本机 Microsoft Defender 检查文件"), settings?["defender_scan"]?.GetValue<bool>() == true, v => Do(() => Save(new { defender = v }))));
-            scanners.Children.Add(Toggle(T("调用本机 ESET 检查文件"), settings?["eset_scan"]?.GetValue<bool>() == true, v => Do(() => Save(new { eset = v }))));
+        scanners.Children.Add(Text("HyperShield-EXLite v2.0 Reinforced", 14, Teal, true));
+        scanners.Children.Add(Text(T("按需检查文件类型、伪装后缀和 ZIP 结构，限量抽查包内文档与媒体。未启用扫描器时，加强安全会保留文件。"), 12, Muted));
+        // A portable settings file can carry Windows choices to another OS.
+        bool useDefender = settings?["defender_scan"]?.GetValue<bool>() == true;
+        bool useEset = settings?["eset_scan"]?.GetValue<bool>() == true;
+        if (OperatingSystem.IsWindows() || useDefender)
+            scanners.Children.Add(Toggle(T("调用本机 Microsoft Defender 检查文件"), useDefender, v => Do(() => Save(new { defender = v }))));
+        if (OperatingSystem.IsWindows() || useEset)
+            scanners.Children.Add(Toggle(T("调用本机 ESET 检查文件"), useEset, v => Do(() => Save(new { eset = v }))));
+        if (OperatingSystem.IsWindows() || useDefender || useEset)
             scanners.Children.Add(Text(T("勾选后，每份文件都要通过所选扫描器。加强安全还会保留无法完整检查的压缩包。云保护遵循本机设置。"), 12, Muted));
-        }
         scanners.Children.Add(Toggle(T("允许本次会话访问本地网络"), local, v =>
         {
             local = v;
@@ -396,9 +402,11 @@ public partial class MainWindow
             Content = scanners
         };
         scannerSection.Expanded += (_, _) => Reveal(scanners, 2);
+        var scanNotice = Text("", 13, Brush.Parse("#825824"));
+        Avalonia.Automation.AutomationProperties.SetLiveSetting(scanNotice, Avalonia.Automation.AutomationLiveSetting.Polite);
         var protectionCard = Card(Stack(14, SectionTitle(T("性能与安全"), "shield"), Divider(),
             Preference(Text(T("传输模式"), 15), SegmentStrip(modes)),
-            Preference(Text(T("文件检查"), 15), SegmentStrip(protection)), scannerSection));
+            Preference(Text(T("文件检查"), 15), SegmentStrip(protection)), scanNotice, scannerSection));
         var protectionGroup = Stack(14, protectionCard);
         if (OperatingSystem.IsWindows())
         {
@@ -468,6 +476,20 @@ public partial class MainWindow
                 SelectChoice(button, selected);
             }
             storage.Text = folder;
+            bool defender = settings?["defender_scan"]?.GetValue<bool>() == true;
+            bool eset = settings?["eset_scan"]?.GetValue<bool>() == true;
+            var missing = new List<string>(2);
+            if (defender && scannerSupport?["defender"]?.GetValue<bool>() == false) missing.Add("Microsoft Defender");
+            if (eset && scannerSupport?["eset"]?.GetValue<bool>() == false) missing.Add("ESET");
+            scanNotice.Text = missing.Count > 0
+                ? T("未找到已选的 {0}。扫描完成前，文件会留在待确认。", string.Join(" / ", missing))
+                : defender && scannerSupport?["defender_running"]?.GetValue<bool>() == false
+                    ? T("Microsoft Defender 服务未运行。文件会保留在待确认，待服务可用后可重新检查。")
+                : Str(settings, "security") != "enhanced" || defender || eset ? ""
+                : OperatingSystem.IsWindows()
+                    ? T("加强安全需要本机扫描器。请在下方选择，否则文件将留在待确认。")
+                    : T("此平台暂未接入文件扫描器。加强安全会保留文件，无法完成交付。");
+            scanNotice.IsVisible = !string.IsNullOrEmpty(scanNotice.Text);
         }
         void OnSaved()
         {
