@@ -47,7 +47,7 @@ public partial class MainWindow
 
     private LiveWebControl BuildLiveWorkspace()
     {
-        var web = new LiveWebControl(Path.Combine(root, "Web Preview"), () => local);
+        var web = new LiveWebControl(Path.Combine(root, "Web Preview"), () => local) { ReducedMotion = reduceMotion };
         AutomationProperties.SetName(web, T("UFD 实时网页"));
         var address = new TextBox { PlaceholderText = T("网页地址") };
         AutomationProperties.SetName(address, T("实时网页地址"));
@@ -56,6 +56,9 @@ public partial class MainWindow
         var forward = Button(T("前进"), () => { if (web.Web?.CanGoForward == true) web.Web.GoForward(); }, "flat");
         var refresh = Button(T("刷新"), () => web.Web?.Reload(), "flat");
         var go = Button(T("打开"), () => Do(Go), "surface");
+        SetGlyph(back, "back", T("后退"));
+        SetGlyph(forward, "arrow", T("前进"));
+        SetGlyph(refresh, "refresh", T("刷新"));
         async Task Go()
         {
             var destination = WebAddress(AddressFromShare(address.Text ?? ""))
@@ -72,6 +75,11 @@ public partial class MainWindow
         var list = BusyButton(T("素材列表"), T("正在收集…"), () => ReadLiveMaterials(web), "primary");
         var save = BusyButton(T("保存框内画面"), T("正在保存…"), () => SaveLiveCrop(web), "surface");
         var close = Button(T("关闭网页"), CloseLivePage, "flat");
+        SetGlyph(close, "close", T("关闭网页"));
+        close.Classes.Add("close");
+        close.Height = 42;
+        save.Content = Row(7, Icon("crop"), Text(T("保存框内画面")));
+        list.Content = Row(7, Icon("assets", Avalonia.Media.Brushes.White), Text(T("素材列表"), 14, Avalonia.Media.Brushes.White, true));
         void Update(string? message)
         {
             if (web.Web?.Source is { } current && WebAddress(current) != null && !address.IsFocused)
@@ -88,12 +96,16 @@ public partial class MainWindow
         web.PickerLoaded += () => Do(() => SeedLivePicker(web));
         Update(null);
 
-        var bar = Columns("Auto,*,Auto", Row(1, back, forward, refresh), address, go);
-        var commands = AdaptivePair(status, Actions(save, list, close), 580);
+        var bar = Columns("Auto,*,Auto,Auto", Row(1, back, forward, refresh), address, go, close);
+        bar.ColumnSpacing = 7;
+        var note = new ScrollViewer { Content = status, MaxHeight = 50, VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center };
+        var commands = AdaptivePair(note, Actions(save, list), Language == DefaultLanguage ? 580 : 740);
         var frame = new Border { Background = Avalonia.Media.Brush.Parse("#EAF1F0"), BorderBrush = Edge,
             BorderThickness = new Thickness(1), Child = web };
-        var content = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto"), RowSpacing = 6 };
-        content.Children.Add(bar);
+        var content = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto"), RowSpacing = 10 };
+        var addressBar = Card(bar, 6);
+        addressBar.CornerRadius = new CornerRadius(14);
+        content.Children.Add(addressBar);
         Grid.SetRow(frame, 1);
         content.Children.Add(frame);
         Grid.SetRow(commands, 2);
@@ -111,6 +123,7 @@ public partial class MainWindow
             return;
         LiveHost.IsVisible = visible;
         Scroll.IsVisible = !visible;
+        SelectionTray.IsVisible = !visible && SelectionTray.Content != null;
         liveWeb?.SetBrowserVisible(visible);
     }
 

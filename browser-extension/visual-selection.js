@@ -8,6 +8,7 @@
   globalThis.ufdClosePicker?.();
   const host = document.createElement("div");
   host.style.cssText = "all:initial!important;position:fixed!important;inset:0!important;z-index:2147483647!important;pointer-events:none!important";
+  host.toggleAttribute("data-ufd-still", embedded && globalThis.ufdReducedMotion === true);
   const root = host.attachShadow({mode: "closed"});
   const style = new CSSStyleSheet();
   style.replaceSync(`
@@ -21,20 +22,24 @@
         background:#83dbcf32; box-shadow:0 0 0 1px #163a3a9c,inset 0 0 0 1px #ffffff4f;
       }
       #frame { border-color:#dbfffa; background:#8cdccc36; box-shadow:0 0 0 1px #183e40b0,0 0 0 200vmax #112d333b; }
+      #frame:not([data-size]) { background:#e4fff3; border-color:#33655c; border-radius:50%; box-shadow:0 0 0 3px #c9eee066; }
+      #frame[data-size]::after { content:attr(data-size); position:absolute; left:4px; top:4px;
+        padding:2px 7px; color:#fffef4; background:#274c47ed; border-radius:8px;
+        white-space:nowrap; font:12px/1.5 system-ui,sans-serif; font-variant-numeric:tabular-nums; }
       #area { border-style:dashed; background:transparent; box-shadow:0 0 0 1px #183e4070; }
       .outline::before { content:""; position:absolute; top:4px; right:4px; width:20px; height:20px; border-radius:50%; background:#254e4e; }
       .outline::after { content:""; position:absolute; top:9px; right:9px; width:8px; height:4px; border:solid #e1fbf6; border-width:0 0 1.5px 1.5px; transform:rotate(-45deg); }
       #dock {
         position:fixed; inset:auto 12px 16px; margin-inline:auto; width:max-content; max-width:calc(100vw - 24px);
         pointer-events:auto; box-sizing:border-box; display:flex; align-items:center; flex-wrap:wrap; justify-content:center;
-        gap:7px; padding:6px; border:1px solid #e8fbf9dc; border-radius:24px;
-        background:linear-gradient(115deg,#f9fcfaed,#e3f1f0ec 60%,#e8f1f9eb);
-        box-shadow:0 9px 30px #122f3850,inset 0 1px 0 white; backdrop-filter:blur(18px) saturate(128%);
-        color:#203d40; font:13px/1.4 "Segoe UI","Microsoft YaHei UI",system-ui,sans-serif;
+        gap:7px; padding:6px; border:1px solid #e2eee8; border-radius:25px;
+        background:#f5faf6f2; box-shadow:0 9px 30px #122f3840,inset 0 1px 0 white;
+        backdrop-filter:blur(18px) saturate(125%);
+        color:#203739; font:13px/1.4 "Segoe UI","PingFang SC","Noto Sans SC","Microsoft YaHei UI",system-ui,sans-serif;
         animation:ufd-enter 220ms cubic-bezier(.2,.75,.24,1) both;
       }
       @keyframes ufd-enter { from { opacity:0; transform:translateY(7px); } }
-      #switch { display:flex; gap:2px; border-radius:18px; padding:2px; background:#33555912; }
+      #switch { display:flex; gap:2px; border-radius:20px; padding:3px; background:#e2ece7; box-shadow:inset 0 1px 3px #20483924; }
       button {
         border:1px solid transparent; border-radius:16px; padding:0 11px; min-height:34px; font:inherit; cursor:pointer;
         color:inherit; background:transparent; touch-action:manipulation;
@@ -43,9 +48,9 @@
       button:hover { background:#ffffffa8; }
       button:active { transform:scale(.96); }
       button:focus-visible { outline:2px solid #487f83; outline-offset:1px; }
-      button[aria-pressed=true] { background:#fbffff; border-color:#c8dfdf; box-shadow:0 1px 4px #24474f18; }
-      #send { background:#295e61; color:#f6fdfc; box-shadow:inset 0 1px 0 #ffffff2b; }
-      #send:hover { background:#367075; }
+      button[aria-pressed=true] { background:#fefffc; color:#155c50; border-color:#d7e5df; box-shadow:0 1px 3px #24474f18; }
+      #send { background:#206d63; color:#f6fdfc; box-shadow:inset 0 1px 0 #ffffff2b; }
+      #send:hover { background:#2d7870; }
       #quit { padding:0; min-width:34px; font-size:21px; line-height:1; }
       #clear:disabled { opacity:.42; cursor:default; background:transparent; }
       #status { margin:0 4px; font-variant-numeric:tabular-nums; max-width:min(72vw,350px); overflow-wrap:anywhere; }
@@ -54,6 +59,12 @@
       #media[hidden] { display:none; }
       #media-title { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:15ch; margin-inline:4px; }
       @media (max-width:520px) { #status { order:-1; text-align:center; flex-basis:100%; max-width:none; } }
+      #media:not([hidden]) { animation:ufd-enter 180ms cubic-bezier(.2,.75,.24,1) both; }
+      .outline.confirmed::before { animation:ufd-confirm 200ms cubic-bezier(.16,.8,.3,1) both; }
+      @keyframes ufd-confirm { from { transform:scale(.7); } 70% { transform:scale(1.07); } }
+      :host([data-ufd-still]) *, :host([data-ufd-still]) *::before, :host([data-ufd-still]) *::after {
+        animation:none!important; transition:none!important;
+      }
       @media (prefers-reduced-motion:reduce) { *, *::before, *::after { animation:none!important; transition:none!important; } }
   `);
   root.adoptedStyleSheets = [style];
@@ -153,11 +164,11 @@
   function place(element, {x, y, width, height}) {
     Object.assign(element.style, {left: x + "px", top: y + "px", width: width + "px", height: height + "px"});
   }
-  function refresh() {
+  function refresh(confirmed) {
     scan = scanViewport();
     const outlines = scan.regions.filter(r => selected.has(r.url)).map(rect => {
       const node = document.createElement("div");
-      node.className = "outline";
+      node.className = confirmed?.has(rect.url) ? "outline confirmed" : "outline";
       place(node, rect);
       return node;
     });
@@ -181,6 +192,7 @@
   function cancelDrag() {
     drag = undefined;
     frame.hidden = true;
+    delete frame.dataset.size;
   }
   function scheduleRefresh() {
     cancelDrag();
@@ -210,17 +222,25 @@
     refresh();
     event.preventDefault();
     surface.setPointerCapture(event.pointerId);
-    drag = {x:event.clientX, y:event.clientY};
+    drag = {id:event.pointerId, x:event.clientX, y:event.clientY};
+    place(frame, {x:drag.x-4, y:drag.y-4, width:8, height:8});
+    frame.hidden = false;
   });
   surface.addEventListener("pointermove", event => {
-    if (!drag || !event.isTrusted || !event.isPrimary) return;
+    if (!drag || drag.id !== event.pointerId || !event.isTrusted || !event.isPrimary) return;
+    if (!(event.buttons & 1)) { cancelDrag(); return; }
     const box = dragged(event);
-    if (Math.max(box.width, box.height) < 5) return;
+    if (Math.max(box.width, box.height) < 5) {
+      delete frame.dataset.size;
+      place(frame, {x:drag.x-4, y:drag.y-4, width:8, height:8});
+      return;
+    }
+    frame.dataset.size = Math.round(box.width) + " × " + Math.round(box.height);
     place(frame, box);
     frame.hidden = false;
   });
   surface.addEventListener("pointerup", event => {
-    if (!drag || !event.isTrusted || !event.isPrimary) return;
+    if (!drag || drag.id !== event.pointerId || !event.isTrusted || !event.isPrimary) return;
     const box = dragged(event);
     const click = Math.max(box.width, box.height) < 5;
     if (!click && box.width >= 5 && box.height >= 5)
@@ -229,7 +249,8 @@
       ? scan.regions.filter(r => contains(r, event.clientX, event.clientY)).reduce((best, r) => !best || r.width*r.height < best.width*best.height ? r : best, null)
       : scan.regions.filter(r => overlaps(r, box));
     let full = false;
-    for (const url of new Set((click ? (hits ? [hits] : []) : hits).map(r => r.url))) {
+    const affected = new Set((click ? (hits ? [hits] : []) : hits).map(r => r.url));
+    for (const url of affected) {
       if (selected.has(url)) {
         if (click) {
           selected.delete(url);
@@ -244,11 +265,21 @@
       } else full = true;
     }
     cancelDrag();
-    refresh();
+    refresh(affected);
     report(full ? tr("selectionLimit", "已选满 {0} 项", limit) : undefined);
   });
-  surface.addEventListener("lostpointercapture", cancelDrag);
-  surface.addEventListener("pointercancel", cancelDrag);
+  // WebView2 can release mouse capture between the press and the first move
+  // even while the pointer stays over the full-viewport selection surface.
+  surface.addEventListener("lostpointercapture", event => {
+    if (drag?.id === event.pointerId && event.pointerType !== "mouse") cancelDrag();
+  });
+  surface.addEventListener("pointerleave", event => {
+    if (drag?.id === event.pointerId && !surface.hasPointerCapture(event.pointerId)) cancelDrag();
+  });
+  surface.addEventListener("pointercancel", event => {
+    if (drag?.id === event.pointerId) cancelDrag();
+  });
+  window.addEventListener("blur", cancelDrag, options);
   window.addEventListener("scroll", scheduleRefresh, {...options, capture:true, passive:true});
   window.addEventListener("resize", scheduleRefresh, options);
   window.addEventListener("keydown", event => {
@@ -308,6 +339,7 @@
         refresh();
         report();
       },
+      setReducedMotion(value) { host.toggleAttribute("data-ufd-still", value === true); },
       setVisible(visible) {
         if (visible) host.style.removeProperty("visibility");
         else host.style.setProperty("visibility", "hidden", "important");

@@ -5,19 +5,52 @@
 <title data-i18n="sendToUfd"></title>
 <link rel="stylesheet" href="popup.css">
 <main>
-  <h1 data-i18n="popupTitle"></h1>
-  <label for="link" data-i18n="link"></label>
-  <input id="link" type="url" autocomplete="off" spellcheck="false" data-placeholder="linkPlaceholder">
-  <button id="download" type="button" data-i18n="downloadWithUfd"></button>
-  <details id="pairing"><summary data-i18n="pairing"></summary>
-  <label for="token" data-i18n="pairingCode"></label>
-  <input id="token" type="password" autocomplete="off" spellcheck="false" data-placeholder="copyFromSettings">
-  <button id="pair" class="secondary" type="button" data-i18n="savePairingCode"></button></details>
-  <button class="secondary" id="visual" type="button" data-i18n="selectOnPage"></button>
-  <button class="secondary" id="scan" type="button" data-i18n="scanPage"></button>
-  <button class="secondary" id="snapshot" type="button" data-i18n="saveOffline"></button>
-  <button class="secondary" id="send" type="button" data-i18n="importLink"></button>
+  <header>
+    <img src="gauge.png" width="32" height="32" alt="">
+    <h1 data-i18n="popupTitle"></h1>
+    <svg class="engraving" viewBox="0 0 116 40" aria-hidden="true">
+      <path d="M0 27C29 25 34 8 58 16S91 32 116 8 M0 28C32 24 34 11 58 17S91 30 116 10
+               M0 29C33 24 34 14 58 18S91 28 116 12 M0 30C33 24 34 17 58 19S91 26 116 14
+               M0 31C33 24 34 20 58 20S91 24 116 16 M0 32C33 24 34 23 58 21S91 22 116 18
+               M0 33C33 24 34 26 58 22S91 20 116 20 M0 34C33 24 34 29 58 23S91 18 116 22"/>
+      <path d="M0 20C23 17 45 36 64 25S93 4 116 18 M0 18C23 17 45 34 64 24S93 7 116 19
+               M0 16C23 17 45 32 64 23S93 10 116 20 M0 14C23 17 45 30 64 22S93 13 116 21"/>
+    </svg>
+  </header>
   <p id="status" role="status"></p>
+  <details id="pairing">
+    <summary>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2Q7 5 4 5V10C4 16 7 19 12 22C17 19 20 16 20 10V5Q17 5 12 2Z M8 12L11 15L16 9"/></svg>
+      <span data-i18n="pairing"></span>
+    </summary>
+    <div>
+      <label for="token" data-i18n="pairingCode"></label>
+      <input id="token" type="password" autocomplete="off" spellcheck="false" data-placeholder="copyFromSettings">
+      <button id="pair" class="secondary" type="button" data-i18n="savePairingCode"></button>
+    </div>
+  </details>
+  <section class="composer">
+    <label for="link" data-i18n="link"></label>
+    <input id="link" type="url" autocomplete="off" spellcheck="false" data-placeholder="linkPlaceholder">
+    <div class="actions">
+      <button id="download" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3V15 M7 10L12 15L17 10 M3 15V18Q3 21 6 21H18Q21 21 21 18V15"/></svg><span data-i18n="downloadWithUfd"></span></button>
+      <button class="secondary" id="send" type="button" data-i18n="importLink"></button>
+    </div>
+  </section>
+  <section class="page">
+    <button id="visual" type="button">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9V5Q3 3 5 3H9 M15 3H19Q21 3 21 5V9 M3 15V19Q3 21 5 21H9 M15 21H19Q21 21 21 19V15 M8 8L18 12L14 14L12 18Z"/></svg>
+      <span data-i18n="selectOnPage"></span>
+    </button>
+    <button id="scan" type="button">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 7L12 2L22 7L12 12Z M2 12L12 17L22 12 M2 17L12 22L22 17"/></svg>
+      <span data-i18n="scanPage"></span>
+    </button>
+    <button id="snapshot" type="button">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6Q3 4 5 4H19Q21 4 21 6V18Q21 20 19 20H5Q3 20 3 18Z M3 9H21 M12 11V17 M9 14L12 17L15 14"/></svg>
+      <span data-i18n="saveOffline"></span>
+    </button>
+  </section>
 </main>
 <script src="bridge-client.js"></script>
 <script src="page-assets.js"></script>

@@ -15,14 +15,16 @@ public partial class MainWindow
     private int settingsSection, collectSection;
     private Control Sections((string Name, string Icon, Func<Control> Content)[] sections, int current, Action<int> remember)
     {
-        var strip = Actions();
+        var strip = new Grid { ColumnSpacing = 4, RowSpacing = 4 };
         var panel = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch };
         var buttons = new List<Button>();
+        var symbols = new List<Control>();
         int displayed = -1;
         void Select(int index)
         {
             if (displayed == index)
                 return;
+            int direction = Math.Sign(index - displayed);
             displayed = index;
             remember(index);
             for (int j = 0; j < buttons.Count; j++)
@@ -31,18 +33,63 @@ public partial class MainWindow
             }
             panel.Content = null;
             panel.Content = sections[index].Content();
-            Reveal(panel, 3);
+            Reveal(panel, 8 * direction, horizontal: strip.ColumnDefinitions.Count > 1);
         }
         foreach (var (index, item) in sections.Index())
         {
             var b = Button(item.Name, () => Select(index), "choice");
-            b.Margin = new Thickness(0, 2, 4, 2);
-            b.Content = Row(8, Icon(item.Icon, Teal, 15), Text(item.Name, 14, Ink));
+            b.HorizontalAlignment = HorizontalAlignment.Stretch;
+            b.MinHeight = 42;
+            var symbol = Icon(item.Icon, Teal, 18);
+            symbols.Add(symbol);
+            b.Content = Row(9, symbol, Text(item.Name, 14, Ink));
             buttons.Add(b);
             strip.Children.Add(b);
         }
         Select(current);
-        return Stack(12, strip, panel);
+        var rail = new Border
+        {
+            Child = strip, Classes = { "inset" }, Padding = new Thickness(6),
+            HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top
+        };
+        var layout = Columns("Auto,*", rail, panel);
+        layout.ColumnSpacing = 18;
+        layout.RowDefinitions = new RowDefinitions("Auto,Auto");
+        layout.SizeChanged += (_, e) =>
+        {
+            bool wide = e.NewSize.Width >= 900;
+            double room = e.NewSize.Width - rail.Padding.Left - rail.Padding.Right;
+            bool twoRows = buttons.Count > 2 && room < (Language == DefaultLanguage ? 555 : 820);
+            int columns = wide ? 1 : twoRows ? 2 : buttons.Count;
+            double itemWidth = (room - strip.ColumnSpacing * (columns - 1)) / columns;
+            bool textOnly = !wide && sections.Length > 2 && Language != DefaultLanguage && itemWidth < 240;
+            foreach (var (i, button) in buttons.Index())
+            {
+                symbols[i].IsVisible = !textOnly;
+                button.Padding = textOnly ? new Thickness(7, 6) : new Thickness(12, 6);
+            }
+            if (strip.ColumnDefinitions.Count == columns)
+                return;
+            // Distribute rounding in the grid. A wrapping strip can mistakenly
+            // send its last button to another line at fractional display scales.
+            int rows = (buttons.Count + columns - 1) / columns;
+            strip.ColumnDefinitions = new ColumnDefinitions(string.Join(',', Enumerable.Repeat("*", columns)));
+            strip.RowDefinitions = new RowDefinitions(string.Join(',', Enumerable.Repeat("Auto", rows)));
+            rail.HorizontalAlignment = wide ? HorizontalAlignment.Left : HorizontalAlignment.Stretch;
+            foreach (var (i, button) in buttons.Index())
+            {
+                Grid.SetRow(button, i / columns);
+                Grid.SetColumn(button, i % columns);
+                Grid.SetColumnSpan(button, i == buttons.Count - 1 ? columns - i % columns : 1);
+                button.MinWidth = wide ? 156 : 0;
+                button.HorizontalContentAlignment = wide ? HorizontalAlignment.Left : HorizontalAlignment.Center;
+            }
+            layout.ColumnDefinitions = new ColumnDefinitions(wide ? "Auto,*" : "*");
+            layout.RowSpacing = wide ? 0 : 10;
+            Grid.SetColumn(panel, wide ? 1 : 0);
+            Grid.SetRow(panel, wide ? 0 : 1);
+        };
+        return layout;
     }
     private Button BusyButton(string label, string pending, Func<Task> operation, string? style = null)
     {
@@ -51,6 +98,7 @@ public partial class MainWindow
         {
             if (!b.IsEnabled)
                 return;
+            var normal = b.Content;
             b.IsEnabled = false;
             b.Content = Waiting(pending, style == "primary");
             try
@@ -58,17 +106,30 @@ public partial class MainWindow
                 await operation();
             }
             catch (Exception e) { Alert(e.Message); }
-            finally { b.Content = label; b.IsEnabled = true; }
+            finally { b.Content = normal; b.IsEnabled = true; }
         };
         return b;
     }
     private Control BuildCollect()
     {
+        string[] BatchLinks() => (batchText.Text ?? "").Split(['\r', '\n'],
+            StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Distinct().ToArray();
+        var tally = Text("", 13, Muted);
+        void CountLinks()
+        {
+            int count = BatchLinks().Length;
+            tally.Text = T("{0} / 128 个链接", count);
+            tally.Foreground = count > 128 ? Brush.Parse("#995028") : Muted;
+        }
+        CountLinks();
+        batchText.TextChanged += (_, _) => CountLinks();
+        Avalonia.Automation.AutomationProperties.SetName(batchText, T("每行粘贴一个链接"));
+        Avalonia.Automation.AutomationProperties.SetName(siteUrl, T("站点入口链接"));
         var batch = BusyButton(T("识别批量链接"), T("正在识别…"), async () =>
         {
             if (crawling)
                 return;
-            var links = (batchText.Text ?? "").Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Distinct().ToArray();
+            var links = BatchLinks();
             if (links.Length is 0 or > 128 || links.Any(s => !Uri.TryCreate(s, UriKind.Absolute, out var u) || u.IsFile))
                 throw new IOException(T("请填写 1 到 128 个完整链接，每行一个。"));
             var generation = ++lookup;
@@ -113,9 +174,12 @@ public partial class MainWindow
         }, "primary");
         var pageCount = new NumericUpDown { Minimum = 1, Maximum = 2048, Value = pages, Width = 110 };
         var depthCount = new NumericUpDown { Minimum = 0, Maximum = 10, Value = depth, Width = 110 };
+        Avalonia.Automation.AutomationProperties.SetName(pageCount, T("最多页面"));
+        Avalonia.Automation.AutomationProperties.SetName(depthCount, T("链接深度"));
         pageCount.ValueChanged += (_, _) => pages = (int)(pageCount.Value ?? 24);
         depthCount.ValueChanged += (_, _) => depth = (int)(depthCount.Value ?? 2);
         var status = Text("", 13, Teal);
+        status.IsVisible = false;
         async Task Collect(string op)
         {
             if (crawling)
@@ -128,6 +192,7 @@ public partial class MainWindow
             var generation = ++lookup;
             crawling = true;
             status.Text = T("正在查找站点资源…");
+            status.IsVisible = true;
             try
             {
                 var r = await core.Call(op, new
@@ -152,22 +217,29 @@ public partial class MainWindow
                     SetDiscovery(r, uri.AbsoluteUri);
                 }
             }
-            finally { crawling = false; status.Text = ""; }
+            finally { crawling = false; status.IsVisible = false; }
         }
-        var batchCard = Card(Stack(12, Text(T("从链接列表识别素材"), 20, Ink, true), batchText, batch));
-        var siteCard = Card(Stack(12, Text(T("从站点查找资源"), 20, Ink, true), siteUrl,
-            Columns("*,Auto", new Expander
-            {
-                Classes = { "disclosure" },
-                Header = T("采集范围与其他方式"),
-                HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                Content = Stack(8, Actions(Text(T("最多页面")), pageCount, Text(T("链接深度")), depthCount), Actions(
-                    BusyButton(T("保存离线镜像"), T("正在保存…"), () => Collect("mirror")),
-                    BusyButton(T("列出 WebDAV 文件"), T("正在读取…"), () => Collect("dav"))))
-            },
-                BusyButton(T("查找资源"), T("正在查找…"), () => Collect("crawl"), "primary")), status));
-        return Stack(10, Header(T("网站与批量"), T("一次整理多个链接，或从同一站点查找素材。")),
-            Sections([(T("批量链接"), "batch", () => batchCard), (T("站点采集"), "link", () => siteCard)], collectSection, i => collectSection = i));
+        var batchTitle = SectionTitle(T("从链接列表识别素材"), "link");
+        var batchCard = Card(Stack(16, batchTitle, batchText,
+            Columns("*,Auto", tally, batch)));
+        var search = BusyButton(T("查找资源"), T("正在查找…"), () => Collect("crawl"), "primary");
+        var bounds = new Expander
+        {
+            Classes = { "disclosure" },
+            Header = T("采集范围与其他方式"),
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Content = Stack(14,
+                Actions(Row(10, Text(T("最多页面")), pageCount), Row(10, Text(T("链接深度")), depthCount)),
+                Divider(), Actions(BusyButton(T("保存离线镜像"), T("正在保存…"), () => Collect("mirror"), "surface"),
+                    BusyButton(T("列出 WebDAV 文件"), T("正在读取…"), () => Collect("dav"), "surface")))
+        };
+        var siteCard = Card(Stack(16, SectionTitle(T("从站点查找资源"), "globe"),
+            AdaptivePair(siteUrl, search, Language == DefaultLanguage ? 380 : 515), bounds, status));
+        var intro = Header(T("网站与批量"), T("一次整理多个链接，或从同一站点查找素材。"));
+        var view = Stack(16, intro,
+            Sections([(T("批量链接"), "batch", () => batchCard), (T("站点采集"), "globe", () => siteCard)], collectSection, i => collectSection = i));
+        FitHeight(view, compact => intro.IsVisible = batchTitle.IsVisible = !compact);
+        return view;
     }
     private async Task Save(object changes)
     {
@@ -191,7 +263,7 @@ public partial class MainWindow
     }
     private static CheckBox Toggle(string title, bool value, Action<bool> change)
     {
-        var c = new CheckBox { Content = Text(title), IsChecked = value, Classes = { "surface" } };
+        var c = new CheckBox { Content = Text(title), IsChecked = value, Classes = { "setting" } };
         Avalonia.Automation.AutomationProperties.SetName(c, title);
         c.IsCheckedChanged += (_, _) => change(c.IsChecked == true);
         return c;
@@ -205,7 +277,7 @@ public partial class MainWindow
     }
     private Control LanguageChooser(string selected, Func<string, Task> change, bool restartRequired = false)
     {
-        var choices = Actions();
+        var choices = new WrapPanel { ItemSpacing = 1, LineSpacing = 2 };
         var buttons = new List<(string Code, Button Button)>();
         var hint = Text("", 13, Muted);
         Avalonia.Automation.AutomationProperties.SetLiveSetting(hint, Avalonia.Automation.AutomationLiveSetting.Polite);
@@ -237,18 +309,20 @@ public partial class MainWindow
             choices.Children.Add(button);
         }
         Reflect();
-        var view = Stack(8, Text(T("界面语言"), 19, Ink, true), choices);
+        var view = Stack(6, SectionTitle(T("界面语言"), "language"));
         if (restartRequired)
             view.Children.Add(hint);
-        return view;
+        view.VerticalAlignment = VerticalAlignment.Center;
+        return Preference(view, SegmentStrip(choices), Language == DefaultLanguage ? 530 : 615);
     }
 
     private Control BuildSettings()
     {
         var saved = Text("", 13, Teal);
-        saved.MinHeight = 18;
+        saved.TextWrapping = TextWrapping.NoWrap;
+        saved.TextTrimming = TextTrimming.CharacterEllipsis;
         Avalonia.Automation.AutomationProperties.SetLiveSetting(saved, Avalonia.Automation.AutomationLiveSetting.Polite);
-        var modes = Actions();
+        var modes = new WrapPanel { ItemSpacing = 1, LineSpacing = 2 };
         var switches = new List<(Button Button, string Field, string Value)>();
         void Choice(WrapPanel panel, string field, string key, string name, Func<Task> save)
         {
@@ -267,18 +341,18 @@ public partial class MainWindow
                     if (saved.Text == T("正在保存设置…")) saved.Text = "";
                 }
             };
-            button.MinWidth = 92;
-            button.Margin = new Thickness(0, 3, 7, 3);
+            button.MinWidth = field == "performance" ? 94 : 142;
             switches.Add((button, field, key));
             panel.Children.Add(button);
         }
         foreach (var (key, name) in new[] { ("lite", "Lite"), ("balanced", "Balanced"), ("ultra-fast", "UltraFast") })
             Choice(modes, "performance", key, name, () => Save(new { performance = key }));
-        var protection = Actions();
+        var protection = new WrapPanel { ItemSpacing = 1, LineSpacing = 2 };
         foreach (var (key, name) in new[] { ("standard", T("默认安全")), ("enhanced", T("加强安全")) })
             Choice(protection, "security", key, name, () => Save(new { security = key }));
         var storage = Text(folder, 13, Muted);
         var parts = Text("", 13, Muted);
+        parts.IsVisible = false;
         var pairing = Text(pairToken.Length > 0 ? T("已配对等待浏览器连接") : T("浏览器可将当前页的素材发送到桌面。"), 13, Muted);
         var pair = Button(pairToken.Length == 0 ? T("开始本机配对") : T("复制配对码"), () => Do(async () =>
         {
@@ -322,28 +396,55 @@ public partial class MainWindow
             Content = scanners
         };
         scannerSection.Expanded += (_, _) => Reveal(scanners, 2);
-        var protectionCard = Card(Stack(9, Text(T("性能与安全"), 19, Ink, true), Columns("90,*", Text(T("传输模式"), 14, Muted), modes),
-            Columns("90,*", Text(T("文件检查"), 14, Muted), protection), scannerSection));
-        var appearance = Stack(12,
-            Card(LanguageChooser(NormalizeLanguage(Str(settings, "interface_language")),
-                code => Save(new { interface_language = code }), restartRequired: true)),
-            Card(Stack(6, Text(T("界面动效"), 19, Ink, true),
-                Toggle(T("减少动态效果"), settings?["reduced_motion"]?.GetValue<bool>() == true, v => Do(() => Save(new { reduced_motion = v }))),
-                Text(OperatingSystem.IsWindows() ? T("Windows 关闭动画时，UFD 也会自动减少动效。") : T("开启后，切换页面和操作反馈会直接显示。"), 13, Muted))),
-            Card(Stack(8, Text(T("保存位置"), 19, Ink, true), storage, Actions(Button(T("选择目录"), () => Do(async () => { if (await PickFolder() is { } f) await Save(new { folder = f }); })),
-                Button(T("打开 UFD Files"), () => Do(() => OpenFolder(root))), BusyButton(T("清理缓存"), T("清理中…"), async () => Alert(T("已清理 ") + Bytes((await core.Call("cache", new { clear = true }))!.GetValue<double>()), false))))));
-        var integrations = Stack(12,
-            Card(Stack(8, Text(T("浏览器连接"), 19, Ink, true), pairing, Actions(pair, disconnect, Button(T("打开浏览器扩展目录"), () => Do(() => OpenFolder(Path.Combine(AppContext.BaseDirectory, "browser-extension"))), "flat")))),
-            Card(Stack(8, Text(T("媒体支持"), 19, Ink, true), Text(T("网页素材识别与兼容 MP4 分轨合并已内置。"), 13, Muted), MediaInstallPanel(), AutoSupportToggle(), MediaInstallPanel("processing"),
-                Actions(Button(T("检查本机组件"), () => Do(async () =>
-                {
-                    var result = await core.Call("components");
-                    parts.Text = string.Join("\n", (result?.AsArray() ?? []).Select(c => Str(c, "name") + "    " + (c?["path"] == null ? T("待安装") : T("已找到"))));
-                })),
-                    Button(T("组件来源"), () => OpenWeb("https://github.com/yt-dlp/yt-dlp/releases"), "flat")), parts)));
-        var power = OperatingSystem.IsWindows() ? Card(Stack(8, Text(T("临时电源策略"), 19, Ink, true), Text(T("Windows 会为此操作请求管理员授权。"), 13, Muted),
-                Actions(Button(T("启用 2 分钟"), () => Do(() => core.Call("power"))), Button(T("恢复原计划"), () => Do(() => core.Call("power", new { restore = true })))))) : new Border();
-        var protectionGroup = Stack(12, protectionCard, power);
+        var protectionCard = Card(Stack(14, SectionTitle(T("性能与安全"), "shield"), Divider(),
+            Preference(Text(T("传输模式"), 15), SegmentStrip(modes)),
+            Preference(Text(T("文件检查"), 15), SegmentStrip(protection)), scannerSection));
+        var protectionGroup = Stack(14, protectionCard);
+        if (OperatingSystem.IsWindows())
+        {
+            var power = Stack(7, SectionTitle(T("临时电源策略"), "power"),
+                Text(T("Windows 会为此操作请求管理员授权。"), 13, Muted));
+            var powerActions = Actions(Button(T("启用 2 分钟"), () => Do(() => core.Call("power")), "task"),
+                Button(T("恢复原计划"), () => Do(() => core.Call("power", new { restore = true })), "flat"));
+            protectionGroup.Children.Add(Card(Preference(power, powerActions, Language == DefaultLanguage ? 555 : 740)));
+        }
+        var language = LanguageChooser(NormalizeLanguage(Str(settings, "interface_language")),
+            code => Save(new { interface_language = code }), restartRequired: true);
+        var motion = Toggle(T("减少动态效果"), settings?["reduced_motion"]?.GetValue<bool>() == true,
+            v => Do(() => Save(new { reduced_motion = v })));
+        var motionHint = Text(OperatingSystem.IsWindows() ? T("Windows 关闭动画时，UFD 也会自动减少动效。")
+            : T("开启后，切换页面和操作反馈会直接显示。"), 13, Muted);
+        motion.Content = Stack(3, Text(T("减少动态效果"), 15), motionHint);
+        motion.Margin = new Thickness(-10, 0);
+        var changeFolder = Button(T("选择目录"), () => Do(async () =>
+        {
+            if (await PickFolder() is { } f)
+                await Save(new { folder = f });
+        }), "task");
+        var folderActions = Actions(
+            Button(T("打开 UFD Files"), () => Do(() => OpenFolder(root)), "surface"),
+            BusyButton(T("清理缓存"), T("清理中…"), async () =>
+                Alert(T("已清理 ") + Bytes((await core.Call("cache", new { clear = true }))!.GetValue<double>()), false), "flat"));
+        var appearance = Stack(14, Card(Stack(15, language, Divider(), motion)),
+            Card(Stack(14, Preference(Stack(7, SectionTitle(T("保存位置"), "folder"), storage), changeFolder, 390),
+                Divider(), folderActions)));
+
+        var connection = Card(Stack(10, SectionTitle(T("浏览器连接"), "globe"), pairing,
+            Actions(pair, disconnect, Button(T("打开浏览器扩展目录"), () =>
+                Do(() => OpenFolder(Path.Combine(AppContext.BaseDirectory, "browser-extension"))), "flat"))));
+        var checkParts = BusyButton(T("检查本机组件"), T("正在检查…"), async () =>
+        {
+            var result = await core.Call("components");
+            parts.Text = string.Join("\n", (result?.AsArray() ?? []).Select(c => Str(c, "name") + "    " + (c?["path"] == null ? T("待安装") : T("已找到"))));
+            parts.IsVisible = !string.IsNullOrEmpty(parts.Text);
+            if (parts.IsVisible)
+                Reveal(parts, 4);
+        }, "surface");
+        var media = Card(Stack(12, SectionTitle(T("媒体支持"), "video"),
+            Text(T("网页素材识别与兼容 MP4 分轨合并已内置。"), 13, Muted), Divider(), MediaInstallPanel(),
+            AutoSupportToggle(), MediaInstallPanel("processing"), Divider(),
+            Actions(checkParts, Button(T("组件来源"), () => OpenWeb("https://github.com/yt-dlp/yt-dlp/releases"), "flat")), parts));
+        var integrations = Stack(14, connection, media);
         var sections = new List<(string Name, string Icon, Func<Control> Content)>
         {
             (T("传输与安全"), "settings", () => protectionGroup), (T("外观与存储"), "folder", () => appearance),
@@ -351,8 +452,14 @@ public partial class MainWindow
         };
         if (RtxPlatform)
             sections.Add((T("高级设置"), "pulse", NvidiaDefaults));
-        var view = Stack(10, Header(T("设置"), T("调整当前设备的传输偏好、界面和组件。")),
-            saved, Sections(sections.ToArray(), settingsSection, i => settingsSection = i));
+        var caption = Text(T("调整当前设备的传输偏好、界面和组件。"), 14, Muted);
+        var view = Stack(16, PageHeading(T("设置"), caption, saved),
+            Sections(sections.ToArray(), settingsSection, i => settingsSection = i));
+        FitHeight(view, compact =>
+        {
+            caption.IsVisible = !compact;
+            view.Spacing = compact ? 8 : 16;
+        });
         void ReflectSettings()
         {
             foreach (var (button, field, value) in switches)
@@ -366,7 +473,7 @@ public partial class MainWindow
         {
             ReflectSettings();
             saved.Text = T("设置已保存");
-            Reveal(saved, 0);
+            Reveal(saved, 5);
         }
         ReflectSettings();
         view.AttachedToVisualTree += (_, _) => SettingsSaved += OnSaved;

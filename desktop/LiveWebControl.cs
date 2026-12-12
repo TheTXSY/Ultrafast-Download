@@ -51,6 +51,7 @@ internal sealed class LiveWebControl : NativeControlHost
     }
 
     public CoreWebView2? Web => controller?.CoreWebView2;
+    public bool ReducedMotion { get; set; }
     public bool PickerReady => world != 0;
     public event Action<string?>? Changed;
     public event Action? PickerLoaded;
@@ -194,10 +195,15 @@ internal sealed class LiveWebControl : NativeControlHost
                     JsonSerializer.Serialize(new { frameId, worldName = "UFD materials" })))!["executionContextId"]!.GetValue<int>();
                 if (ticket != revision || disposed)
                     return;
-                await Evaluate(web, context, pickerCode);
+                bool initialMotion = ReducedMotion;
+                await Evaluate(web, context, $"globalThis.ufdReducedMotion = {(initialMotion ? "true" : "false")};\n{pickerCode}");
                 if (ticket == revision && !disposed)
                 {
                     world = context;
+                    if (initialMotion != ReducedMotion)
+                        await SyncMotionAsync();
+                    if (ticket != revision || disposed)
+                        return;
                     Changed?.Invoke(T("网页已打开"));
                     PickerLoaded?.Invoke();
                 }
@@ -214,6 +220,23 @@ internal sealed class LiveWebControl : NativeControlHost
             world = 0;
             Changed?.Invoke(T("网页进程已停止，可刷新或关闭预览后重试。"));
         };
+    }
+
+    public async Task SyncMotionAsync()
+    {
+        var web = Web;
+        var context = world;
+        if (web == null || context == 0)
+            return;
+        int ticket = revision;
+        try
+        {
+            await Evaluate(web, context, $"globalThis.ufdLivePicker.setReducedMotion({(ReducedMotion ? "true" : "false")})");
+        }
+        catch (Exception) when (disposed || ticket != revision || context != world)
+        {
+            // The replacement document receives the latest preference before its toolbar is created.
+        }
     }
 
     public async Task<JsonNode?> PickerAsync(string call)

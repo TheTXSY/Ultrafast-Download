@@ -1,83 +1,153 @@
-<Application xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" x:Class="Ufd.Desktop.App">
+<Application xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="using:Ufd.Desktop" x:Class="Ufd.Desktop.App">
   <Application.Resources>
-    <SolidColorBrush x:Key="Ink">#172F32</SolidColorBrush>
-    <SolidColorBrush x:Key="Muted">#546E70</SolidColorBrush>
-    <SolidColorBrush x:Key="Line">#DCE5E3</SolidColorBrush>
-    <SolidColorBrush x:Key="Accent">#22675F</SolidColorBrush>
+    <SolidColorBrush x:Key="Ink">#203739</SolidColorBrush>
+    <SolidColorBrush x:Key="Muted">#58706F</SolidColorBrush>
+    <SolidColorBrush x:Key="Line">#D7E3DD</SolidColorBrush>
+    <SolidColorBrush x:Key="Accent">#206D63</SolidColorBrush>
+    <SolidColorBrush x:Key="Porcelain">#FEFFFC</SolidColorBrush>
+    <SolidColorBrush x:Key="Clay">#F3F6F2</SolidColorBrush>
+    <SolidColorBrush x:Key="Recess">#E6EEEA</SolidColorBrush>
+    <SolidColorBrush x:Key="Celadon">#236B60</SolidColorBrush>
+    <SolidColorBrush x:Key="SelectedGlaze">#D9EEE6</SolidColorBrush>
+    <Template x:Key="FocusRim">
+      <Border CornerRadius="10" BorderThickness="2" BorderBrush="#206D63" IsHitTestVisible="False">
+        <Border CornerRadius="8" BorderThickness="1" BorderBrush="#FEFFFC"/>
+      </Border>
+    </Template>
+    <ImageBrush x:Key="GlazeGrain" Source="/Assets/celadon.png" TileMode="Tile"
+                SourceRect="0,0,128,128" DestinationRect="0,0,128,128" Stretch="None"/>
   </Application.Resources>
   <Application.Styles>
     <FluentTheme><FluentTheme.Palettes><ColorPaletteResources x:Key="Light" Accent="#34786B"/></FluentTheme.Palettes></FluentTheme>
-    <Style Selector="Window"><Setter Property="Background" Value="#F7F8F5"/><Setter Property="Foreground" Value="{StaticResource Ink}"/><Setter Property="FontFamily" Value="Segoe UI, Microsoft YaHei UI, PingFang SC, Noto Sans CJK SC, sans-serif"/><Setter Property="FontSize" Value="14"/></Style>
+    <Style Selector="Window">
+      <Setter Property="Background" Value="{StaticResource Clay}"/>
+      <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+      <Setter Property="FontFamily" Value="Segoe UI Variable Text, Segoe UI, Noto Sans SC, PingFang SC, Noto Sans CJK SC, Microsoft YaHei UI, sans-serif"/>
+      <Setter Property="FontSize" Value="14"/>
+    </Style>
+    <Style Selector="local|PressGlaze"><Setter Property="Opacity" Value="0"/></Style>
+    <Style Selector="Window.motion local|PressGlaze"><Setter Property="Opacity" Value="1"/></Style>
     <Style Selector="Button">
-      <Setter Property="Cursor" Value="Hand"/><Setter Property="CornerRadius" Value="9"/>
-      <Setter Property="Background" Value="#F6F9F7"/><Setter Property="Foreground" Value="{StaticResource Ink}"/>
+      <Setter Property="Cursor" Value="Hand"/><Setter Property="CornerRadius" Value="10"/>
+      <Setter Property="Background" Value="{StaticResource Porcelain}"/><Setter Property="Foreground" Value="{StaticResource Ink}"/>
       <Setter Property="BorderBrush" Value="{StaticResource Line}"/><Setter Property="BorderThickness" Value="1"/>
-      <Setter Property="Padding" Value="13,8"/><Setter Property="HorizontalContentAlignment" Value="Center"/>
+      <Setter Property="Padding" Value="15,8"/><Setter Property="HorizontalContentAlignment" Value="Center"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
+    </Style>
+    <Style Selector="Button.action, CheckBox.surface">
+      <Setter Property="FocusAdorner" Value="{StaticResource FocusRim}"/>
     </Style>
     <Style Selector="Button.action:not(.nav)">
       <Setter Property="Template">
         <ControlTemplate>
           <Border Background="Transparent">
-            <ContentPresenter Name="PART_ContentPresenter" Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
-              Padding="{TemplateBinding Padding}" CornerRadius="{TemplateBinding CornerRadius}" Background="{TemplateBinding Background}"
-              BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" Foreground="{TemplateBinding Foreground}"
-              HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"/>
+            <Grid>
+              <Border Name="Relief" CornerRadius="{TemplateBinding CornerRadius}">
+                <ContentPresenter Name="PART_ContentPresenter" Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
+                  Padding="{TemplateBinding Padding}" CornerRadius="{TemplateBinding CornerRadius}" Background="{TemplateBinding Background}"
+                  BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" Foreground="{TemplateBinding Foreground}"
+                  HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"/>
+              </Border>
+              <local:PressGlaze/>
+            </Grid>
           </Border>
         </ControlTemplate>
       </Setter>
     </Style>
     <Style Selector="Window.motion Button.action /template/ ContentPresenter#PART_ContentPresenter">
-      <Setter Property="RenderTransform" Value="scale(1)"/>
+      <Setter Property="RenderTransform" Value="translateY(0px) scale(1)"/>
       <Setter Property="Transitions"><Transitions>
         <BrushTransition Property="Background" Duration="0:0:0.16" Easing="CubicEaseOut"/>
         <BrushTransition Property="BorderBrush" Duration="0:0:0.16" Easing="CubicEaseOut"/>
-        <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.16" Easing="CubicEaseOut"/>
+        <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.21" Easing="QuarticEaseOut"/>
       </Transitions></Setter>
     </Style>
-    <Style Selector="Window.motion Button.action:pressed /template/ ContentPresenter#PART_ContentPresenter"><Setter Property="RenderTransform" Value="scale(0.965)"/></Style>
-    <Style Selector="Window.motion Button.quick:pointerover /template/ ContentPresenter#PART_ContentPresenter"><Setter Property="RenderTransform" Value="translateY(-2px)"/></Style>
+    <Style Selector="Window.motion Button.action:not(.flat):not(.nav):pointerover:not(:pressed) /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="RenderTransform" Value="translateY(-1px) scale(1)"/>
+    </Style>
+    <Style Selector="Window.motion Button.action:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Transitions"><Transitions>
+        <BrushTransition Property="Background" Duration="0:0:0.07"/>
+        <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.085" Easing="CubicEaseOut"/>
+      </Transitions></Setter>
+    </Style>
+    <Style Selector="Window.motion Button.action:not(.nav):pressed /template/ ContentPresenter#PART_ContentPresenter"><Setter Property="RenderTransform" Value="translateY(0.75px) scale(0.99)"/></Style>
+    <Style Selector="Window.motion Button.quick:pointerover:not(:pressed) /template/ ContentPresenter#PART_ContentPresenter"><Setter Property="RenderTransform" Value="translateY(-1px)"/></Style>
     <Style Selector="Window.motion Button.quick:pressed /template/ ContentPresenter#PART_ContentPresenter"><Setter Property="RenderTransform" Value="translateY(1px)"/></Style>
-    <Style Selector="Button.quick"><Setter Property="MinHeight" Value="40"/><Setter Property="CornerRadius" Value="11"/><Setter Property="HorizontalContentAlignment" Value="Left"/><Setter Property="Background" Value="#9DFFFFFF"/><Setter Property="BorderBrush" Value="#C5DCD8"/></Style>
+    <Style Selector="Button.quick"><Setter Property="MinHeight" Value="42"/><Setter Property="CornerRadius" Value="10"/><Setter Property="Background" Value="Transparent"/><Setter Property="BorderThickness" Value="0"/></Style>
     <Style Selector="Button:pointerover /template/ ContentPresenter"><Setter Property="Background" Value="#E4F0ED"/><Setter Property="Foreground" Value="#194C49"/><Setter Property="BorderBrush" Value="#B9D4CF"/></Style>
     <Style Selector="Button:pressed /template/ ContentPresenter"><Setter Property="Background" Value="#CDDFDA"/></Style>
     <Style Selector="Button.action:disabled /template/ ContentPresenter"><Setter Property="Opacity" Value=".66"/></Style>
-    <Style Selector="Button.primary"><Setter Property="Background" Value="#225E59"/><Setter Property="Foreground" Value="White"/><Setter Property="BorderThickness" Value="0"/><Setter Property="CornerRadius" Value="12"/><Setter Property="Padding" Value="21,12"/></Style>
+    <Style Selector="Button.primary">
+      <Setter Property="Background" Value="{StaticResource Celadon}"/>
+      <Setter Property="Foreground" Value="White"/><Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="BorderThickness" Value="1"/><Setter Property="BorderBrush" Value="#26594F"/>
+      <Setter Property="CornerRadius" Value="11"/><Setter Property="Padding" Value="20,10"/>
+      <Setter Property="MinHeight" Value="42"/>
+    </Style>
     <Style Selector="Button.primary:pointerover /template/ ContentPresenter"><Setter Property="Background" Value="#2D7870"/><Setter Property="Foreground" Value="White"/></Style>
     <Style Selector="Button.primary:pressed /template/ ContentPresenter"><Setter Property="Background" Value="#174847"/></Style>
     <Style Selector="Button.primary:disabled /template/ ContentPresenter"><Setter Property="Background" Value="#526F6C"/><Setter Property="Foreground" Value="White"/></Style>
     <Style Selector="Button.flat"><Setter Property="Background" Value="Transparent"/><Setter Property="BorderThickness" Value="0"/><Setter Property="Foreground" Value="{StaticResource Muted}"/></Style>
     <Style Selector="Button.selected"><Setter Property="Foreground" Value="#205C56"/><Setter Property="Background" Value="#E0EDE9"/><Setter Property="BorderThickness" Value="0"/></Style>
-    <Style Selector="Button.choice"><Setter Property="MinHeight" Value="40"/><Setter Property="MinWidth" Value="48"/><Setter Property="Padding" Value="11,6"/><Setter Property="BorderThickness" Value="1"/><Setter Property="BorderBrush" Value="#DCE8E4"/><Setter Property="Background" Value="#F6F9F7"/></Style>
-    <Style Selector="Button.choice.selected"><Setter Property="Background" Value="#D9EBE5"/><Setter Property="BorderBrush" Value="#A5CAC1"/><Setter Property="FontWeight" Value="SemiBold"/></Style>
+    <Style Selector="Button.choice">
+      <Setter Property="MinHeight" Value="36"/><Setter Property="MinWidth" Value="46"/>
+      <Setter Property="CornerRadius" Value="9"/><Setter Property="Padding" Value="12,6"/>
+      <Setter Property="BorderThickness" Value="1"/><Setter Property="BorderBrush" Value="Transparent"/>
+      <Setter Property="Background" Value="Transparent"/><Setter Property="Foreground" Value="#496661"/>
+    </Style>
+    <Style Selector="Button.choice.selected"><Setter Property="Background" Value="{StaticResource SelectedGlaze}"/><Setter Property="BorderBrush" Value="#BDDCD1"/><Setter Property="Foreground" Value="#155C50"/><Setter Property="FontWeight" Value="SemiBold"/></Style>
+    <Style Selector="Border.segments Button.choice.selected, Border.inset Button.choice.selected">
+      <Setter Property="BorderBrush" Value="#D7E5DF"/><Setter Property="Background" Value="{StaticResource Porcelain}"/>
+    </Style>
     <Style Selector="Button.choice.selected:pointerover /template/ ContentPresenter"><Setter Property="Background" Value="#CBE7DF"/><Setter Property="BorderBrush" Value="#85B8AC"/></Style>
     <Style Selector="Button.choice:pressed /template/ ContentPresenter"><Setter Property="Background" Value="#B6D8CE"/><Setter Property="BorderBrush" Value="#70A99D"/></Style>
     <Style Selector="Button.choice:disabled /template/ ContentPresenter"><Setter Property="Opacity" Value=".65"/></Style>
-    <Style Selector="Button.task"><Setter Property="MinHeight" Value="38"/><Setter Property="MinWidth" Value="55"/></Style>
+    <Style Selector="Button.task">
+      <Setter Property="MinHeight" Value="34"/><Setter Property="CornerRadius" Value="8"/>
+      <Setter Property="Padding" Value="11,5"/><Setter Property="FontSize" Value="13"/>
+      <Setter Property="Background" Value="#E8F3EE"/><Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="Foreground" Value="#195F55"/>
+    </Style>
+    <Style Selector="Button.glyph">
+      <Setter Property="Width" Value="36"/><Setter Property="Height" Value="36"/>
+      <Setter Property="Padding" Value="0"/><Setter Property="Background" Value="Transparent"/>
+      <Setter Property="BorderThickness" Value="0"/>
+    </Style>
     <Style Selector="Button.task:disabled /template/ ContentPresenter"><Setter Property="Background" Value="#E9F1EF"/></Style>
     <Style Selector="Button.surface"><Setter Property="MinHeight" Value="42"/></Style>
     <Style Selector="Button.nav">
       <Setter Property="Height" Value="48"/><Setter Property="Padding" Value="0"/>
       <Setter Property="VerticalAlignment" Value="Stretch"/>
+      <Setter Property="FocusAdorner">
+        <Template>
+          <Border Margin="2" CornerRadius="22" BorderThickness="2" BorderBrush="#B8E9DE" IsHitTestVisible="False"/>
+        </Template>
+      </Setter>
       <Setter Property="Template">
         <ControlTemplate>
           <Border Background="Transparent">
-            <ContentPresenter Name="PART_ContentPresenter" Margin="4,6" CornerRadius="18" Background="Transparent"
-              HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
-              Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"/>
+            <Grid>
+              <ContentPresenter Name="PART_ContentPresenter" Margin="6" Padding="0" CornerRadius="18" Background="Transparent"
+                HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"/>
+              <local:PressGlaze Margin="6"/>
+            </Grid>
           </Border>
         </ControlTemplate>
       </Setter>
     </Style>
     <Style Selector="Button.nav:pointerover /template/ ContentPresenter"><Setter Property="Background" Value="#1EFFFFFF"/><Setter Property="Foreground" Value="{Binding Foreground, RelativeSource={RelativeSource TemplatedParent}}"/></Style>
     <Style Selector="Button.nav:pressed /template/ ContentPresenter"><Setter Property="Background" Value="#45FFFFFF"/></Style>
-    <Style Selector="Button:focus-visible /template/ ContentPresenter"><Setter Property="BorderThickness" Value="2"/><Setter Property="BorderBrush" Value="#257D86"/></Style>
+    <Style Selector="Button.close:pointerover /template/ ContentPresenter"><Setter Property="Background" Value="#F3DFD6"/></Style>
     <Style Selector="CheckBox.surface">
       <Setter Property="Cursor" Value="Hand"/><Setter Property="MinHeight" Value="44"/>
       <Setter Property="HorizontalAlignment" Value="Stretch"/><Setter Property="HorizontalContentAlignment" Value="Stretch"/>
       <Setter Property="Template">
         <ControlTemplate>
           <Border Background="Transparent">
-            <Border Name="Surface" CornerRadius="10" Background="#F6F9F7" BorderBrush="#E3EDE9" BorderThickness="1" Padding="11,6">
+            <Grid>
+            <Border Name="Surface" CornerRadius="10" Background="{StaticResource Porcelain}" BorderBrush="#E3EDE9" BorderThickness="1" Padding="11,6">
               <Grid ColumnDefinitions="20,*" ColumnSpacing="10">
                 <Border Name="Indicator" Width="19" Height="19" CornerRadius="5" VerticalAlignment="Center" Background="White" BorderBrush="#7F9D99" BorderThickness="1">
                   <Path Name="Tick" Data="M0,5 L4,9 L12,1" Stroke="White" StrokeThickness="1.7"
@@ -87,6 +157,8 @@
                                   VerticalContentAlignment="Center" HorizontalContentAlignment="Stretch"/>
               </Grid>
             </Border>
+            <local:PressGlaze/>
+            </Grid>
           </Border>
         </ControlTemplate>
       </Setter>
@@ -98,7 +170,15 @@
       </Transitions></Setter>
     </Style>
     <Style Selector="Window.motion CheckBox.surface /template/ Path#Tick">
-      <Setter Property="Transitions"><Transitions><DoubleTransition Property="Opacity" Duration="0:0:0.14" Easing="CubicEaseOut"/></Transitions></Setter>
+      <Setter Property="StrokeDashArray" Value="12,12"/>
+      <Setter Property="StrokeDashOffset" Value="12"/>
+      <Setter Property="Transitions"><Transitions>
+        <DoubleTransition Property="Opacity" Duration="0:0:0.09"/>
+        <DoubleTransition Property="StrokeDashOffset" Duration="0:0:0.19" Easing="CubicEaseOut"/>
+      </Transitions></Setter>
+    </Style>
+    <Style Selector="Window.motion CheckBox.surface:checked /template/ Path#Tick">
+      <Setter Property="StrokeDashOffset" Value="0"/>
     </Style>
     <Style Selector="CheckBox.surface:checked /template/ Border#Surface"><Setter Property="Background" Value="#E4F1ED"/><Setter Property="BorderBrush" Value="#AED0C9"/></Style>
     <Style Selector="CheckBox.surface:checked /template/ Border#Indicator"><Setter Property="Background" Value="#287469"/><Setter Property="BorderBrush" Value="#287469"/></Style>
@@ -108,21 +188,198 @@
     <Style Selector="CheckBox.surface:pressed /template/ Border#Surface"><Setter Property="Background" Value="#C0DED4"/><Setter Property="BorderBrush" Value="#75A99E"/></Style>
     <Style Selector="CheckBox.surface:focus-visible /template/ Border#Surface"><Setter Property="BorderBrush" Value="#257D86"/></Style>
     <Style Selector="CheckBox.surface:disabled /template/ Border#Surface"><Setter Property="Opacity" Value=".65"/></Style>
+    <Style Selector="CheckBox.asset"><Setter Property="MinHeight" Value="56"/></Style>
+    <Style Selector="CheckBox.asset:not(:checked):not(:pointerover):not(:focus-visible) /template/ Border#Surface">
+      <Setter Property="Background" Value="Transparent"/><Setter Property="BorderBrush" Value="Transparent"/>
+    </Style>
+    <Style Selector="CheckBox.setting">
+      <Setter Property="Cursor" Value="Hand"/><Setter Property="MinHeight" Value="46"/>
+      <Setter Property="HorizontalAlignment" Value="Stretch"/><Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+      <Setter Property="Template">
+        <ControlTemplate>
+          <Grid Background="Transparent">
+            <Border Name="SettingRow" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="11" Padding="9,7">
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="14">
+                <ContentPresenter Name="PART_ContentPresenter" VerticalContentAlignment="Center"
+                                  Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"/>
+                <Border Name="SwitchTrack" Grid.Column="1" Width="42" Height="24" VerticalAlignment="Center"
+                        Background="#91A8A1" CornerRadius="12" Padding="3"
+                        BoxShadow="inset 0 1 3 0 #45233B32, 0 1 0 0 #EFFFFFFF">
+                  <Border Name="SwitchThumb" Width="18" Height="18" HorizontalAlignment="Left" CornerRadius="9"
+                          Background="#FCFFFC" RenderTransform="translateX(0px)" BoxShadow="0 1 3 0 #6E244037, inset 0 -1 2 0 #45719A8D"/>
+                </Border>
+              </Grid>
+            </Border>
+            <local:PressGlaze/>
+          </Grid>
+        </ControlTemplate>
+      </Setter>
+    </Style>
+    <Style Selector="CheckBox.setting:checked /template/ Border#SwitchTrack"><Setter Property="Background" Value="#23796A"/></Style>
+    <Style Selector="CheckBox.setting:checked /template/ Border#SwitchThumb"><Setter Property="RenderTransform" Value="translateX(18px)"/></Style>
+    <Style Selector="CheckBox.setting:pointerover /template/ Border#SettingRow"><Setter Property="Background" Value="#EAF4EF"/></Style>
+    <Style Selector="CheckBox.setting:pressed /template/ Border#SettingRow"><Setter Property="Background" Value="#D8EAE3"/></Style>
+    <Style Selector="CheckBox.setting:focus-visible /template/ Border#SettingRow"><Setter Property="BorderBrush" Value="#257D86"/></Style>
+    <Style Selector="CheckBox.setting:disabled"><Setter Property="Opacity" Value=".65"/></Style>
+    <Style Selector="Window.motion CheckBox.setting /template/ Border#SwitchTrack, Window.motion CheckBox.setting /template/ Border#SettingRow">
+      <Setter Property="Transitions"><Transitions><BrushTransition Property="Background" Duration="0:0:0.16" Easing="CubicEaseOut"/></Transitions></Setter>
+    </Style>
+    <Style Selector="Window.motion CheckBox.setting /template/ Border#SwitchThumb">
+      <Setter Property="Transitions"><Transitions><TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.21" Easing="CubicEaseOut"/></Transitions></Setter>
+    </Style>
+    <Style Selector="Expander.disclosure">
+      <Setter Property="HorizontalAlignment" Value="Stretch"/>
+      <Setter Property="Background" Value="#F4F8F5"/><Setter Property="BorderBrush" Value="{StaticResource Line}"/>
+      <Setter Property="CornerRadius" Value="11"/>
+    </Style>
     <Style Selector="Expander.disclosure /template/ ToggleButton">
       <Setter Property="MinHeight" Value="44"/><Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Background" Value="#F5F9F6"/><Setter Property="BorderBrush" Value="{StaticResource Line}"/>
+      <Setter Property="Foreground" Value="{StaticResource Ink}"/>
     </Style>
-    <Style Selector="Expander.disclosure /template/ ToggleButton:pointerover /template/ ContentPresenter">
+    <Style Selector="Expander.disclosure /template/ ToggleButton:checked">
+      <Setter Property="Foreground" Value="#20594E"/>
+    </Style>
+    <Style Selector="Expander.disclosure /template/ ToggleButton:checked /template/ Border#ToggleButtonBackground">
+      <Setter Property="Background" Value="#E7F2ED"/><Setter Property="BorderBrush" Value="#CDDFD7"/>
+    </Style>
+    <Style Selector="Window.motion Expander.disclosure /template/ ToggleButton /template/ Border#ToggleButtonBackground">
+      <Setter Property="Transitions"><Transitions>
+        <BrushTransition Property="Background" Duration="0:0:0.14" Easing="CubicEaseOut"/>
+        <BrushTransition Property="BorderBrush" Duration="0:0:0.14" Easing="CubicEaseOut"/>
+      </Transitions></Setter>
+    </Style>
+    <Style Selector="Expander.disclosure /template/ ToggleButton:pointerover /template/ Border#ToggleButtonBackground">
       <Setter Property="Background" Value="#E4F0ED"/><Setter Property="BorderBrush" Value="#9DC5BC"/>
     </Style>
-    <Style Selector="Expander.disclosure /template/ ToggleButton:pressed /template/ ContentPresenter">
+    <Style Selector="Expander.disclosure /template/ ToggleButton:pressed /template/ Border#ToggleButtonBackground">
       <Setter Property="Background" Value="#B6D8CE"/><Setter Property="BorderBrush" Value="#70A99D"/>
     </Style>
+    <Style Selector="Expander.disclosure /template/ ToggleButton:pointerover /template/ Border#ExpandCollapseChevronBorder">
+      <Setter Property="Background" Value="Transparent"/>
+    </Style>
     <Style Selector="MenuItem"><Setter Property="MinHeight" Value="36"/><Setter Property="Cursor" Value="Hand"/></Style>
-    <Style Selector="TextBox"><Setter Property="CornerRadius" Value="10"/><Setter Property="Padding" Value="12,9"/><Setter Property="Background" Value="#FBFCFA"/><Setter Property="BorderBrush" Value="{StaticResource Line}"/><Setter Property="BorderThickness" Value="1"/></Style>
+    <Style Selector="TextBox, ComboBox, NumericUpDown">
+      <Setter Property="CornerRadius" Value="10"/><Setter Property="Background" Value="#F6F9F6"/>
+      <Setter Property="BorderBrush" Value="#CEDFD8"/><Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="MinHeight" Value="40"/>
+    </Style>
+    <Style Selector="TextBox"><Setter Property="Padding" Value="14,10"/><Setter Property="PlaceholderForeground" Value="#5A736E"/></Style>
+    <Style Selector="TextBox:not(:disabled) /template/ TextBlock#PART_Placeholder">
+      <Setter Property="Opacity" Value="1"/><Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+    </Style>
     <Style Selector="TextBox.composer"><Setter Property="Background" Value="Transparent"/><Setter Property="BorderThickness" Value="0"/><Setter Property="Padding" Value="4,6"/><Setter Property="FontSize" Value="16"/><Setter Property="VerticalContentAlignment" Value="Center"/></Style>
-    <Style Selector="TextBox.composer:focus /template/ Border#PART_BorderElement"><Setter Property="Background" Value="Transparent"/><Setter Property="BorderThickness" Value="0"/></Style>
-    <Style Selector="Border.card"><Setter Property="Background" Value="#FEFFFD"/><Setter Property="BorderBrush" Value="{StaticResource Line}"/><Setter Property="BorderThickness" Value="1"/><Setter Property="CornerRadius" Value="18"/><Setter Property="Padding" Value="20"/></Style>
+    <Style Selector="TextBox.composer:pointerover /template/ Border#PART_BorderElement, TextBox.composer:focus /template/ Border#PART_BorderElement"><Setter Property="Background" Value="Transparent"/><Setter Property="BorderThickness" Value="0"/></Style>
+    <Style Selector="Border.card">
+      <Setter Property="Background" Value="{StaticResource Porcelain}"/>
+      <Setter Property="BorderBrush" Value="{StaticResource Line}"/><Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="CornerRadius" Value="17"/><Setter Property="Padding" Value="22"/>
+      <Setter Property="BoxShadow" Value="0 3 9 0 #09204F42, inset 0 1 0 0 #F8FFFFFF"/>
+    </Style>
     <Style Selector="TextBlock.muted"><Setter Property="Foreground" Value="{StaticResource Muted}"/></Style>
+    <Style Selector="Border.card.queueEntry">
+      <Setter Property="CornerRadius" Value="0"/>
+      <Setter Property="BorderThickness" Value="0,0,0,1"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="BoxShadow" Value="none"/>
+    </Style>
     <Style Selector="ToolTip"><Setter Property="MaxWidth" Value="460"/></Style>
+    <Style Selector="Border.inset, Border.segments">
+      <Setter Property="Background" Value="{StaticResource Recess}"/>
+      <Setter Property="Padding" Value="3"/>
+      <Setter Property="CornerRadius" Value="12"/>
+      <Setter Property="BoxShadow" Value="inset 0 1 2 0 #20345348, 0 1 0 0 #ECFFFFFF"/>
+    </Style>
+    <Style Selector="Border.inset"><Setter Property="CornerRadius" Value="16"/></Style>
+    <Style Selector="Border.sheet">
+      <Setter Property="Background" Value="{StaticResource GlazeGrain}"/>
+      <Setter Property="CornerRadius" Value="19"/>
+    </Style>
+    <Style Selector="Button.surface /template/ Border#Relief, Button.choice.selected /template/ Border#Relief">
+      <Setter Property="BoxShadow" Value="0 1 2 0 #1B365948"/>
+    </Style>
+    <Style Selector="Button.primary /template/ Border#Relief">
+      <Setter Property="BoxShadow" Value="0 2 4 0 #2923574B"/>
+    </Style>
+    <Style Selector="Window.motion Button.action /template/ Border#Relief">
+      <Setter Property="Transitions"><Transitions>
+        <BoxShadowsTransition Property="BoxShadow" Duration="0:0:0.18" Easing="CubicEaseOut"/>
+      </Transitions></Setter>
+    </Style>
+    <Style Selector="Button.action:not(.flat):not(.quick):not(.choice):not(.glyph):pointerover /template/ Border#Relief">
+      <Setter Property="BoxShadow" Value="0 2 3 0 #2835473B"/>
+    </Style>
+    <Style Selector="Button.action:pressed /template/ Border#Relief">
+      <Setter Property="BoxShadow" Value="inset 0 2 2 0 #38354E43"/>
+    </Style>
+    <Style Selector="Button.action:not(.nav):pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource SelectedGlaze}"/>
+    </Style>
+    <Style Selector="Button.primary:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#234F4D"/>
+    </Style>
+    <Style Selector="CheckBox.surface:checked /template/ Border#Surface">
+      <Setter Property="BoxShadow" Value="inset 0 2 3 0 #26456E5D, inset 0 -1 0 0 #C8FFFFFF"/>
+    </Style>
+    <Style Selector="Window.motion CheckBox.surface /template/ Border#Indicator">
+      <Setter Property="RenderTransform" Value="scale(1)"/>
+      <Setter Property="Transitions"><Transitions><TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.18" Easing="CubicEaseOut"/></Transitions></Setter>
+    </Style>
+    <Style Selector="Window.motion CheckBox.surface:pressed /template/ Border#Indicator">
+      <Setter Property="RenderTransform" Value="scale(0.86)"/>
+    </Style>
+    <Style Selector="ComboBox:pointerover, NumericUpDown:pointerover, TextBox:not(.composer):pointerover">
+      <Setter Property="BorderBrush" Value="#8BA99B"/>
+    </Style>
+    <Style Selector="ComboBox:focus-within, NumericUpDown:focus-within, TextBox:not(.composer):focus-within">
+      <Setter Property="BorderBrush" Value="#488274"/>
+    </Style>
+    <Style Selector="ComboBox"><Setter Property="Cursor" Value="Hand"/></Style>
+    <Style Selector="Slider.comparison">
+      <Setter Property="Cursor" Value="SizeWestEast"/>
+      <Setter Property="Template">
+        <ControlTemplate>
+          <Grid Background="Transparent" ClipToBounds="True">
+            <Track Name="PART_Track" Minimum="{TemplateBinding Minimum}" Maximum="{TemplateBinding Maximum}"
+                   Value="{TemplateBinding Value, Mode=TwoWay}" Margin="-18,0" Orientation="Horizontal">
+              <Track.DecreaseButton><RepeatButton Name="PART_DecreaseButton" Focusable="False"/></Track.DecreaseButton>
+              <Track.IncreaseButton><RepeatButton Name="PART_IncreaseButton" Focusable="False"/></Track.IncreaseButton>
+              <Track.Thumb>
+                <Thumb Width="36" Cursor="SizeWestEast">
+                  <Thumb.Template>
+                    <ControlTemplate>
+                      <Grid Background="Transparent">
+                        <Border Width="2" Background="White" BoxShadow="0 0 4 0 #A0203739"/>
+                        <Border Name="Grip" Width="36" Height="36" CornerRadius="18" Background="#F4FEFFFC"
+                                BorderBrush="#EDF9F5" BorderThickness="1" BoxShadow="0 2 8 0 #76203739">
+                          <Path Data="M6 2L1 7L6 12 M14 2L19 7L14 12" Width="20" Height="14"
+                                StrokeThickness="2" Stroke="{StaticResource Accent}" StrokeLineCap="Round" StrokeJoin="Round"
+                                HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                      </Grid>
+                    </ControlTemplate>
+                  </Thumb.Template>
+                </Thumb>
+              </Track.Thumb>
+            </Track>
+          </Grid>
+        </ControlTemplate>
+      </Setter>
+    </Style>
+    <Style Selector="Slider.comparison /template/ RepeatButton">
+      <Setter Property="Cursor" Value="SizeWestEast"/>
+      <Setter Property="Template"><ControlTemplate><Border Background="Transparent"/></ControlTemplate></Setter>
+    </Style>
+    <Style Selector="Slider.comparison:pointerover /template/ Thumb /template/ Border#Grip">
+      <Setter Property="Background" Value="{StaticResource SelectedGlaze}"/>
+    </Style>
+    <Style Selector="Slider.comparison:focus-visible /template/ Thumb /template/ Border#Grip">
+      <Setter Property="BorderBrush" Value="{StaticResource Accent}"/><Setter Property="BorderThickness" Value="2"/>
+    </Style>
+    <Style Selector="Slider.comparison /template/ Thumb:pressed /template/ Border#Grip">
+      <Setter Property="Background" Value="#BFDFD7"/>
+    </Style>
+    <Style Selector="ScrollBar Thumb:pointerover /template/ Border"><Setter Property="Background" Value="#77A197"/></Style>
+    <Style Selector="ScrollBar Thumb:pressed /template/ Border"><Setter Property="Background" Value="#416F65"/></Style>
   </Application.Styles>
 </Application>

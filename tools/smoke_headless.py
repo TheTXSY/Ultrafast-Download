@@ -18,6 +18,7 @@ def main():
     parser.add_argument("core", type=Path, help="path to the packaged ufd-cli")
     parser.add_argument("--dotnet", default="dotnet")
     parser.add_argument("--video", type=Path, help="synthetic MP4 used to check the RTX settings dialog")
+    parser.add_argument("--preview-tools", type=Path, help="directory with ffmpeg and ffprobe for video preview tests without encoding")
     parser.add_argument("--rtx-components", type=Path, help="installed component directory for a real RTX encode test")
     parser.add_argument("--visual-browser", type=Path, help="Chromium executable for a real browser-to-desktop picker test")
     parser.add_argument("--live-video", type=Path, help="synthetic video for an offscreen native WebView2 run")
@@ -25,8 +26,11 @@ def main():
     parser.add_argument("--node", default="node")
     parser.add_argument("--languages", action="store_true", help="exercise both translations and language persistence")
     args = parser.parse_args()
-    if args.rtx_components and not args.video:
-        parser.error("--rtx-components requires a synthetic --video")
+    if args.rtx_components and args.preview_tools:
+        parser.error("--rtx-components already includes the preview tools")
+    previews = bool(args.rtx_components or args.preview_tools)
+    if previews and not args.video:
+        parser.error("preview and encoding tests require a synthetic --video")
     if args.stream_video and not args.live_video:
         parser.error("--stream-video requires --live-video")
     cli = args.core.resolve(strict=True)
@@ -137,6 +141,7 @@ def main():
         svg = b'<svg xmlns="http://www.w3.org/2000/svg" width="540" height="140"><rect width="540" height="140" fill="#b7d8d1"/><circle cx="76" cy="70" r="43" fill="#539790"/></svg>'
         responses.update({"/visual.html": ("text/html", visual_page.encode()),
                           "/nested.html": ("text/html", b'<a download href="/inside">Nested file</a>'),
+                          "/inside": ("application/octet-stream", b"A file selected inside the nested document.\n"),
                           "/cover.svg": ("image/svg+xml", svg), "/wide.svg": ("image/svg+xml", svg),
                           "/fallback.svg": ("image/svg+xml", svg),
                           "/outside.pdf": ("application/pdf", b"%PDF-1.4\n%%EOF\n")})
@@ -152,8 +157,14 @@ def main():
             media + (apparent_size - len(media)).to_bytes(4, "big") + b"free"
             + bytes(opening_limit - len(media) - 8),
         )
-        if args.rtx_components:
-            ffmpeg = next(args.rtx_components.glob("*/ffmpeg.exe"))
+        if previews:
+            if args.rtx_components:
+                ffmpeg = next(args.rtx_components.glob("*/ffmpeg.exe"))
+                ffprobe = next(args.rtx_components.glob("*/ffprobe.exe"))
+            else:
+                suffix = ".exe" if cli.suffix == ".exe" else ""
+                ffmpeg = (args.preview_tools / ("ffmpeg" + suffix)).resolve(strict=True)
+                ffprobe = (args.preview_tools / ("ffprobe" + suffix)).resolve(strict=True)
             segment = subprocess.check_output(
                 [str(ffmpeg), "-v", "error", "-i", str(args.video), "-c", "copy", "-f", "mpegts", "pipe:1"]
             )
@@ -224,12 +235,12 @@ def main():
     with tempfile.TemporaryDirectory(prefix="ufd-offscreen-") as tmp:
         root = Path(tmp)
         output = root / "bin"
-        if args.rtx_components:
-            encoder = next(args.rtx_components.glob("*/NVEncC64.exe"))
-            ffprobe = next(args.rtx_components.glob("*/ffprobe.exe"))
+        if previews:
             components = root / "data" / "components"
-            shutil.copytree(encoder.parent, components / "NVEncC64")
-            (components / "ffprobe").mkdir()
+            if args.rtx_components:
+                encoder = next(args.rtx_components.glob("*/NVEncC64.exe"))
+                shutil.copytree(encoder.parent, components / "NVEncC64")
+            (components / "ffprobe").mkdir(parents=True)
             shutil.copy2(ffprobe, components / "ffprobe" / ffprobe.name)
             (components / "ffmpeg").mkdir()
             shutil.copy2(ffmpeg, components / "ffmpeg" / ffmpeg.name)
@@ -264,6 +275,8 @@ def main():
                     return
                 if args.video:
                     command.append("--check-vsr-dialog")
+                if previews:
+                    command.append("--check-previews")
                 if args.rtx_components:
                     command.append("--check-vsr-encode")
                 if args.visual_browser:
@@ -272,7 +285,7 @@ def main():
                                     str(Path(__file__).resolve().with_name("smoke_extension.cjs")),
                                     "--extension", str(cli.parent / "browser-extension")])
                 try:
-                    subprocess.run(command, check=True, timeout=125 if args.rtx_components or args.visual_browser else 85)
+                    subprocess.run(command, check=True, timeout=125 if previews or args.visual_browser else 85)
                 except subprocess.CalledProcessError:
                     for record in (root / "data" / "tasks").glob("*.json"):
                         job = json.loads(record.read_text(encoding="utf-8"))
@@ -282,12 +295,18 @@ def main():
                 assert (root / "data" / "Downloads" / "theme.wav").read_bytes() == wave
                 assert range_body.is_set(), "The packaged core did not request the download in ranges."
                 assert (root / "data" / "Downloads" / "slow.bin").read_bytes() == responses["/slow.bin"][1]
-                if args.rtx_components:
+                if args.visual_browser:
+                    nested = responses["/inside"][1]
+                    assert any(p.is_file() and p.stat().st_size == len(nested) and p.read_bytes() == nested
+                               for p in (root / "data" / "Downloads").iterdir()), "The selected nested file was not saved."
+                if previews:
                     assert opening_range.is_set(), "Long preview did not request its bounded range."
                     assert not trailing_segment.is_set(), "The HLS preview fetched the trailing segment."
                     for name in ("long-preview.mp4", "opening.mp4"):
                         assert not (root / "data" / "Downloads" / name).exists(), f"Preview saved {name}."
-                    assert not any((root / "data" / "staging").iterdir()), "Stale preview or download staging data."
+                    leftover = [p.name for p in (root / "data" / "staging").iterdir()]
+                    assert not leftover, f"Stale preview or download staging data: {leftover}"
+                if args.rtx_components:
                     def dimensions(path):
                         result = subprocess.check_output([str(ffprobe), "-v", "error", "-select_streams", "v:0",
                                                           "-show_entries", "stream=width,height", "-of", "json", str(path)])

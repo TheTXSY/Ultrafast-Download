@@ -33,9 +33,9 @@ public partial class MainWindow
 
         var hint = Text("", 13, Muted);
         var progress = new ProgressBar { Minimum = 0, Height = 4 };
-        var enable = Button("", () => Do(() => InstallMedia(pack,retryUrl)), "primary");
+        var enable = Button("", () => Do(() => InstallMedia(pack, retryUrl)), retryUrl == null ? "task" : "primary");
         var cancel = Button(T("取消安装"), () => Do(() => core.Call("cancel-media-install")), "flat");
-        var panel = Stack(6, hint, progress, Actions(enable, cancel));
+        var panel = Preference(Stack(6, hint, progress), Actions(enable, cancel), Language == DefaultLanguage ? 460 : 590);
         void Refresh()
         {
             var portable = Capability("portable_" + pack);

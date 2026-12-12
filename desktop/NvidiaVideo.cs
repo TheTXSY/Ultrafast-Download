@@ -25,32 +25,22 @@ public partial class MainWindow
         bool needsProbe = !Capability("nvidia_probe");
         double installBytes = (needsEncoder ? mediaSupport?["nvidia_vsr_bytes"]?.GetValue<double>() ?? 0 : 0)
             + (needsProbe ? mediaSupport?["processing_bytes"]?.GetValue<double>() ?? 0 : 0);
-        var dialog = new Window
-        {
-            Title = T("NVIDIA RTX 超分辨率"),
-            Width = 510,
-            SizeToContent = SizeToContent.Height,
-            CanResize = false,
-            WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            FontFamily = FontFamily
-        };
-        dialog.Classes.Set("motion", !reduceMotion);
+        var dialog = ToolWindow(T("NVIDIA RTX 超分辨率"), 625, 675, resizable: false);
         var start = Button(installBytes > 0 ? T("启用组件并开始") : T("开始超分"), () => dialog.Close(true), "primary");
         start.IsDefault = true;
         var cancel = Button(T("取消"), () => dialog.Close(false), "flat");
-        cancel.IsCancel = true;
-        var form = Stack(11,
-            Text(Path.GetFileName(row.File), 17, Ink, true),
+        var fileName = Text(Path.GetFileName(row.File), 16, Ink, true);
+        fileName.MaxLines = 2;
+        fileName.TextTrimming = Avalonia.Media.TextTrimming.CharacterEllipsis;
+        ToolTip.SetTip(fileName, row.File);
+        var form = Stack(14, fileName,
             Text(T("保留原片和音轨，另存为 MKV。输出保持画面比例，最高到 4K。"), 13, Muted),
-            options.View);
+            Divider(), options.View);
         if (installBytes > 0)
             form.Children.Add(Text(T("首次需要下载并校验 {0} 的可选组件。", Bytes(installBytes)), 13, Muted));
-        form.Children.Add(Actions(start, cancel));
-        dialog.Content = new ScrollViewer
-        {
-            MaxHeight = 580,
-            Content = new Border { Padding = new Thickness(22), Child = form }
-        };
+        var actions = Actions(cancel, start);
+        actions.HorizontalAlignment = HorizontalAlignment.Right;
+        SetToolContent(dialog, "chip", Card(form), actions, T("关闭窗口"));
         if (!await dialog.ShowDialog<bool>(this))
             return;
 
@@ -95,10 +85,11 @@ public partial class MainWindow
     private Control NvidiaDefaults()
     {
         var options = new NvidiaOptions(settings?["nvidia_vsr"]);
-        return Card(Stack(11, Text(T("NVIDIA RTX 超分辨率默认值"), 19, Ink, true),
+        var save = BusyButton(T("保存 RTX 默认值"), T("正在保存…"), () => Save(new { nvidia_vsr = options.Value() }), "primary");
+        save.HorizontalAlignment = HorizontalAlignment.Right;
+        return Card(Stack(14, SectionTitle(T("NVIDIA RTX 超分辨率默认值"), "chip"),
             Text(T("打开单个视频的超分辨率时会自动带入这些值。"), 13, Muted),
-            options.View,
-            BusyButton(T("保存 RTX 默认值"), T("正在保存…"), () => Save(new { nvidia_vsr = options.Value() }), "primary")));
+            Divider(), options.View, Divider(), save));
     }
 
     private sealed class NvidiaOptions
@@ -123,11 +114,13 @@ public partial class MainWindow
             mode = Options(T("处理速度"), [T("轻量 · 限速 24 fps"), T("平衡 · 限速 60 fps"), T("Boosted · 无软件限速")], speed);
             model = Options(T("RTX 模型"), [T("质量 4（推荐）"), T("质量 3")], Str(defaults, "model") == "quality3" ? 1 : 0);
             quality = Options(T("编码画质"), [T("高画质"), T("更高画质")], Str(defaults, "quality") == "maximum" ? 1 : 0);
-            View = Stack(9, Columns("86,*", Text(T("输出尺寸")), sizing), dimensions,
-                Columns("86,*", Text(T("处理速度")), mode),
-                Text(T("速度上限只控制处理速度，沿用原片的帧时间。"), 12, Muted),
-                Columns("86,*", Text(T("RTX 模型")), model),
-                Columns("86,*", Text(T("编码画质")), quality));
+            var speedInfo = Stack(4, Text(T("处理速度"), 15),
+                Text(T("速度上限只控制处理速度，沿用原片的帧时间。"), 12, Muted));
+            speedInfo.VerticalAlignment = VerticalAlignment.Center;
+            var sizeInput = Stack(8, sizing, dimensions);
+            View = Stack(12, Preference(Text(T("输出尺寸"), 15), sizeInput),
+                Preference(speedInfo, mode), Preference(Text(T("RTX 模型"), 15), model),
+                Preference(Text(T("编码画质"), 15), quality));
         }
 
         public JsonObject Value() => new()
@@ -147,6 +140,7 @@ public partial class MainWindow
         {
             ItemsSource = choices,
             SelectedIndex = selected,
+            Width = 280,
             HorizontalAlignment = HorizontalAlignment.Stretch,
             MinHeight = 40
         };

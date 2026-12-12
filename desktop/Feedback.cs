@@ -25,45 +25,52 @@ public partial class MainWindow
         if (next == reduceMotion)
             return;
         reduceMotion = next;
-        if (next && page >= 0)
+        Motion.SetReduced(next);
+        if (liveWeb is { } browser)
         {
-            ++motionGeneration;
-            PositionLens(page * tabWidth, tabWidth);
-            PageHost.Opacity = 1;
-            pagePosition.Y = 0;
-            foreach (var job in jobs.Values)
-                job.Settle();
+            browser.ReducedMotion = next;
+            Do(browser.SyncMotionAsync);
         }
         MotionChanged?.Invoke();
     }
 
-    private void Reveal(Control control, double distance = 6)
+    private void Reveal(Control control, double distance = 6, double delay = 0, bool horizontal = false)
     {
         if (reduceMotion || !control.IsEffectivelyVisible || TopLevel.GetTopLevel(control) != this)
             return;
-        var offset = new TranslateTransform();
+        bool interrupted = Motion.IsMoving(control);
+        var offset = control.RenderTransform as TranslateTransform ?? new TranslateTransform();
         control.RenderTransform = offset;
-        long start = Stopwatch.GetTimestamp();
-        void Frame(TimeSpan _)
+        double x = interrupted ? offset.X : horizontal ? distance : 0;
+        double y = interrupted ? offset.Y : horizontal ? 0 : distance;
+        double opacity = interrupted ? control.Opacity : .86;
+        Motion.Play(control, .23 + delay, t =>
         {
-            if (control.RenderTransform != offset)
-                return;
-            double t = reduceMotion || closing || !control.IsEffectivelyVisible || TopLevel.GetTopLevel(control) != this
-                ? 1 : Math.Min(1, Stopwatch.GetElapsedTime(start).TotalSeconds / .22);
-            double remaining = Math.Pow(1 - t, 3);
-            control.Opacity = 1 - .24 * remaining;
-            offset.Y = distance * remaining;
-            if (t < 1)
-                RequestAnimationFrame(Frame);
-        }
-        Frame(default);
+            double progress = Math.Clamp((t * (.23 + delay) - delay) / .23, 0, 1);
+            double ease = MotionTimeline.Ease(progress);
+            control.Opacity = MotionTimeline.Mix(opacity, 1, ease);
+            offset.X = x * (1 - ease);
+            offset.Y = y * (1 - ease);
+        });
+    }
+
+    private void RevealRows(Panel rows, int start = 0)
+    {
+        for (int i = start; i < Math.Min(start + 5, rows.Children.Count); i++)
+            Reveal(rows.Children[i], 5, .012 * (i - start));
     }
 
     private Control Waiting(string text, bool primary = false)
     {
         var ink = primary ? Brushes.White : Teal;
         var bars = new ActivityMark(ink);
-        void Update() => bars.Animate(!reduceMotion);
+        bool inView = true;
+        void Update() => bars.Animate(!reduceMotion && inView && bars.IsEffectivelyVisible && !closing);
+        bars.EffectiveViewportChanged += (_, e) =>
+        {
+            inView = e.EffectiveViewport.Intersects(new Rect(bars.Bounds.Size));
+            Update();
+        };
         bars.AttachedToVisualTree += (_, _) => { MotionChanged += Update; Update(); };
         bars.DetachedFromVisualTree += (_, _) => { MotionChanged -= Update; bars.Animate(false); };
         return Row(8, bars, Text(text, 14, ink));
@@ -87,10 +94,39 @@ public partial class MainWindow
             tabs[index].Focus(NavigationMethod.Tab);
         }
         else if (e.Key == Key.Escape && e.KeyModifiers == KeyModifiers.None && Notice.IsVisible)
-            Notice.IsVisible = false;
+            DismissNotice();
         else
             return;
         e.Handled = true;
+    }
+}
+
+// Measure the complete message while its share of the page opens or closes.
+// Translations can wrap and the media installer can add an action mid-flight.
+public sealed class NoticeSlot : Decorator
+{
+    public double Fraction { get; private set; }
+
+    public void SetFraction(double value)
+    {
+        Fraction = Math.Clamp(value, 0, 1);
+        Opacity = Fraction;
+        InvalidateMeasure();
+    }
+
+    protected override Size MeasureOverride(Size availableSize)
+    {
+        if (Child == null)
+            return default;
+        Child.Measure(new Size(availableSize.Width, double.PositiveInfinity));
+        return new Size(Child.DesiredSize.Width, Math.Ceiling(Child.DesiredSize.Height * Fraction));
+    }
+
+    protected override Size ArrangeOverride(Size finalSize)
+    {
+        if (Child is { } content)
+            content.Arrange(new Rect(0, finalSize.Height - content.DesiredSize.Height, finalSize.Width, content.DesiredSize.Height));
+        return finalSize;
     }
 }
 
@@ -99,19 +135,30 @@ internal sealed class ActivityMark(IBrush ink) : Control
 {
     private int generation;
     private double phase;
+    private bool running;
     protected override Size MeasureOverride(Size availableSize) => new(18, 18);
     public void Animate(bool enabled)
     {
+        var window = TopLevel.GetTopLevel(this);
+        enabled = enabled && window != null;
+        if (running == enabled)
+            return;
+        running = enabled;
         int ticket = ++generation;
         phase = 0;
         InvalidateVisual();
-        if (!enabled || TopLevel.GetTopLevel(this) is not { } window)
+        if (!enabled || window == null)
             return;
         var start = Stopwatch.GetTimestamp();
         void Tick(TimeSpan _)
         {
             if (ticket != generation || TopLevel.GetTopLevel(this) != window)
                 return;
+            if (!IsEffectivelyVisible)
+            {
+                Animate(false);
+                return;
+            }
             phase = Stopwatch.GetElapsedTime(start).TotalSeconds * 5.4;
             InvalidateVisual();
             window.RequestAnimationFrame(Tick);

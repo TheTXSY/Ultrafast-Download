@@ -10,8 +10,15 @@ namespace Ufd.Desktop;
 
 internal static class Design
 {
-    public static readonly IBrush Ink = Brush.Parse("#193539"), Muted = Brush.Parse("#536E71"),
-        Edge = Brush.Parse("#D9E4DF"), Teal = Brush.Parse("#256B64");
+    public static readonly IBrush Ink = Brush.Parse("#203739"), Muted = Brush.Parse("#58706F"),
+        Edge = Brush.Parse("#DBE7E2"), Teal = Brush.Parse("#206D63"), Mist = Brush.Parse("#E5F2ED");
+    internal static LinearGradientBrush Glaze(string upper, string middle, string lower) => new()
+    {
+        StartPoint = new RelativePoint(.5, 0, RelativeUnit.Relative),
+        EndPoint = new RelativePoint(.5, 1, RelativeUnit.Relative),
+        GradientStops = [new GradientStop(Color.Parse(upper), 0),
+            new GradientStop(Color.Parse(middle), .5), new GradientStop(Color.Parse(lower), 1)]
+    };
     public static TextBlock Text(string value, double size = 14, IBrush? color = null, bool strong = false) => new()
     {
         Text = value,
@@ -21,6 +28,60 @@ internal static class Design
         VerticalAlignment = VerticalAlignment.Center,
         TextWrapping = TextWrapping.Wrap
     };
+    private static readonly FontFamily ChineseBookFace = new("Noto Serif SC, Songti SC, Noto Serif CJK SC, SimSun, serif");
+    private static readonly FontFamily LatinBookFace = new("Baskerville Old Face, Baskerville, Georgia, Liberation Serif, serif");
+    public static TextBlock Heading(string title, double size)
+    {
+        var heading = Text(title, size);
+        bool chinese = Language == DefaultLanguage;
+        heading.FontFamily = chinese ? ChineseBookFace : LatinBookFace;
+        heading.FontWeight = chinese ? FontWeight.SemiBold : FontWeight.Normal;
+        heading.LetterSpacing = chinese ? 1.1 : .15;
+        return heading;
+    }
+    public static Control PageHeading(string title, TextBlock hint, Control? status = null, string? shortHint = null)
+    {
+        var titleLine = Heading(title, 34);
+        Control headingText = titleLine;
+        if (status != null)
+            headingText = Columns("Auto,*", headingText, status);
+        var subtitle = hint.Text;
+        var lines = Stack(4, headingText, hint);
+        lines.VerticalAlignment = VerticalAlignment.Center;
+        var flow = new PorcelainFlow { Height = 70, IsHitTestVisible = false };
+        var heading = Columns("*,Auto", lines, flow);
+        heading.SizeChanged += (_, e) =>
+        {
+            double available = e.NewSize.Width;
+            titleLine.FontSize = available < 550 ? 28 : available < 850 ? 31 : 34;
+            if (shortHint != null)
+                hint.Text = available < 540 ? shortHint : subtitle;
+            double width = Math.Min(available * .55, available - (Language == DefaultLanguage ? 355 : 530));
+            flow.IsVisible = width >= 200;
+            flow.Width = Math.Max(0, width);
+        };
+        return heading;
+    }
+    public static Border Divider() => new() { Height = 1, Background = Edge, IsHitTestVisible = false };
+    public static Control SectionTitle(string label, string glyph)
+    {
+        var title = Columns("Auto,*", Icon(glyph, Teal, 21), Text(label, 17, Ink, true));
+        title.ColumnSpacing = 9;
+        title.VerticalAlignment = VerticalAlignment.Center;
+        return title;
+    }
+    public static Border SegmentStrip(Control items) => new()
+    {
+        Classes = { "segments" }, Child = items,
+        HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center
+    };
+    public static void SetGlyph(Button button, string icon, string name)
+    {
+        button.Content = Icon(icon, Teal, 19);
+        button.Classes.Set("glyph", true);
+        ToolTip.SetTip(button, name);
+        AutomationProperties.SetName(button, name);
+    }
     public static StackPanel Stack(double gap = 10, params Control[] items)
     {
         var panel = new StackPanel { Spacing = gap };
@@ -46,23 +107,37 @@ internal static class Design
         return grid;
     }
     // Use the content width, so scaling, scroll bars and translations are all accounted for.
-    public static Grid AdaptivePair(Control first, Control second, double breakpoint)
+    public static Grid AdaptivePair(Control first, Control second, double breakpoint, double minFirstWidth = 0)
     {
         var grid = Columns("*,Auto", first, second);
         grid.RowDefinitions = new RowDefinitions("Auto,Auto");
         bool? stacked = null;
-        grid.SizeChanged += (_, e) =>
+        void Fit()
         {
-            bool narrow = e.NewSize.Width < breakpoint;
+            bool narrow = grid.Bounds.Width < breakpoint ||
+                (minFirstWidth > 0 && grid.Bounds.Width < minFirstWidth + second.Bounds.Width + 12);
             if (narrow == stacked)
                 return;
             stacked = narrow;
+            grid.ColumnDefinitions = new ColumnDefinitions(narrow ? "*" : "*,Auto");
             Grid.SetColumn(second, narrow ? 0 : 1);
             Grid.SetRow(second, narrow ? 1 : 0);
-            grid.RowSpacing = narrow ? 6 : 0;
+            grid.RowSpacing = narrow ? 10 : 0;
             grid.ColumnSpacing = narrow ? 0 : 12;
-        };
+        }
+        grid.SizeChanged += (_, _) => Fit();
+        if (minFirstWidth > 0)
+            second.SizeChanged += (_, _) => Fit();
         return grid;
+    }
+    public static Control Preference(Control label, Control editor, double breakpoint = 525)
+    {
+        label.VerticalAlignment = VerticalAlignment.Center;
+        editor.VerticalAlignment = VerticalAlignment.Center;
+        var pair = AdaptivePair(label, editor, breakpoint);
+        pair.SizeChanged += (_, e) => editor.HorizontalAlignment =
+            e.NewSize.Width < breakpoint ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+        return pair;
     }
     public static Border Card(Control child, double padding = 20)
     {
@@ -90,24 +165,40 @@ internal static class Design
     }
     public static WrapPanel Actions(params Control[] items)
     {
-        var panel = new WrapPanel();
+        var panel = new WrapPanel { ItemSpacing = 8, LineSpacing = 8 };
         foreach (var item in items)
-        {
-            item.Margin = new Thickness(0, 3, 8, 3);
             panel.Children.Add(item);
-        }
         return panel;
     }
     public static Control Icon(string name, IBrush? ink = null, double size = 18)
     {
         string path = name switch
         {
-            "download" => "M12 3V15 M7 10L12 15L17 10 M4 16V20H20V16",
-            "assets" => "M3 7L12 2L21 7L12 12Z M3 12L12 17L21 12 M3 17L12 22L21 17",
-            "batch" => "M4 5H20V19H4Z M4 9H20 M8 13H11 M8 16H15",
+            "audio" => "M9 17V6L19 4V15 M9 15C7 14 4 15 4 17C4 20 9 20 9 17 M19 13C17 12 14 13 14 15C14 18 19 18 19 15",
+            "video" => "M5 4H19Q21 4 21 6V18Q21 20 19 20H5Q3 20 3 18V6Q3 4 5 4Z M10 8.5L15.5 12L10 15.5Z",
+            "image" => "M3 4H21V20H3Z M4 17L10 11L14 15L17 12L21 16",
+            "file" => "M6 3H14L19 8V21H6Z M14 3V8H19",
+            "download" => "M12 3V15 M6.8 9.9L12 15.1L17.2 9.9 M3 15V18Q3 21 6 21H18Q21 21 21 18V15",
+            "assets" => "M2 7L12 2L22 7L12 12Z M2 12L12 17L22 12 M2 17L12 22L22 17",
+            "batch" => "M8 5H21 M8 12H21 M8 19H21 M3 5H3.4 M3 12H3.4 M3 19H3.4",
             "settings" => "M3 6H9 M14 6H21 M3 12H14 M19 12H21 M3 18H6 M11 18H21 M9 4V8H14V4Z M14 10V14H19V10Z M6 16V20H11V16Z",
-            "link" => "M9 15L15 9 M8 13L6 15A3 3 0 0 0 10 19L13 16 M16 11L18 9A3 3 0 0 0 14 5L11 8",
-            "folder" => "M3 7V5H10L13 8H21V19H3Z",
+            "link" => "M9.5 14.5L14.5 9.5 M7 10L4 13A5 5 0 0 0 11 20L14 17 M17 14L20 11A5 5 0 0 0 13 4L10 7",
+            "folder" => "M2.5 7V6Q2.5 4 4.5 4H9L11.5 7H19.5Q21.5 7 21.5 9V17.5Q21.5 20 19 20H5Q2.5 20 2.5 17.5Z M3 10H21",
+            "clipboard" => "M8 5H5Q3 5 3 7V19Q3 21 5 21H19Q21 21 21 19V7Q21 5 19 5H16 M9 3H15Q16 3 16 4V6Q16 7 15 7H9Q8 7 8 6V4Q8 3 9 3Z M12 10V17 M9 14L12 17L15 14",
+            "globe" => "M22 12A10 10 0 1 1 2 12A10 10 0 1 1 22 12 M2 12H22 M12 2C6 7 6 17 12 22C18 17 18 7 12 2",
+            "scan" => "M3 9V5Q3 3 5 3H9 M15 3H19Q21 3 21 5V9 M3 15V19Q3 21 5 21H9 M15 21H19Q21 21 21 19V15 M8 8L18 12L14 14L12 18Z",
+            "preview" => "M2 12C6 3 18 3 22 12C18 21 6 21 2 12Z M15 12A3 3 0 1 1 9 12A3 3 0 1 1 15 12",
+            "checklist" => "M8 6H21 M8 12H21 M8 18H21 M2 5L3.5 6.5L6 3.5 M2 11L3.5 12.5L6 9.5 M2 17L3.5 18.5L6 15.5",
+            "shield" => "M12 2Q7 5 3.5 5V10C3.5 16 7 19.5 12 22C17 19.5 20.5 16 20.5 10V5Q17 5 12 2Z M8 12L11 15L16 9.5",
+            "power" => "M12 2V12 M6.2 5.4A9 9 0 1 0 17.8 5.4",
+            "language" => "M2 5H14 M8 2V5 M12 5Q11 13 3 17 M5 9Q6 12 10 14 M12 21L17 9L22 21 M14 17H20",
+            "motion" => "M3 8H7 M2 12H6 M4 16H7 M22 12A7 7 0 1 1 8 12A7 7 0 1 1 22 12",
+            "chip" => "M5 5H19V19H5Z M9 9H15V15H9Z M9 2V5 M15 2V5 M9 19V22 M15 19V22 M2 9H5 M2 15H5 M19 9H22 M19 15H22",
+            "refresh" => "M21 10A9 9 0 1 0 20 16 M21 4V10H15",
+            "more" => "M4 12H5 M11.5 12H12.5 M19 12H20",
+            "back" => "M19 12H5 M11 6L5 12L11 18",
+            "crop" => "M6 2V16Q6 18 8 18H22 M2 6H16Q18 6 18 8V22",
+            "queue" => "M3 5H21 M3 12H12 M3 19H10 M18 10V21 M14 17L18 21L22 17",
             "torrent" => "M6 3H14L19 8V21H6Z M14 3V8H19 M10 13L8 16H12L11 19L16 14H12L14 11",
             "arrow" => "M4 12H19 M13 6L19 12L13 18",
             "up" => "M6 18L18 6 M7 6H18V17",
@@ -128,7 +219,7 @@ internal static class Design
         {
             Data = Geometry.Parse(path),
             Stroke = ink ?? Teal,
-            StrokeThickness = 1.65,
+            StrokeThickness = 1.8,
             StrokeLineCap = PenLineCap.Round,
             StrokeJoin = PenLineJoin.Round
         });
@@ -154,108 +245,3 @@ internal static class Design
         return T("{0:0.#} {1}", bytes, units[i]);
     }
 }
-
-// A few open cubic paths give the header its texture. They are cached until the
-// bounds change; no animation clock or texture allocation runs while it is idle.
-internal sealed class FlowLines : Control
-{
-    private readonly List<(StreamGeometry Curve, Pen Pen)> paths = [];
-    private StreamGeometry ribbon = new();
-    private static readonly LinearGradientBrush Glaze = new()
-    {
-        StartPoint = new RelativePoint(0, .6, RelativeUnit.Relative),
-        EndPoint = new RelativePoint(1, .25, RelativeUnit.Relative),
-        GradientStops = [new GradientStop(Color.Parse("#008CC4B9"), 0),
-            new GradientStop(Color.Parse("#597BB9AD"), .40), new GradientStop(Color.Parse("#72A4CDD9"), .73),
-            new GradientStop(Color.Parse("#269DBEDD"), 1)]
-    };
-    private Size size;
-    private readonly ScaleTransform scale = new(1, 1);
-    private int motion;
-    public FlowLines()
-    {
-        IsHitTestVisible = false;
-        ClipToBounds = true;
-        RenderTransform = scale;
-        OpacityMask = new LinearGradientBrush
-        {
-            StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative),
-            EndPoint = new RelativePoint(1, 0, RelativeUnit.Relative),
-            GradientStops = [new GradientStop(Colors.Transparent, 0), new GradientStop(Colors.Black, .18),
-                new GradientStop(Colors.Black, .82), new GradientStop(Colors.Transparent, 1)]
-        };
-    }
-    public void Emphasize(bool focus, bool reduced)
-    {
-        int ticket = ++motion;
-        var from = scale.ScaleY;
-        var target = focus ? 1.16 : 1.0;
-        if (reduced || TopLevel.GetTopLevel(this) is not { } window)
-        {
-            scale.ScaleY = 1;
-            return;
-        }
-        var timer = System.Diagnostics.Stopwatch.StartNew();
-        void Step(TimeSpan timestamp)
-        {
-            if (ticket != motion || !IsEffectivelyVisible)
-                return;
-            double t = Math.Min(1, timer.Elapsed.TotalSeconds / .34);
-            scale.ScaleY = from + (target - from) * (1 - Math.Pow(1 - t, 3));
-            if (t < 1)
-                window.RequestAnimationFrame(Step);
-        }
-        Step(default);
-    }
-    public override void Render(DrawingContext ctx)
-    {
-        base.Render(ctx);
-        var w = Bounds.Width;
-        var h = Bounds.Height;
-        if (w < 1 || h < 1)
-            return;
-        if (size != Bounds.Size)
-        {
-            paths.Clear();
-            size = Bounds.Size;
-            ribbon = new StreamGeometry();
-            using (var c = ribbon.Open())
-            {
-                c.BeginFigure(new Point(-w * .1, h * .71), true);
-                c.CubicBezierTo(new Point(w * .26, h * 1.02), new Point(w * .32, -h * .34), new Point(w * .64, h * .26));
-                c.CubicBezierTo(new Point(w * .81, h * .53), new Point(w * .94, -h * .14), new Point(w * 1.08, h * .04));
-                c.LineTo(new Point(w * 1.08, h * .46));
-                c.CubicBezierTo(new Point(w * .94, h * .31), new Point(w * .81, h * 1.12), new Point(w * .64, h * .60));
-                c.CubicBezierTo(new Point(w * .44, h * .23), new Point(w * .39, h * .70), new Point(-w * .1, h * .98));
-                c.EndFigure(true);
-            }
-            for (int i = 0; i < 22; i++)
-            {
-                var t = i / 21.0;
-                var g = new StreamGeometry();
-                using (var c = g.Open())
-                {
-                    c.BeginFigure(new Point(-w * .1, h * (.71 + t * .27)), false);
-                    c.CubicBezierTo(new Point(w * (.26 + t * .13), h * (1.02 - t * .32)),
-                        new Point(w * (.32 + t * .12), h * (-.34 + t * .57)), new Point(w * .64, h * (.26 + t * .34)));
-                    c.CubicBezierTo(new Point(w * .81, h * (.53 + t * .59)), new Point(w * .94, h * (-.14 + t * .45)),
-                        new Point(w * 1.08, h * (.04 + t * .42)));
-                    c.EndFigure(false);
-                }
-                var brush = new LinearGradientBrush
-                {
-                    StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative),
-                    EndPoint = new RelativePoint(1, .2, RelativeUnit.Relative),
-                    GradientStops = [
-                    new GradientStop(Color.Parse("#0089B9AE"),0), new GradientStop(Color.Parse("#9985ADA3"),.4),
-                    new GradientStop(Color.Parse("#AD91B8BE"),.72), new GradientStop(Color.Parse("#287AAEA8"),1)]
-                };
-                paths.Add((g, new Pen(brush, i % 6 == 0 ? 1.35 : .9)));
-            }
-        }
-        ctx.DrawGeometry(Glaze, null, ribbon);
-        foreach (var (curve, pen) in paths)
-            ctx.DrawGeometry(null, pen, curve);
-    }
-}
-

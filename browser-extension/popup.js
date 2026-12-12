@@ -25,10 +25,19 @@ async function fill() {
 async function act(action) {
   if (busy) return;
   busy = true;
+  const trigger = el(action);
+  const status = el("status");
+  trigger.setAttribute("aria-busy", "true");
+  status.removeAttribute("data-error");
+  status.textContent = "";
   buttons.forEach(b => b.disabled = true);
   try {
     const code = el("token").value.trim();
-    if (!UfdBridge.validCode(code)) {el("pairing").open = true; throw new Error(ufdMessage("pastePairingCode"));}
+    if (!UfdBridge.validCode(code)) {
+      el("pairing").open = true;
+      el("token").focus();
+      throw new Error(ufdMessage("pastePairingCode"));
+    }
     let message;
     if (action === "pair") {
       message = ufdMessage("pairingSaved");
@@ -57,10 +66,28 @@ async function act(action) {
     }
     await chrome.storage.session.set({ufdPairingCode: code, ufdLastStatus: message});
     el("pairing").open = false;
-    el("status").textContent = message;
-  } catch (error) {el("status").textContent = error.message;}
-  finally {busy = false; buttons.forEach(b => b.disabled = false);}
+    status.textContent = message;
+  } catch (error) {
+    status.setAttribute("data-error", "");
+    status.textContent = error.message;
+  } finally {
+    busy = false;
+    trigger.removeAttribute("aria-busy");
+    buttons.forEach(b => b.disabled = false);
+  }
 }
 
 for (const id of ["download", "pair", "scan", "snapshot", "send", "visual"]) el(id).addEventListener("click", () => act(id));
-fill().catch(() => {el("pairing").open = true; el("status").textContent = ufdMessage("pasteLinkAndCode");});
+for (const [field, action] of [["token", "pair"], ["link", "download"]]) {
+  el(field).addEventListener("keydown", e => {
+    if (e.key === "Enter" && !e.isComposing && !e.repeat) {
+      e.preventDefault();
+      el(action).click();
+    }
+  });
+}
+fill().catch(() => {
+  el("pairing").open = true;
+  el("status").setAttribute("data-error", "");
+  el("status").textContent = ufdMessage("pasteLinkAndCode");
+});

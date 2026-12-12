@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using Avalonia;
 using Avalonia.Automation;
@@ -51,9 +52,11 @@ public sealed partial class SmokeApp : App
                     await CheckLanguages(window, fixture, data, args.Contains("--check-language-restart"));
                 else
                 {
+                    CheckMeters();
                     await Exercise(window, fixture, data);
+                    await CheckComparison();
                     if (args.Contains("--check-vsr-dialog"))
-                        await CheckVsrDialog(desktop, window, data, args.Contains("--check-vsr-encode"));
+                        await CheckVsrDialog(desktop, window, data, args.Contains("--check-vsr-encode"), args.Contains("--check-previews"));
                     if (args.Contains("--visual-browser"))
                         await CheckVisual(window, fixture, data, args);
                 }
@@ -110,6 +113,8 @@ public sealed partial class SmokeApp : App
         await Find<TextBlock>("Sélection des médias");
         await Press("Audio");
         await Click(window, await Find<CheckBox>("theme.wav"), verifyPaint: false);
+        await Press("Tout");
+        await CheckSelectionTray(window, await Find<Button>("Télécharger la sélection"));
         await Press("Télécharger la sélection");
         await Press("Voir la file");
         await Find<TextBlock>("Terminé");
@@ -224,6 +229,220 @@ public sealed partial class SmokeApp : App
         Console.WriteLine("PASS browser and desktop boxes, native format fallback, deduplication, crop export and preserved media choices.");
     }
 
+    private static async Task CheckNavigationMotion(Window window)
+    {
+        var nav = window.FindControl<StackPanel>("NavBar")!;
+        var lens = window.FindControl<Border>("Lens")!;
+        var ink = window.FindControl<StackPanel>("NavInk")!;
+        var page = window.FindControl<ContentControl>("PageHost")!;
+        var translation = (Avalonia.Media.TranslateTransform)lens.RenderTransform!;
+        double first = (window.FindControl<Border>("Island")!.Height - lens.Height) / 2;
+        double tab = nav.Children[0].Bounds.Width;
+        void Select(int index) => ((Button)nav.Children[index]).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        void CheckInk() => Require(!ink.IsHitTestVisible && ink.Clip is Avalonia.Media.RectangleGeometry clip &&
+            Math.Abs(clip.Rect.X - translation.X) < .01 && Math.Abs(clip.Rect.Width - lens.Width) < .01 &&
+            clip.Rect.Y == first && clip.RadiusX * 2 == lens.Height,
+            "The high-contrast ink did not move with the navigation lens.");
+        Select(2);
+        if (!window.Classes.Contains("motion"))
+            Require(Math.Abs(translation.X - (first + 2 * tab)) < .01 && page.Opacity == 1,
+                "Reduced-motion navigation did not immediately present the destination.");
+        if (window.Classes.Contains("motion"))
+        {
+            await Until(() =>
+            {
+                AvaloniaHeadlessPlatform.ForceRenderTimerTick(1);
+                return translation.X > first && translation.X < first + tab * 2 ? lens : null;
+            }, "an intermediate frame of the moving navigation pill");
+            CheckInk();
+            double mid = translation.X;
+            Select(0);
+            Require(Math.Abs(translation.X - mid) < .01, "Reversing navigation jumped to a tab boundary.");
+        }
+        Select(1);
+        Select(0);
+        await Until(() =>
+        {
+            AvaloniaHeadlessPlatform.ForceRenderTimerTick(1);
+            return Math.Abs(translation.X - first) < .01 && Math.Abs(page.Opacity - 1) < .001 &&
+                Math.Abs(lens.Width - (tab - 12)) < .01 ? lens : null;
+        }, "settled navigation after rapid reversals");
+        CheckInk();
+        Console.WriteLine("PASS navigation reversals and final page position.");
+    }
+
+    private static async Task CheckScaledNavigation(Window window)
+    {
+        var nav = window.FindControl<StackPanel>("NavBar")!;
+        var ink = window.FindControl<StackPanel>("NavInk")!;
+        var lens = window.FindControl<Border>("Lens")!;
+        var original = window.ClientSize;
+        double originalScale = window.RenderScaling;
+        ((Button)nav.Children[3]).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        foreach (double scale in new[] { 1.25, 1.5, 1.75, 2 })
+        {
+            window.SetRenderScaling(scale);
+            window.Width = 645;
+            await Until(() =>
+            {
+                AvaloniaHeadlessPlatform.ForceRenderTimerTick(1);
+                if (Math.Abs(window.ClientSize.Width - 645) > 1)
+                    return null;
+                var last = nav.Children[3];
+                var center = lens.TranslatePoint(new Point(lens.Bounds.Width / 2, lens.Bounds.Height / 2), last);
+                if (center == null || Math.Abs(center.Value.X - last.Bounds.Width / 2) * scale > 1)
+                    return null;
+                for (int i = 0; i < nav.Children.Count; i++)
+                {
+                    var button = (Button)nav.Children[i];
+                    var copy = ink.Children[i].GetVisualDescendants().OfType<StackPanel>().First();
+                    var gap = copy.TranslatePoint(default, (Control)button.Content!)!.Value;
+                    if (Math.Abs(gap.X) * scale > .5 || Math.Abs(gap.Y) * scale > .5)
+                        return null;
+                    foreach (double x in new[] { 2.5, button.Bounds.Width - 2.5 })
+                    {
+                        var point = button.TranslatePoint(new Point(x, button.Bounds.Height / 2), window)!.Value;
+                        if (window.InputHitTest(point) is not Visual hit || !hit.GetSelfAndVisualAncestors().Contains(button))
+                            return null;
+                    }
+                }
+                return nav;
+            }, $"aligned navigation and both clickable edges at {scale:P0}");
+        }
+        window.SetRenderScaling(originalScale);
+        window.Width = original.Width;
+        window.Height = original.Height;
+        ((Button)nav.Children[0]).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await Until(() => window.ClientSize == original && lens.TranslatePoint(default, nav)?.X == 6 ? nav : null,
+            "original scale and home tab after DPI changes");
+        Console.WriteLine("PASS navigation ink, hit targets and fourth-tab alignment at 125%, 150%, 175% and 200%.");
+    }
+
+    private static async Task CheckNoticeMotion(Window window)
+    {
+        var host = window.FindControl<NoticeSlot>("NoticeHost")!;
+        var notice = window.FindControl<Border>("Notice")!;
+        var close = window.FindControl<Button>("Dismiss")!;
+        var inspect = window.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "识别链接");
+        var scroll = window.FindControl<ScrollViewer>("Scroll")!;
+        double top = scroll.Bounds.Y;
+        void Press(Button target) => target.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Task<NoticeSlot> FrameAt(Func<bool> reached, string state) => Until(() =>
+        {
+            AvaloniaHeadlessPlatform.ForceRenderTimerTick(1);
+            window.UpdateLayout();
+            return reached() ? host : null;
+        }, state);
+
+        bool animate = window.Classes.Contains("motion");
+        Press(inspect); // An empty address gives a local validation notice.
+        if (animate)
+        {
+            await FrameAt(() => host.Fraction is > 0 and < 1 && scroll.Bounds.Y > top, "an opening notice");
+            double partial = host.Fraction;
+            Press(close);
+            Require(host.Fraction == partial && !notice.IsHitTestVisible, "Dismissing a notice jumped or left it interactive.");
+            Press(inspect);
+            Require(host.Fraction == partial, "Reopening a notice jumped.");
+        }
+        else
+            Require(host.Fraction == 1, "Reduced motion delayed the notice.");
+        await FrameAt(() => host.Fraction == 1 && scroll.Bounds.Y > top && notice.IsHitTestVisible, "a visible notice");
+        Press(close);
+        if (!animate)
+            Require(!notice.IsVisible, "Reduced motion delayed dismissal.");
+        await FrameAt(() => !notice.IsVisible && host.Bounds.Height == 0 && scroll.Bounds.Y == top, "restored page position");
+        Console.WriteLine($"PASS notice transitions and restored content position (motion={animate}).");
+    }
+
+    private static async Task CheckContactAndFocus(Window window)
+    {
+        var tab = (Button)window.FindControl<StackPanel>("NavBar")!.Children[0];
+        var glaze = tab.GetVisualDescendants().OfType<PressGlaze>().Single();
+        var line = window.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "LinkFocusLine");
+        var scale = (Avalonia.Media.ScaleTransform)line.RenderTransform!;
+        var link = window.GetVisualDescendants().OfType<TextBox>().Single(b => AutomationProperties.GetAutomationId(b) == "ufd-link");
+        (string Pixels, long Coverage) ContactFrame()
+        {
+            var size = new PixelSize((int)glaze.Bounds.Width, (int)glaze.Bounds.Height);
+            using var bitmap = new RenderTargetBitmap(size);
+            bitmap.Render(glaze);
+            var pixels = new int[size.Width * size.Height];
+            var pin = GCHandle.Alloc(pixels, GCHandleType.Pinned);
+            try { bitmap.CopyPixels(new PixelRect(size), pin.AddrOfPinnedObject(), pixels.Length * 4, size.Width * 4); }
+            finally { pin.Free(); }
+            var digest = SHA256.HashData(MemoryMarshal.AsBytes(pixels.AsSpan()));
+            return (Convert.ToHexString(digest), pixels.Sum(p => (long)((uint)p >> 24)));
+        }
+        var idle = ContactFrame();
+        var point = glaze.TranslatePoint(new Point(10, 12), window)!.Value;
+        window.MouseMove(point);
+        window.MouseDown(point, MouseButton.Left);
+        var pressed = ContactFrame();
+        window.MouseUp(point, MouseButton.Left);
+        bool motion = window.Classes.Contains("motion");
+        Require((pressed != idle) == motion, "Contact paint did not follow the motion preference.");
+        if (motion)
+        {
+            await Until(() =>
+            {
+                AvaloniaHeadlessPlatform.ForceRenderTimerTick(1);
+                var sample = ContactFrame();
+                return sample != pressed && sample != idle ? glaze : null;
+            }, "a painted contact frame after a quick release");
+            await Until(() =>
+            {
+                AvaloniaHeadlessPlatform.ForceRenderTimerTick(1);
+                return ContactFrame() == idle ? glaze : null;
+            }, "the contact wash to clear");
+            window.MouseDown(point, MouseButton.Left);
+            await Task.Delay(450);
+            AvaloniaHeadlessPlatform.ForceRenderTimerTick(1);
+            var held = ContactFrame();
+            Require(held != idle, "The contact disappeared with the pointer still held down.");
+            await Task.Delay(80);
+            AvaloniaHeadlessPlatform.ForceRenderTimerTick(1);
+            Require(ContactFrame() == held, "A held button should settle to a steady surface.");
+            // Sample inside the routed event, after PressGlaze's tunnel handler.
+            // MouseUp may pump several frames before returning on a loaded CI runner.
+            (string Pixels, long Coverage)? released = null;
+            void OnRelease(object? sender, PointerReleasedEventArgs args) => released = ContactFrame();
+            tab.AddHandler(InputElement.PointerReleasedEvent, OnRelease, RoutingStrategies.Bubble, handledEventsToo: true);
+            try { window.MouseUp(point, MouseButton.Left); }
+            finally { tab.RemoveHandler(InputElement.PointerReleasedEvent, OnRelease); }
+            Require(held.Coverage > 0 && released == held,
+                $"Release changed the painted contact ({held.Coverage} to {released?.Coverage}).");
+            await Until(() =>
+            {
+                AvaloniaHeadlessPlatform.ForceRenderTimerTick(1);
+                return ContactFrame() == idle ? glaze : null;
+            }, "long press to release cleanly");
+        }
+        link.Focus();
+        if (motion)
+        {
+            await Until(() =>
+            {
+                AvaloniaHeadlessPlatform.ForceRenderTimerTick(1);
+                return scale.ScaleX is > 0 and < 1 ? line : null;
+            }, "a partial focus underline");
+            var partial = scale.ScaleX;
+            tab.Focus();
+            Require(Math.Abs(scale.ScaleX - partial) < .01, "Reversing input focus snapped the underline.");
+        }
+        else
+        {
+            Require(scale.ScaleX == 1, "Reduced-motion focus did not paint immediately.");
+            tab.Focus();
+        }
+        await Until(() =>
+        {
+            AvaloniaHeadlessPlatform.ForceRenderTimerTick(1);
+            return scale.ScaleX == 0 ? line : null;
+        }, "focus underline to retract");
+        Console.WriteLine($"PASS contact paint, release and focus reversal (motion={motion}).");
+    }
+
     private static async Task Exercise(Window window, string fixture, string data)
     {
         Task<T> Find<T>(string name) where T : Control => Until(() =>
@@ -249,13 +468,82 @@ public sealed partial class SmokeApp : App
 
         await Button("我同意，开始使用");
         await Find<TextBlock>("网络状况");
+        await CheckNavigationMotion(window);
+        await CheckScaledNavigation(window);
+        await CheckContactAndFocus(window);
+        await CheckNoticeMotion(window);
         Require(Meter("ufd-speed") == "0 B/s" && Meter("ufd-network-peak") == "0 B/s" &&
             Meter("ufd-network-downloads") == "0 项", "The dashboard did not start idle.");
+        await CaptureDashboard("network-idle");
+        var idlePlot = Readout("ufd-network-trend").Bounds.Size;
+        var queue = Readout("ufd-queue");
+        var network = Readout("ufd-network-trend").GetVisualAncestors().OfType<Border>()
+            .First(card => AutomationProperties.GetName(card) == "网络状况");
+        Require(idlePlot.Height >= 70 && Math.Abs(network.Bounds.Height - queue.Bounds.Height) <= 1 &&
+            network.Bounds.Top == queue.Bounds.Top, "The two dashboard columns are not aligned.");
+        void CheckSectionRail(Button first, bool vertical)
+        {
+            var strip = (Panel)first.Parent!;
+            var rail = (Border)strip.Parent!;
+            var last = strip.Children[^1];
+            var start = first.TranslatePoint(default, rail)!.Value;
+            var end = last.TranslatePoint(new Point(last.Bounds.Width, last.Bounds.Height), rail)!.Value;
+            Require(vertical ? last.Bounds.Top > first.Bounds.Top && last.Bounds.Left == first.Bounds.Left
+                : last.Bounds.Top == first.Bounds.Top && last.Bounds.Left > first.Bounds.Left,
+                "Section buttons did not follow the available width.");
+            Require(Math.Abs(start.X - (rail.Bounds.Width - end.X)) <= 1 &&
+                Math.Abs(start.Y - (rail.Bounds.Height - end.Y)) <= 1,
+                $"Section rail has uneven outer padding: {start}, {end}, {rail.Bounds}.");
+            if (vertical)
+                Require(strip.Children.All(b => Math.Abs(b.Bounds.Width - first.Bounds.Width) <= 1),
+                    "Stacked section buttons did not fill the same width.");
+        }
+        var nav = window.FindControl<StackPanel>("NavBar")!;
+        ((Button)nav.Children[2]).RaiseEvent(new RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+        var batch = await Find<Button>("批量链接");
+        await Task.Delay(370);
+        CheckSectionRail(batch, true);
+        await CaptureDashboard("section-rail");
+        double originalWidth = window.Width;
+        window.Width = 500;
+        var lastSection = ((Panel)batch.Parent!).Children[^1];
+        await Until(() => lastSection.Bounds.Top == batch.Bounds.Top && lastSection.Bounds.Left > batch.Bounds.Left ? batch : null,
+            "compact batch rail");
+        CheckSectionRail(batch, false);
+        double originalHeight = window.Height;
+        double originalScale = window.RenderScaling;
+        window.SetRenderScaling(1.25);
+        window.Width = 460;
+        window.Height = 420;
+        var recognize = await Find<Button>("识别批量链接");
+        await Until(() => window.ClientSize == new Size(460, 420) &&
+            recognize.TranslatePoint(new Point(0, recognize.Bounds.Height), window) is { } bottom &&
+            bottom.Y <= window.FindControl<Border>("Footer")!.Bounds.Top ? recognize : null,
+            "batch submission above the footer at minimum size and 125% scaling");
+        CheckSectionRail(batch, false);
+        window.SetRenderScaling(originalScale);
+        window.Height = originalHeight;
+        window.Width = originalWidth;
+        await Until(() => lastSection.Bounds.Top > batch.Bounds.Top && lastSection.Bounds.Left == batch.Bounds.Left ? batch : null,
+            "restored batch rail");
         await Button("设置");
+        CheckSectionRail(await Find<Button>("传输与安全"), true);
         await Click(window, await Find<Button>("外观与存储"));
         var reduced = await Find<CheckBox>("减少动态效果");
+        bool initialMotion = window.Classes.Contains("motion");
         await Click(window, reduced);
         Require(reduced.IsChecked == true, "The settings row did not toggle.");
+        await Until(() => !window.Classes.Contains("motion") ? window : null, "the reduced-motion setting");
+        await CheckNavigationMotion(window);
+        await CheckContactAndFocus(window);
+        await CheckNoticeMotion(window);
+        await Button("设置");
+        if (initialMotion)
+        {
+            await Button("外观与存储");
+            await Click(window, await Find<CheckBox>("减少动态效果"));
+            await Until(() => window.Classes.Contains("motion") ? window : null, "restored motion preference");
+        }
         await Button("传输与安全");
         await Button("UltraFast");
         var config = Path.Combine(data, "settings.toml");
@@ -264,7 +552,7 @@ public sealed partial class SmokeApp : App
         var disclose = await Until(() => window.GetVisualDescendants().OfType<Expander>()
             .FirstOrDefault(item => Equals(item.Header, "扫描器与会话权限") && item.IsEffectivelyVisible), "scanner preferences");
         // The disclosure starts collapsed. Its header is the entire visible control.
-        await Click(window, disclose, verifyPaint: false);
+        await Click(window, disclose);
         var local = await Find<CheckBox>("允许本次会话访问本地网络");
         await Click(window, local);
         Require(local.IsChecked == true, "The session permission row did not toggle.");
@@ -277,6 +565,15 @@ public sealed partial class SmokeApp : App
         await Find<CheckBox>("notes.txt");
         await Click(window, await Find<Button>("音频"));
         var song = await Find<CheckBox>("theme.wav");
+        if (initialMotion)
+        {
+            var row = (Grid)song.Parent!;
+            await Until(() =>
+            {
+                AvaloniaHeadlessPlatform.ForceRenderTimerTick(1);
+                return row.Opacity is > .76 and < 1 ? row : null;
+            }, "the filtered audio row sliding into view");
+        }
         Require(!window.GetVisualDescendants().OfType<CheckBox>().Any(c => AutomationProperties.GetName(c) == "notes.txt"),
             "The audio filter left a non-audio file visible.");
         await Click(window, song);
@@ -293,6 +590,8 @@ public sealed partial class SmokeApp : App
         await Button("下载所选");
         await Button("查看队列");
         await Find<TextBlock>("已完成");
+        Require(!window.FindControl<ContentControl>("SelectionTray")!.IsEffectivelyVisible,
+            "Asset commands stayed visible in the download queue.");
         var files = Directory.GetFiles(Path.Combine(data, "Downloads"));
         Require(files.Length == 1 && Path.GetFileName(files[0]) == "theme.wav", "The queue downloaded the wrong items.");
         await Click(window, await Find<Button>("待确认"));
@@ -304,7 +603,29 @@ public sealed partial class SmokeApp : App
         await Until(() => Meter("ufd-speed") != "0 B/s" && Meter("ufd-network-peak") != "0 B/s" &&
             Meter("ufd-network-downloads") == "1 项" ? new object() : null, "live network readouts");
         var chart = Readout("ufd-network-trend");
-        Require(chart.Bounds.Width > 300 && chart.Bounds.Height >= 70, "The wide network chart lost its plot area.");
+        Require(chart.Bounds.Width > 300 && chart.Bounds.Size == idlePlot,
+            $"Starting a download resized the plot: {idlePlot} to {chart.Bounds.Size}.");
+        void CheckLens(bool compact)
+        {
+            var lens = window.FindControl<Border>("Lens")!;
+            var island = window.FindControl<Border>("Island")!;
+            var first = window.FindControl<StackPanel>("NavBar")!.Children[0];
+            var origin = lens.TranslatePoint(default, island)!.Value;
+            var inset = (island.Bounds.Height - lens.Bounds.Height) / 2;
+            if (compact)
+            {
+                var glyph = first.GetVisualDescendants().OfType<Viewbox>().First();
+                var center = glyph.TranslatePoint(new Point(glyph.Bounds.Width / 2, glyph.Bounds.Height / 2), lens)!.Value;
+                Require(Math.Abs(center.X - lens.Bounds.Width / 2) <= 1 && Math.Abs(center.Y - lens.Bounds.Height / 2) <= 1,
+                    $"Compact navigation glyph is off-center at {center} in {lens.Bounds}.");
+            }
+            Require(Math.Abs(origin.X - inset) < .6 && Math.Abs(origin.Y - inset) < .6 &&
+                Math.Abs(lens.Bounds.Width + 2 * inset - first.Bounds.Width) < .6 &&
+                lens.CornerRadius.TopLeft * 2 == lens.Bounds.Height &&
+                (!compact || Math.Abs(lens.Bounds.Width - lens.Bounds.Height) < .6),
+                $"Navigation geometry: compact={compact}, origin={origin}, lens={lens.Bounds}, island={island.Bounds}, tab={first.Bounds}.");
+        }
+        CheckLens(false);
         await CaptureDashboard("network-wide");
         await Until(() => window.GetVisualDescendants().OfType<TextBlock>()
             .FirstOrDefault(text => text.IsEffectivelyVisible && text.Text?.StartsWith("预计剩余 ") == true),
@@ -322,16 +643,60 @@ public sealed partial class SmokeApp : App
         Require(Directory.GetFiles(Path.Combine(data, "Downloads")).Length == 2, "Re-adding a removed job duplicated its file.");
 
         window.Width = 500;
+        window.Height = 420;
+        await Button("查看队列");
+        var remaining = (await Find<TextBlock>("theme.wav")).GetVisualAncestors().OfType<Border>()
+            .First(card => card.Classes.Contains("queueEntry"));
+        var viewport = window.FindControl<ScrollViewer>("Scroll")!;
+        await Until(() => remaining.TranslatePoint(default, viewport) is { } origin &&
+            origin.Y >= 0 && origin.Y + remaining.Bounds.Height <= viewport.Viewport.Height + 1
+            ? remaining : null, "the first job and its actions after jumping to the queue");
+        window.Height = 720;
+        await Until(() => window.ClientSize == new Size(500, 720) && queue.Bounds.Top > network.Bounds.Top &&
+            viewport.Extent.Height <= viewport.Viewport.Height && queue.TranslatePoint(new Point(0, queue.Bounds.Height), window) is { } end &&
+            end.Y <= window.FindControl<Border>("Footer")!.Bounds.Top
+            ? queue : null, "the full single-job queue above the compact footer");
         window.Height = 520;
-        await Until(() => chart.Bounds.Width > 295 && chart.Bounds.Width < 455
+        await Until(() => window.ClientSize.Width < 600 && window.FindControl<StackPanel>("NavBar")!.Children[0].Bounds.Width == 48
+            && chart.Bounds.Width > 295 && chart.Bounds.Width < 455
             && chart.TranslatePoint(default, window)?.Y > Readout("ufd-speed").TranslatePoint(default, window)?.Y
             ? new object() : null, "stacked compact network plot");
+        CheckLens(true);
         await CaptureDashboard("network-compact", compact: true);
         await Button("素材");
-        await Find<Button>("下载所选");
+        await CheckSelectionTray(window, await Find<Button>("下载所选"));
         Require(window.ClientSize.Width < 600, "The compact layout was not exercised.");
         Console.WriteLine("PASS the network dashboard used real download rates, kept the recent peak and stacked at compact width.");
         Console.WriteLine("PASS offscreen Skia frames, UltraFast settings, download queue, ETA, removal and re-adding, and compact layout.");
+    }
+
+    private static async Task CheckSelectionTray(Window window, Button submit)
+    {
+        var scroll = window.FindControl<ScrollViewer>("Scroll")!;
+        var tray = window.FindControl<ContentControl>("SelectionTray")!;
+        var original = window.ClientSize;
+        window.Width = 460;
+        window.Height = 420;
+        await Until(() => window.ClientSize.Width == 460 && scroll.Extent.Height > scroll.Viewport.Height
+            && tray.Bounds.Height > 0 ? tray : null, "scrollable assets at minimum width");
+        scroll.Offset = default;
+        await Task.Delay(120);
+        var start = submit.TranslatePoint(default, window)!.Value;
+        var viewportEnd = scroll.TranslatePoint(new Point(0, scroll.Bounds.Height), window)!.Value.Y;
+        var first = scroll.GetVisualDescendants().OfType<CheckBox>().First(b => b.Classes.Contains("asset") && b.IsEffectivelyVisible);
+        var firstTop = first.TranslatePoint(default, scroll)!.Value.Y;
+        Require(firstTop >= 0 && firstTop + first.Bounds.Height <= scroll.Viewport.Height + 1,
+            "The first material is clipped at minimum size.");
+        Require(start.Y >= viewportEnd && new Rect(window.ClientSize).Contains(new Rect(start, submit.Bounds.Size)),
+            "The asset action overlaps the viewport or is clipped.");
+        scroll.Offset = new Vector(0, scroll.Extent.Height);
+        await Until(() => scroll.Offset.Y > 0 ? scroll : null, "bottom of the asset list");
+        await Task.Delay(120);
+        Require(submit.TranslatePoint(default, window) == start, "Asset action moved while scrolling the list.");
+        scroll.Offset = default;
+        window.Width = original.Width;
+        window.Height = original.Height;
+        Console.WriteLine("PASS asset confirmation stays reachable at both ends of a compact list.");
     }
 
     private static async Task RemoveDownloadRow(Window window, TextBlock title)
@@ -354,7 +719,82 @@ public sealed partial class SmokeApp : App
         Console.WriteLine("PASS download-list removal persists across restart and preserves the output file.");
     }
 
-    private static async Task CheckVsrDialog(IClassicDesktopStyleApplicationLifetime desktop, Window window, string data, bool encode)
+    private static void DragDivider(Window view, Slider slider)
+    {
+        var center = slider.TranslatePoint(new Point(slider.Bounds.Width / 2, slider.Bounds.Height / 2), view)!.Value;
+        var end = center + new Vector(slider.Bounds.Width / 4, 0);
+        view.MouseMove(center);
+        view.MouseDown(center, MouseButton.Left);
+        view.MouseMove(end);
+        view.MouseUp(end, MouseButton.Left);
+        Require(Math.Abs(slider.Value - 75) < .5, "The divider did not follow the pointer.");
+    }
+
+    // A moving thumb alone does not prove that the compositor updated the source clip.
+    // Use two flat colors so this runs without a GPU or the optional video tools.
+    private static async Task CheckComparison()
+    {
+        static Image Swatch(Avalonia.Media.IBrush color) => new()
+        {
+            Height = 132, Stretch = Avalonia.Media.Stretch.Fill,
+            Source = new Avalonia.Media.DrawingImage
+            {
+                Drawing = new Avalonia.Media.GeometryDrawing
+                {
+                    Geometry = new Avalonia.Media.RectangleGeometry(new Rect(0, 0, 400, 132)), Brush = color
+                }
+            }
+        };
+        var original = Swatch(Avalonia.Media.Brushes.Teal);
+        var output = Swatch(Avalonia.Media.Brushes.SteelBlue);
+        var frames = new FrameComparison(original, output);
+        var view = new Window { Width = 800, Height = 440, Content = new StackPanel { Children = { frames.Modes, frames } } };
+        frames.ShowOriginal(true);
+        view.Show();
+        try
+        {
+            var slider = await Until(() => frames.GetVisualDescendants().OfType<Slider>()
+                .SingleOrDefault(s => s.Bounds.Width > 700), "frame comparison");
+            async Task CheckBoundary()
+            {
+                await Task.Delay(80);
+                AvaloniaHeadlessPlatform.ForceRenderTimerTick(2);
+                using var image = view.CaptureRenderedFrame() ?? throw new InvalidOperationException("Missing comparison frame.");
+                var origin = slider.TranslatePoint(default, view)!.Value;
+                var line = (int)Math.Round(origin.X + slider.Bounds.Width * slider.Value / 100);
+                var y = (int)origin.Y + 25;
+                using var pixels = image.Lock();
+                int Pixel(int x) => Marshal.ReadInt32(pixels.Address, y * pixels.RowBytes + 4 * x);
+                int left = Pixel((int)origin.X + 20), right = Pixel((int)origin.X + (int)slider.Bounds.Width - 20);
+                Require(left != right && Pixel(line - 5) == left && Pixel(line + 5) == right,
+                    $"The rendered source boundary did not match the thumb at {slider.Value:F1}%.");
+            }
+            await CheckBoundary();
+            DragDivider(view, slider);
+            await CheckBoundary();
+            slider.Focus();
+            view.KeyPress(Key.Left, RawInputModifiers.None, PhysicalKey.ArrowLeft, "ArrowLeft");
+            view.KeyRelease(Key.Left, RawInputModifiers.None, PhysicalKey.ArrowLeft, "ArrowLeft");
+            Require(Math.Abs(slider.Value - 74) < .5, "The keyboard did not move the divider.");
+            await CheckBoundary();
+            var modes = frames.Modes.GetVisualDescendants().OfType<Button>().ToArray();
+            await Click(view, modes[1], verifyPaint: false);
+            await Until(() => !slider.IsVisible && original.Bounds.Width is > 300 and < 400 &&
+                Math.Abs(original.Bounds.Width - output.Bounds.Width) <= 1 ? original : null, "paired comparison frames");
+            view.Width = 460;
+            await Until(() => original.Bounds.Width > 420 && output.TranslatePoint(default, original)?.Y >= original.Bounds.Height
+                ? original : null, "stacked comparison frames");
+            await Click(view, modes[0], verifyPaint: false);
+            await Until(() => slider.IsVisible && slider.Bounds.Width is > 420 and <= 460 ? slider : null, "compact slider");
+            Require(Math.Abs(slider.Value - 74) < .5, "Changing the layout reset the divider position.");
+            await CheckBoundary();
+            Console.WriteLine("PASS rendered wipe, pointer, keyboard and responsive paired frame comparison.");
+        }
+        finally { view.Close(); }
+    }
+
+    private static async Task CheckVsrDialog(IClassicDesktopStyleApplicationLifetime desktop, Window window, string data,
+        bool encode, bool previews)
     {
         window.Width = 1110;
         window.Height = 758;
@@ -373,7 +813,7 @@ public sealed partial class SmokeApp : App
         await Click(window, await Find<Button>(window, "素材"), verifyPaint: false);
         await Click(window, await Find<Button>(window, "视频"), verifyPaint: false);
         var material = await Find<CheckBox>(window, "fixture.mp4");
-        if (encode)
+        if (previews || encode)
         {
             async Task CheckOpeningPreview(CheckBox asset, bool partial)
             {
@@ -385,6 +825,16 @@ public sealed partial class SmokeApp : App
                 await Until(() => image.Source is not null ? new object() : null, "decoded material frame");
                 var position = player.GetVisualDescendants().OfType<NumericUpDown>().Single();
                 Require(position.IsVisible == !partial, "The material preview showed the wrong seek controls.");
+                Require(player.WindowDecorations == WindowDecorations.BorderOnly, "The media viewer used a native title bar.");
+                if (!partial)
+                {
+                    player.Width = 460;
+                    player.Height = 420;
+                    var previous = image.Source;
+                    position.Value = Math.Min(.2m, position.Maximum);
+                    await Click(player, await Find<Button>(player, "查看此帧"), verifyPaint: false);
+                    await Until(() => image.Source != previous ? image : null, "seeking the preview in a small window");
+                }
                 await Click(player, await Find<Button>(player, "关闭预览"), verifyPaint: false);
             }
             await CheckOpeningPreview(material, partial: false);
@@ -398,6 +848,7 @@ public sealed partial class SmokeApp : App
         await Click(window, await Find<Button>(window, "RTX 超分"), verifyPaint: false);
         var dialog = await Until(() => desktop.Windows.FirstOrDefault(w => w.Title == "NVIDIA RTX 超分辨率"),
             "NVIDIA choices");
+        Require(dialog.WindowDecorations == WindowDecorations.BorderOnly, "The RTX dialog used a native title bar.");
         var model = await Find<ComboBox>(dialog, "RTX 模型");
         var quality = await Find<ComboBox>(dialog, "编码画质");
         var mode = await Find<ComboBox>(dialog, "处理速度");
@@ -429,6 +880,14 @@ public sealed partial class SmokeApp : App
             var original = await Find<Image>(comparison, "原片画面");
             var current = await Find<Image>(comparison, "预览画面");
             await Until(() => original.Source is not null && current.Source is not null ? new object() : null, "decoded comparison frames");
+            var slider = await Find<Slider>(comparison, "画面对比分界线");
+            await Until(() => slider.Bounds.Width > 200 ? slider : null, "comparison slider layout");
+            DragDivider(comparison, slider);
+            await Click(comparison, await Find<Button>(comparison, "并排对比"), verifyPaint: false);
+            await Until(() => !slider.IsVisible && original.Bounds.Width > 0 &&
+                Math.Abs(original.Bounds.Width - current.Bounds.Width) <= 1 ? original : null, "paired comparison frames");
+            await Click(comparison, await Find<Button>(comparison, "滑动对比"), verifyPaint: false);
+            Require(slider.IsVisible && Math.Abs(slider.Value - 75) < 1, "Toggling the comparison lost the divider position.");
             var position = await Find<NumericUpDown>(comparison, "预览时间（秒）");
             Require(position.Maximum > 0, "The preview did not expose its duration.");
             position.Value = Math.Min(.1m, position.Maximum);

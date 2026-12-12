@@ -23,10 +23,10 @@ public partial class MainWindow
 
     private Control BuildVisualFormats(JsonArray assets)
     {
-        var target = new ComboBox { Width = 210, PlaceholderText = T("先选中视频"), VerticalAlignment = VerticalAlignment.Center };
+        var target = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch, PlaceholderText = T("先选中视频"), VerticalAlignment = VerticalAlignment.Center };
         AutomationProperties.SetName(target, T("要设置保存方式的视频"));
         var buttons = new Dictionary<string, Button>();
-        var choices = Actions(target);
+        var choices = new WrapPanel { ItemSpacing = 1, LineSpacing = 2 };
         int[] videos = [];
         foreach (var (kind, label) in new[] { ("original", T("完整视频")), ("original-audio", T("原声")), ("clip", T("截取片段")) })
         {
@@ -48,12 +48,7 @@ public partial class MainWindow
         }
         var panel = new Border
         {
-            Background = Brush.Parse("#EDF5F3"),
-            BorderBrush = Edge,
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(14),
-            Padding = new Thickness(9, 4, 5, 4),
-            Child = choices,
+            Child = AdaptivePair(target, SegmentStrip(choices), Language == DefaultLanguage ? 515 : 660),
             IsVisible = assets.Any(asset => Str(asset, "kind") is "video" or "playlist")
         };
         void UpdateOptions()
@@ -168,6 +163,9 @@ internal sealed class VisualSelectionSurface : Control
     private Rect? crop;
     private Point pointer;
     private IPointer? captured;
+    private VisualRegion? hovered;
+    private double confirm;
+    private Point confirmedAt;
 
     public event Action? CropChanged;
     public bool CanSaveCrop => crop.HasValue;
@@ -205,6 +203,7 @@ internal sealed class VisualSelectionSurface : Control
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
         FinishDrag();
+        hovered = null;
         image?.Dispose();
         image = null;
         base.OnDetachedFromVisualTree(e);
@@ -241,6 +240,13 @@ internal sealed class VisualSelectionSurface : Control
             context.DrawRectangle(null, Underline, box, 6, 6);
             context.DrawRectangle(null, Crop, box, 6, 6);
         }
+        if (confirm > 0)
+        {
+            using var fade = context.PushOpacity(confirm);
+            double radius = 4 + 7 * (1 - confirm);
+            context.DrawEllipse(null, Outline, confirmedAt, radius, radius);
+        }
+        Rect? pending = null;
         if (anchor is { } start && (Math.Abs(pointer.X - start.X) >= 5 || Math.Abs(pointer.Y - start.Y) >= 5))
         {
             var box = new Rect(start, pointer).Normalize();
@@ -249,10 +255,25 @@ internal sealed class VisualSelectionSurface : Control
             context.FillRectangle(Shade, new Rect(new Point(page.Left, box.Top), box.BottomLeft));
             context.FillRectangle(Shade, new Rect(box.TopRight, new Point(page.Right, box.Bottom)));
             context.DrawRectangle(Highlight, Outline, box, 7, 7);
+            if (box.Width >= 5 && box.Height >= 5)
+                pending = box;
+            context.DrawEllipse(Badge, Outline, start, 3, 3);
+            context.DrawEllipse(Badge, Outline, pointer, 3, 3);
         }
-        foreach (var region in regions.Where(r => selected.Contains(r.Index)))
+        else if (anchor is { } down)
+            context.DrawEllipse(Badge, Outline, down, 4, 4);
+        foreach (var region in regions)
         {
             var box = Scale(region.Bounds, page);
+            if (!selected.Contains(region.Index))
+            {
+                if (pending is { } area && area.Intersects(box) || anchor == null && hovered == region)
+                {
+                    context.DrawRectangle(null, Underline, box, 6, 6);
+                    context.DrawRectangle(null, Outline, box, 6, 6);
+                }
+                continue;
+            }
             context.DrawRectangle(null, Underline, box, 6, 6);
             context.DrawRectangle(Highlight, Outline, box, 6, 6);
             if (box.Width < 25 || box.Height < 25)
@@ -264,6 +285,22 @@ internal sealed class VisualSelectionSurface : Control
         }
     }
 
+    private VisualRegion? RegionAt(Point position, Rect page)
+    {
+        VisualRegion? hit = null;
+        double smallest = double.PositiveInfinity;
+        foreach (var region in regions)
+        {
+            var size = region.Bounds.Width * region.Bounds.Height;
+            if (size < smallest && Scale(region.Bounds, page).Contains(position))
+            {
+                smallest = size;
+                hit = region;
+            }
+        }
+        return hit;
+    }
+
     protected override void OnPointerPressed(PointerPressedEventArgs e)
     {
         base.OnPointerPressed(e);
@@ -271,7 +308,11 @@ internal sealed class VisualSelectionSurface : Control
         if (image == null || captured != null || !PictureRect().Contains(position) ||
             !e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
             return;
+        hovered = null;
+        (TopLevel.GetTopLevel(this) as MainWindow)?.Motion.Cancel(this);
+        confirm = 0;
         anchor = pointer = position;
+        InvalidateVisual();
         captured = e.Pointer;
         e.Pointer.Capture(this);
         Focus();
@@ -281,6 +322,18 @@ internal sealed class VisualSelectionSurface : Control
     protected override void OnPointerMoved(PointerEventArgs e)
     {
         base.OnPointerMoved(e);
+        if (captured == null)
+        {
+            var position = e.GetPosition(this);
+            var page = PictureRect();
+            var next = image == null ? null : RegionAt(position, page);
+            if (hovered != next)
+            {
+                hovered = next;
+                InvalidateVisual();
+            }
+            return;
+        }
         if (captured != e.Pointer)
             return;
         pointer = Clamp(e.GetPosition(this), PictureRect());
@@ -288,6 +341,12 @@ internal sealed class VisualSelectionSurface : Control
         e.Handled = true;
     }
 
+    protected override void OnPointerExited(PointerEventArgs e)
+    {
+        base.OnPointerExited(e);
+        hovered = null;
+        InvalidateVisual();
+    }
     protected override void OnPointerReleased(PointerReleasedEventArgs e)
     {
         base.OnPointerReleased(e);
@@ -299,8 +358,7 @@ internal sealed class VisualSelectionSurface : Control
         var hits = regions.Select(region => (region.Index, Bounds: Scale(region.Bounds, page)));
         if (box.Width < 5 && box.Height < 5)
         {
-            var first = hits.Where(hit => hit.Bounds.Contains(pointer))
-                .OrderBy(hit => hit.Bounds.Width * hit.Bounds.Height).Select(hit => (int?)hit.Index).FirstOrDefault();
+            var first = RegionAt(pointer, page)?.Index;
             if (first is int index && !selected.Remove(index))
                 selected.Add(index);
         }
@@ -312,7 +370,10 @@ internal sealed class VisualSelectionSurface : Control
                 box.Width / page.Width, box.Height / page.Height);
             CropChanged?.Invoke();
         }
+        confirmedAt = pointer;
         FinishDrag();
+        if (TopLevel.GetTopLevel(this) is MainWindow window)
+            window.Motion.Play(this, .20, t => { confirm = 1 - MotionTimeline.Ease(t); InvalidateVisual(); });
         changed();
         e.Handled = true;
     }

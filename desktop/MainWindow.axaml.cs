@@ -15,26 +15,26 @@ namespace Ufd.Desktop;
 
 public partial class MainWindow : Window
 {
+    internal MotionTimeline Motion { get; }
     private readonly CoreClient core = new();
     private readonly Dictionary<string, JobRow> jobs = [];
     private readonly List<Button> tabs = [];
-    private readonly List<TextBlock> tabLabels = [];
-    private readonly MatrixTransform lensTransform = new();
+    private readonly List<(TextBlock Light, TextBlock Dark)> tabLabels = [];
+    private readonly TranslateTransform lensTransform = new();
     private readonly TranslateTransform pagePosition = new();
-    private const double LensBase = 82;
-    private double lensX, lensWidth = LensBase, tabWidth = LensBase;
+    private const double LensBase = 96;
+    private double lensX, lensWidth = LensBase, tabWidth = LensBase, lensVelocity;
     private static readonly IBrush IslandText = Brush.Parse("#E6F2EE");
-    private readonly List<Avalonia.Controls.Shapes.Path> navGlyphs = [];
     private readonly string? dataDir;
     private bool accepted, ready, closing, mayClose, reduceMotion, local, peers;
-    private int page = -1, motionGeneration, lookup;
+    private int page = -1, lookup;
     private string folder = "", root = "", pairToken = "";
     private JsonNode? settings, discovery;
     private string? source;
     private readonly HashSet<int> chosen = [];
     private string category = "all", queueFilter = "all";
     private readonly TextBox link = new() { PlaceholderText = T("粘贴网页、分享链接或文件地址"), Classes = { "composer" } };
-    private readonly TextBox batchText = new() { AcceptsReturn = true, Height = 115, PlaceholderText = T("每行粘贴一个链接") };
+    private readonly TextBox batchText = new() { AcceptsReturn = true, Height = 192, PlaceholderText = T("每行粘贴一个链接") };
     private readonly TextBox siteUrl = new() { PlaceholderText = T("站点入口链接") };
     private readonly TextBlock heroStatus = Text(T("准备就绪"), 12, Teal);
     private NetworkDashboard network = new();
@@ -51,7 +51,9 @@ public partial class MainWindow : Window
     public MainWindow() : this(null) { }
     internal MainWindow(string? directory)
     {
+        Motion = new MotionTimeline(this);
         InitializeComponent();
+        TextOptions.SetTextRenderingMode(this, TextRenderingMode.Antialias);
         RefreshMotion();
         Activated += (_, _) => RefreshMotion();
         if (OperatingSystem.IsWindows() && TryGetPlatformHandle()?.HandleDescriptor == "HWND")
@@ -62,34 +64,46 @@ public partial class MainWindow : Window
                 return IntPtr.Zero;
             });
         AddHandler(KeyDownEvent, Shortcuts, RoutingStrategies.Tunnel);
-        if (OperatingSystem.IsWindows())
-            FontFamily = new FontFamily("Microsoft YaHei UI");
         dataDir = directory;
-        Lens.RenderTransformOrigin = new RelativePoint(0, .5, RelativeUnit.Relative);
         Lens.RenderTransform = lensTransform;
+        FolderIcon.Content = Icon("folder", Teal, 16);
         PageHost.RenderTransform = pagePosition;
         string[] icons = ["download", "assets", "batch", "settings"];
         for (int i = 0; i < icons.Length; i++)
         {
             int index = i;
             var b = Button("", () => Navigate(index), "nav");
-            var name = Text("", 13, Brushes.White, true);
-            var glyph = Icon(icons[i], i == 0 ? Ink : Brushes.White, 15);
-            b.Content = Row(6, glyph, name);
+            var light = NavigationLabel(icons[i], IslandText, out var name);
+            var dark = NavigationLabel(icons[i], Ink, out var inkName);
+            Avalonia.Automation.AutomationProperties.SetAccessibilityView(inkName, Avalonia.Automation.AccessibilityView.Raw);
+            b.Content = light;
             b.Width = LensBase;
-            navGlyphs.Add((Avalonia.Controls.Shapes.Path)((Canvas)((Viewbox)glyph).Child!).Children[0]);
             tabs.Add(b);
-            tabLabels.Add(name);
+            tabLabels.Add((name, inkName));
             NavBar.Children.Add(b);
+            // Match the nav template's content presenter. Padding on a Border
+            // rounds differently from the presenter's margin at fractional DPI.
+            NavInk.Children.Add(new Border
+            {
+                Width = LensBase,
+                Child = new Avalonia.Controls.Presenters.ContentPresenter
+                {
+                    Margin = new Thickness(6), Content = dark,
+                    HorizontalContentAlignment = HorizontalAlignment.Center,
+                    VerticalContentAlignment = VerticalAlignment.Center
+                }
+            });
         }
         SizeChanged += (_, e) => ResizeTabs(e.NewSize.Width);
+        ScalingChanged += (_, _) => ResizeTabs(Bounds.Width);
         Island.IsEnabled = false;
         Island.IsVisible = false;
         foreach (var (icon, act) in new (string, Action)[] {
             ("min",()=>WindowState=WindowState.Minimized),("max",Maximize),("close",Close) })
         {
             var b = Button("", act, "flat");
-            b.Content = Icon(icon, Muted, 16);
+            b.Content = Icon(icon, Muted, 18);
+            b.Classes.Set("close", icon == "close");
             b.Width = 37;
             b.Height = 40;
             b.Padding = new Thickness(0);
@@ -100,7 +114,7 @@ public partial class MainWindow : Window
                     if (change.Property != WindowStateProperty)
                         return;
                     bool maximized = WindowState == WindowState.Maximized;
-                    b.Content = Icon(maximized ? "restore" : "max", Muted, 16);
+                    b.Content = Icon(maximized ? "restore" : "max", Muted, 18);
                     var label = maximized ? T("还原") : T("最大化");
                     ToolTip.SetTip(b, label);
                     Avalonia.Automation.AutomationProperties.SetName(b, label);
@@ -116,14 +130,18 @@ public partial class MainWindow : Window
             else
                 BeginMoveDrag(e);
         };
-        Dismiss.Click += (_, _) => Notice.IsVisible = false;
+        Dismiss.Click += (_, _) => DismissNotice();
         CancelSetup.Click += (_, _) => Do(() => core.Call("cancel-media-install"));
         ShowQueue.Click += (_, _) =>
         {
             queueFilter = "all";
             Navigate(0, false);
-            queueTabs[0].BringIntoView();
             queueTabs[0].Focus(NavigationMethod.Tab);
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (page == 0 && !closing && taskList.Children.Count > 0)
+                    taskList.Children[0].BringIntoView();
+            }, DispatcherPriority.Loaded);
         };
         FolderButton.Click += (_, _) => Do(async () => { if (accepted) Directory.CreateDirectory(folder); await OpenFolder(folder); });
         core.Notification += OnNotification;
@@ -137,6 +155,7 @@ public partial class MainWindow : Window
             if (closing)
                 return;
             closing = true;
+            Motion.SetReduced(true);
             meter.Stop();
             CloseLivePage();
             try
@@ -147,34 +166,84 @@ public partial class MainWindow : Window
         };
     }
 
+    private static StackPanel NavigationLabel(string icon, IBrush ink, out TextBlock name)
+    {
+        name = Text("", 14, ink);
+        name.FontWeight = FontWeight.Medium;
+        var label = Row(7, Icon(icon, ink, 18), name);
+        label.HorizontalAlignment = HorizontalAlignment.Center;
+        return label;
+    }
+
+    private double ExtraSpace => Bounds.Width < 850 ? 0 : Math.Clamp(Math.Round((Bounds.Height - 770) / 14), 0, 12);
+    private bool CompactHeight => Bounds.Height is > 0 and < 600;
+
+    // Pages can be rebuilt on each visit. Only the attached page should
+    // observe window changes, including rotations and monitor switches.
+    private void FitHeight(Control view, Action<bool> layout)
+    {
+        bool? previous = null;
+        void Update()
+        {
+            if (previous == CompactHeight)
+                return;
+            previous = CompactHeight;
+            layout(CompactHeight);
+        }
+        void Resized(object? sender, SizeChangedEventArgs args) => Update();
+        view.AttachedToVisualTree += (_, _) => { Update(); SizeChanged += Resized; };
+        view.DetachedFromVisualTree += (_, _) => SizeChanged -= Resized;
+    }
+
     private void ResizeTabs(double windowWidth)
     {
-        double fullWidth = Language == DefaultLanguage ? LensBase : 113;
-        bool compact = windowWidth > 0 && windowWidth < Math.Max(640, fullWidth * 4 + 275);
-        double width = compact ? 46 : fullWidth;
+        double fullWidth = Language == DefaultLanguage ? LensBase : 124;
+        double room = Math.Floor((windowWidth - 288) / 4);
+        bool compact = windowWidth > 0 && room < (Language == DefaultLanguage ? 74 : 120);
+        double width = compact ? 48 : windowWidth == 0 ? fullWidth : Math.Min(fullWidth, room);
+        // Match the rounded width of each button before accumulating four offsets.
+        width = Math.Round(width * RenderScaling) / RenderScaling;
+        Wordmark.IsVisible = windowWidth == 0 || windowWidth >= 520;
+        bool shortWindow = Bounds.Height is > 0 and < 735;
+        bool small = windowWidth is > 0 and < 810;
+        double extra = ExtraSpace;
+        int inset = small ? 16 : windowWidth < 1040 ? 24 : 32;
+        Caption.Height = shortWindow ? 64 : small ? 68 : 76 + extra;
+        Footer.Height = shortWindow ? 40 : 44;
+        Caption.Margin = new Thickness(inset, 0);
+        Footer.Padding = new Thickness(inset, 0);
+        SelectionTray.Margin = new Thickness(inset, CompactHeight ? 6 : 8);
+        LiveHost.Margin = new Thickness(inset, 2, inset, 12);
+        Notice.Margin = new Thickness(inset, 0, inset, 6);
+        PageHost.Margin = new Thickness(inset, 6 + extra, inset, shortWindow ? 6 : small ? 12 : 18);
+        batchText.Height = CompactHeight ? Math.Clamp(Bounds.Height - 300, 120, 180)
+            : Math.Clamp(Bounds.Height - (windowWidth - 2 * inset >= 900 ? 460 : 520), 136, 360);
+        UpdateFolderLabel(windowWidth);
         if (width == tabWidth)
             return;
         tabWidth = width;
-        int inset = compact ? 16 : 32;
-        Notice.Margin = new Thickness(inset, 0, inset, 4);
-        PageHost.Margin = new Thickness(inset, 10, inset, 24);
         for (int i = 0; i < tabs.Count; i++)
         {
-            tabs[i].Width = width;
-            tabLabels[i].IsVisible = !compact;
+            NavInk.Children[i].Width = tabs[i].Width = width;
+            var (light, dark) = tabLabels[i];
+            ((StackPanel)light.Parent!).Spacing = ((StackPanel)dark.Parent!).Spacing = compact ? 0 : 7;
+            light.IsVisible = dark.IsVisible = !compact;
         }
-        ++motionGeneration;
+        Motion.Cancel(Lens);
         PositionLens(Math.Max(0, page) * width, width);
         PageHost.Opacity = 1;
-        pagePosition.Y = 0;
+        pagePosition.X = pagePosition.Y = 0;
     }
 
     private void RefreshLanguage()
     {
+        FontFamily = Language == DefaultLanguage
+            ? new FontFamily("Noto Sans SC, PingFang SC, Noto Sans CJK SC, Microsoft YaHei UI, Segoe UI, sans-serif")
+            : new FontFamily("Segoe UI Variable Text, Segoe UI, Noto Sans SC, PingFang SC, Noto Sans CJK SC, Microsoft YaHei UI, sans-serif");
         string[] labels = [T("下载"), T("素材"), T("采集"), T("设置")];
         for (int i = 0; i < tabs.Count; i++)
         {
-            tabLabels[i].Text = labels[i];
+            tabLabels[i].Light.Text = tabLabels[i].Dark.Text = labels[i];
             Avalonia.Automation.AutomationProperties.SetName(tabs[i], labels[i]);
             ToolTip.SetTip(tabs[i], $"{labels[i]}  (Alt+{i + 1})");
         }
@@ -191,7 +260,7 @@ public partial class MainWindow : Window
         heroStatus.Text = T("准备就绪");
         ShowQueue.Content = T("查看队列");
         CancelSetup.Content = T("取消安装");
-        Dismiss.Content = T("关闭");
+        SetGlyph(Dismiss, "close", T("关闭"));
         ToolTip.SetTip(Dismiss, T("关闭提示 (Esc)"));
         EngineLabel.Text = T("正在连接");
         Mode.Text = T("便携版 {0}", typeof(MainWindow).Assembly.GetName().Version?.ToString(3));
@@ -225,17 +294,32 @@ public partial class MainWindow : Window
     }
     private void ShowPolicy(string policy, string version)
     {
-        var sections = Stack(10, Text(T("使用政策 v{0}", version), 19, Ink, true));
+        var sections = Stack(15, SectionTitle(T("使用政策 v{0}", version), "shield"));
+        int number = 0;
         foreach (var line in policy.Split('\n').Select(s => s.Trim()).Where(s => s.Length > 0 && !s.StartsWith('#')))
         {
             if (line.StartsWith("**") && line.IndexOf("**", 2, StringComparison.Ordinal) is var end && end > 2)
             {
-                sections.Children.Add(Stack(3, Text(T(line[2..end].TrimEnd('。')), 14, Ink, true), Text(T(line[(end + 2)..].Trim()), 14, Muted)));
+                var index = Text((++number).ToString("00"), 14, Teal, true);
+                index.VerticalAlignment = VerticalAlignment.Top;
+                index.Margin = new Thickness(0, 1, 0, 0);
+                var body = Text(T(line[(end + 2)..].Trim()), 14, Muted);
+                body.LineHeight = 22;
+                sections.Children.Add(Columns("Auto,*", index, Stack(3, Text(T(line[2..end].TrimEnd('。')), 15, Ink, true), body)));
             }
             else
-                sections.Children.Add(Text(T(line), 15, Muted));
+            {
+                var paragraph = Text(T(line), 15);
+                paragraph.LineHeight = 24;
+                sections.Children.Add(paragraph);
+            }
         }
-        var automatic = new CheckBox { Content = AutoSupportLabel, IsChecked = false, IsVisible = Capability("installable") && !Capability("portable_resolver") };
+        var automatic = new CheckBox
+        {
+            Content = Text(AutoSupportLabel, 14, Muted), IsChecked = false, Classes = { "surface" },
+            IsVisible = Capability("installable") && !Capability("portable_resolver")
+        };
+        Avalonia.Automation.AutomationProperties.SetName(automatic, AutoSupportLabel);
         var agree = BusyButton(T("我同意，开始使用"), T("正在打开…"), async () =>
         {
             PageHost.IsEnabled = false;
@@ -260,14 +344,18 @@ public partial class MainWindow : Window
                 SetLanguage(code);
                 RefreshLanguage();
                 network = new NetworkDashboard();
-                Notice.IsVisible = false;
+                SetNotice(false, animate: false);
                 ShowStatus();
                 ShowPolicy(policy, version);
             }
             finally { PageHost.IsEnabled = ready; }
         });
-        PageHost.Content = Stack(18, Header(T("欢迎使用 UFD"), T("使用前，请阅读本机下载与素材处理的使用政策。")),
-            Card(languages), Card(sections), automatic, agree);
+        agree.HorizontalAlignment = HorizontalAlignment.Right;
+        var policyView = Stack(16, Header(T("欢迎使用 UFD"), T("使用前，请阅读本机下载与素材处理的使用政策。")),
+            Card(Stack(19, languages, Divider(), sections, Divider(), automatic, agree), 24));
+        policyView.MaxWidth = 900;
+        Scroll.Offset = default;
+        PageHost.Content = policyView;
     }
     private void Navigate(int next, bool animate = true)
     {
@@ -281,8 +369,11 @@ public partial class MainWindow : Window
         Island.IsVisible = true;
         Island.IsEnabled = true;
         if (old == 1 && next != 1)
+        {
             ReleaseClip();
-        Notice.IsVisible = false;
+            ClearAssetView();
+        }
+        SetNotice(false, animate: false);
         Scroll.Offset = default;
         PageHost.Content = next switch
         {
@@ -296,62 +387,75 @@ public partial class MainWindow : Window
             RefreshQueue();
             RefreshMeter();
         }
-        var generation = ++motionGeneration;
-        double start = lensX, target = tabWidth * next, startWidth = lensWidth;
+        bool interrupted = Motion.IsMoving(Lens);
+        Motion.Cancel(Lens);
+        double left = lensX, right = lensX + lensWidth, target = tabWidth * next;
         if (!animate || old < 0 || reduceMotion)
         {
             PositionLens(target, tabWidth);
             PageHost.Opacity = 1;
-            pagePosition.Y = 0;
+            pagePosition.X = pagePosition.Y = 0;
             return;
         }
-        var clock = Stopwatch.StartNew();
-        void Frame(TimeSpan _)
+        double center = (left + right) / 2;
+        double travel = target + tabWidth / 2 - center;
+        double duration = .185 + .046 * Math.Min(3, Math.Abs(travel) / tabWidth);
+        double tangent = interrupted ? lensVelocity * duration : 0;
+        // Keep a short braking distance on a reversal, even after a full-width sweep.
+        double limit = tangent * travel < 0 ? tabWidth * .55 : 2.8 * Math.Abs(travel);
+        tangent = Math.Clamp(tangent, -limit, limit);
+        double startWidth = right - left;
+        double stretch = Math.Min(7, .045 * Math.Abs(travel));
+        double entryX = interrupted ? pagePosition.X : Math.Sign(next - old) * 6;
+        double opacity = interrupted ? PageHost.Opacity : .90;
+        Motion.Play(Lens, duration, t =>
         {
-            if (generation != motionGeneration || closing)
-                return;
-            double t = Math.Clamp(clock.Elapsed.TotalSeconds / .38, 0, 1);
-            // An ease-out trajectory, with a travelling leading edge that settles back to a pill.
-            double ease = 1 - Math.Pow(1 - t, 4), swell = Math.Sin(Math.PI * t) * Math.Min(18, Math.Abs(target - start) * .14);
-            double width = tabWidth + (startWidth - tabWidth) * (1 - ease) + swell;
-            PositionLens(Math.Clamp(start + (target - start) * ease - swell * .5, 0, tabs.Count * tabWidth - width), width);
-            var enter = 1 - Math.Pow(1 - Math.Min(1, t * 1.38), 3);
-            PageHost.Opacity = .62 + .38 * enter;
-            pagePosition.Y = 8 * (1 - enter);
-            if (t < 1)
-                RequestAnimationFrame(Frame);
-        }
-        Frame(default);
+            // Cubic Hermite: carry the painted velocity into a retarget and arrive at rest.
+            double u = 1 - t, ease = MotionTimeline.Smooth(t);
+            double position = center + travel * ease + tangent * t * u * u;
+            lensVelocity = (6 * travel * t * u + tangent * u * (1 - 3 * t)) / duration;
+            double width = MotionTimeline.Mix(startWidth, tabWidth, ease) + stretch * 16 * t * t * u * u;
+            double x = Math.Clamp(position - width / 2, 0, tabs.Count * tabWidth - width);
+            PositionLens(x, width);
+            double enter = MotionTimeline.Ease(Math.Min(1, t * 1.4));
+            PageHost.Opacity = MotionTimeline.Mix(opacity, 1, enter);
+            pagePosition.X = entryX * (1 - enter);
+            pagePosition.Y = 0;
+        });
     }
     private void PositionLens(double x, double width)
     {
         lensX = x;
         lensWidth = width;
-        lensTransform.Matrix = new Matrix((width - 8) / LensBase, 0, 0, 1, x + 4, 0);
-        for (int i = 0; i < tabs.Count; i++)
+        double inset = (Island.Height - Lens.Height) / 2;
+        Lens.Width = width - 2 * inset;
+        lensTransform.X = x + inset;
+        // Keep both text runs still. Only the ink under the moving lens changes.
+        NavInk.Clip = new RectangleGeometry(new Rect(lensTransform.X, inset, Lens.Width, Lens.Height))
         {
-            var center = (i + .5) * tabWidth;
-            var brush = center >= x && center <= x + width ? Ink : IslandText;
-            if (tabLabels[i].Foreground == brush)
-                continue;
-            tabLabels[i].Foreground = brush;
-            navGlyphs[i].Stroke = brush;
-        }
+            RadiusX = Lens.Height / 2, RadiusY = Lens.Height / 2
+        };
     }
     private void Maximize() => WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
-    private Control Header(string title, string subtitle)
+    private static Control Header(string title, string subtitle, string? shortHint = null) =>
+        PageHeading(title, Text(subtitle, 14, Muted), shortHint: shortHint);
+    private void UpdateFolderLabel(double width)
     {
-        var flow = new FlowLines { HorizontalAlignment = HorizontalAlignment.Right, Width = 310, Opacity = .62 };
-        var g = new Grid { MinHeight = 89, ClipToBounds = true };
-        g.Children.Add(flow);
-        g.Children.Add(Stack(4, Text(title, 32, Ink, true), Text(subtitle, 14, Muted)));
-        return g;
+        if (!FolderButton.IsVisible)
+            return;
+        var name = Path.GetFileName(Path.TrimEndingDirectorySeparator(folder));
+        if (name.Length == 0)
+            name = folder;
+        var full = T("保存到   ") + name;
+        FolderPath.Text = width < 590 ? name : full;
+        Avalonia.Automation.AutomationProperties.SetName(FolderButton, full);
     }
     private void ShowStatus()
     {
         EngineLabel.Text = ready ? T("核心已连接") : T("核心已断开");
+        Led.Fill = Brush.Parse(ready ? "#598D80" : "#BC633D");
         FolderButton.IsVisible = accepted && folder.Length > 0;
-        FolderButton.Content = T("保存到   ") + Path.GetFileName(Path.TrimEndingDirectorySeparator(folder));
+        UpdateFolderLabel(Bounds.Width);
         ToolTip.SetTip(FolderButton, folder);
         string performance = Str(settings, "performance") switch
         {
@@ -371,6 +475,7 @@ public partial class MainWindow : Window
                 ready = false;
                 Island.IsEnabled = false;
                 PageHost.IsEnabled = false;
+                SelectionTray.IsEnabled = false;
                 RefreshMeter();
                 ShowStatus();
                 Alert(value.ToString());
@@ -381,11 +486,7 @@ public partial class MainWindow : Window
                 PutJob(value);
                 break;
             case "job-removed":
-                if (jobs.Remove(value.ToString()))
-                {
-                    RefreshQueue();
-                    RefreshMeter();
-                }
+                RemoveJob(value.ToString());
                 break;
             case "media-install":
                 UpdateInstallProgress(value);
@@ -473,8 +574,32 @@ public partial class MainWindow : Window
         CancelSetup.IsVisible = false;
         Notice.Background = Brush.Parse(error ? "#F7EAE0" : "#E2EFEB");
         NoticeIcon.Content = Icon(error ? "alert" : "check", error ? Brush.Parse("#895631") : Teal, 18);
-        Notice.IsVisible = true;
-        Reveal(Notice, -5);
+        SetNotice(true);
+    }
+    private void DismissNotice() => SetNotice(false);
+    private void SetNotice(bool show, bool animate = true)
+    {
+        if (!show && !Notice.IsVisible)
+            return;
+        double from = NoticeHost.Fraction;
+        double to = show ? 1 : 0;
+        Notice.IsHitTestVisible = show;
+        if (show)
+            Notice.IsVisible = true;
+        if (!animate || reduceMotion || from == to || LiveHost.IsVisible)
+        {
+            Motion.Cancel(NoticeHost);
+            NoticeHost.SetFraction(to);
+            Notice.IsVisible = show;
+            return;
+        }
+        double duration = .09 + (show ? .14 : .10) * Math.Abs(to - from);
+        Motion.Play(NoticeHost, duration, t =>
+        {
+            NoticeHost.SetFraction(MotionTimeline.Mix(from, to, MotionTimeline.Smooth(t)));
+            if (t >= 1 && !show)
+                Notice.IsVisible = false;
+        });
     }
     private void Do(Func<Task> op) => _ = Run(op);
     private async Task Run(Func<Task> op)

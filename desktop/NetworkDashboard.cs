@@ -10,14 +10,21 @@ namespace Ufd.Desktop;
 
 internal sealed class NetworkDashboard : Border
 {
-    private static readonly IBrush Snow = Brush.Parse("#EDF9F7"), Mist = Brush.Parse("#B9D3D4"),
-        Jade = Brush.Parse("#A8E5D2"), Idle = Brush.Parse("#A5BABC");
+    private static readonly IBrush Idle = Brush.Parse("#839F94");
+    private static readonly FontFamily MeterFace = new("Bahnschrift, Avenir Next, Noto Sans, Noto Sans SC, sans-serif");
     private readonly TextBlock rate = Reading("0 B/s", 36);
     private readonly TextBlock peak = Reading("0 B/s", 18);
     private readonly TextBlock count = Reading(T("0 项"), 18);
-    private readonly TextBlock state = Text(T("当前空闲"), 12, Mist);
+    private readonly TextBlock countLabel = Text(T("下载中的任务"), 13, Muted);
+    private readonly TextBlock state = Text(T("当前空闲"), 13, Muted);
+    private readonly SpeedDial dial = new() { Width = 94, Height = 62 };
     private readonly Border indicator = new() { Width = 6, Height = 6, CornerRadius = new(3) };
-    private readonly NetworkTrend trend = new() { Height = 77, IsHitTestVisible = false };
+    private readonly NetworkTrend trend = new() { IsHitTestVisible = false };
+    private readonly Grid heading, metrics, stats, chart, axis;
+    private readonly TextBlock rateLabel = Text(T("当前下载速率"), 13, Muted);
+    private readonly Border rule, card;
+    private readonly Viewbox reading;
+    private bool? inRibbon;
 
     public NetworkDashboard()
     {
@@ -26,71 +33,145 @@ internal sealed class NetworkDashboard : Border
         AutomationProperties.SetAutomationId(peak, "ufd-network-peak");
         AutomationProperties.SetAutomationId(count, "ufd-network-downloads");
         AutomationProperties.SetAutomationId(trend, "ufd-network-trend");
-        BorderBrush = Brush.Parse("#38615E");
-        BorderThickness = new Thickness(1);
-        CornerRadius = new CornerRadius(20);
-        BoxShadow = BoxShadows.Parse("0 5 18 0 #18172E34");
-        Background = new LinearGradientBrush
-        {
-            StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative),
-            EndPoint = new RelativePoint(1, 1, RelativeUnit.Relative),
-            GradientStops = [new GradientStop(Color.Parse("#152D32"), 0),
-                new GradientStop(Color.Parse("#21474A"), .62), new GradientStop(Color.Parse("#254958"), 1)]
-        };
-        var badge = new Border
-        {
-            Padding = new Thickness(10, 5),
-            CornerRadius = new CornerRadius(12),
-            Background = Brush.Parse("#1FFFFFFF"),
-            Child = Row(6, indicator, state)
-        };
-        var heading = Columns("*,Auto", Row(8, Icon("pulse", Jade, 17), Text(T("网络状况"), 15, Snow, true)), badge);
-        var current = Stack(3, Text(T("当前下载速率"), 12, Mist), rate);
+
+        heading = Columns("*,Auto", SectionTitle(T("网络状况"), "pulse"), Row(7, indicator, state));
+        rule = Divider();
+        reading = new Viewbox { Child = rate, HorizontalAlignment = HorizontalAlignment.Left,
+            StretchDirection = StretchDirection.DownOnly };
+        var current = Columns("*,Auto", Stack(1, rateLabel, reading), dial);
         current.VerticalAlignment = VerticalAlignment.Center;
-        var chart = Stack(4, trend, Columns("*,Auto", Text(T("30 秒前"), 11, Mist), Text(T("现在"), 11, Mist)));
-        var stats = Stack(7, Stack(0, Text(T("30 秒峰值"), 12, Mist), peak),
-            Stack(0, Text(T("下载中的任务"), 12, Mist), count));
-        stats.VerticalAlignment = VerticalAlignment.Center;
-        var metrics = Columns("192,*,126", current, chart, stats);
-        metrics.RowDefinitions = new RowDefinitions("Auto,Auto");
-        Child = Stack(12, heading, metrics);
-        bool? compact = null;
-        SizeChanged += (_, e) =>
+        ToolTip.SetTip(dial, T("指针表示当前速率相对最近 30 秒峰值的比例。"));
+        axis = Columns("*,Auto", Text(T("30 秒前"), 11, Muted), Text(T("现在"), 11, Muted));
+        chart = new Grid
         {
-            bool narrow = e.NewSize.Width < 660;
-            if (narrow == compact)
-                return;
-            compact = narrow;
-            Padding = narrow ? new Thickness(16, 12) : new Thickness(22, 13, 22, 14);
-            rate.FontSize = narrow ? 31 : 36;
-            metrics.ColumnDefinitions = new ColumnDefinitions(narrow ? "*,Auto" : "192,*,126");
-            metrics.ColumnSpacing = narrow ? 12 : 22;
-            metrics.RowSpacing = narrow ? 10 : 0;
-            Grid.SetColumn(stats, narrow ? 1 : 2);
-            Grid.SetColumn(chart, narrow ? 0 : 1);
-            Grid.SetColumnSpan(chart, narrow ? 2 : 1);
-            Grid.SetRow(chart, narrow ? 1 : 0);
+            RowDefinitions = new RowDefinitions("*,Auto"), Children = { trend, axis }
         };
-        Padding = new Thickness(22, 13, 22, 14);
+        Grid.SetRow(axis, 1);
+        var split = new Border { Background = Edge, Width = 1, Height = 31 };
+        stats = Columns("*,Auto,*", Stack(3, Text(T("30 秒峰值"), 13, Muted), Fit(peak)),
+            split, Stack(3, countLabel, Fit(count)));
+        stats.VerticalAlignment = VerticalAlignment.Center;
+        metrics = new Grid { Children = { current, chart, stats } };
+        Grid.SetRow(chart, 1);
+        var layout = new Grid
+        {
+            RowDefinitions = new RowDefinitions("Auto,Auto,*"), Children = { heading, rule, metrics }
+        };
+        Grid.SetRow(rule, 1);
+        Grid.SetRow(metrics, 2);
+        Child = card = Card(layout);
+        SetRibbon(false);
+    }
+
+    private static Viewbox Fit(TextBlock metric) => new()
+    {
+        Child = metric, StretchDirection = StretchDirection.DownOnly,
+        HorizontalAlignment = HorizontalAlignment.Left, Height = 23
+    };
+
+    // Reserve the plot before the first byte arrives. Receiving a sample must
+    // never move the queue or its pause button under a stationary pointer.
+    public void SetRibbon(bool ribbon, double extra = 0, bool shortWindow = false)
+    {
+        bool minimal = ribbon && shortWindow;
+        trend.MinHeight = minimal ? 29 : ribbon ? 40 : 78 + 4 * extra;
+        heading.IsVisible = rule.IsVisible = axis.IsVisible = !minimal;
+        rateLabel.Text = minimal ? state.Text : T("当前下载速率");
+        card.Padding = minimal ? new Thickness(16, 8, 16, 4)
+            : ribbon ? new Thickness(16, 12, 16, 10) : new Thickness(20, 16, 20, 18);
+        if (inRibbon == ribbon)
+            return;
+        inRibbon = ribbon;
+        heading.MinHeight = ribbon ? 25 : 42;
+        rule.Margin = ribbon ? new Thickness(0, 8) : new Thickness(0, 10, 0, 12);
+        dial.IsVisible = !ribbon;
+        reading.Height = ribbon ? 28 : 45;
+        rate.FontSize = ribbon ? 24 : 36;
+        countLabel.Text = ribbon && Language != DefaultLanguage ? T("进行中") : T("下载中的任务");
+        stats.ColumnSpacing = ribbon ? 8 : 18;
+        metrics.RowSpacing = ribbon ? 4 : 9;
+        metrics.ColumnSpacing = ribbon ? 12 : 0;
+        metrics.ColumnDefinitions = new ColumnDefinitions(ribbon ? "2*,3*" : "*");
+        metrics.RowDefinitions = new RowDefinitions(ribbon ? "Auto,Auto" : "Auto,*,Auto");
+        Grid.SetColumn(stats, ribbon ? 1 : 0);
+        Grid.SetRow(stats, ribbon ? 0 : 2);
+        Grid.SetColumnSpan(chart, ribbon ? 2 : 1);
     }
 
     public bool Update(double speed, int downloading, bool online, bool animate)
     {
         double maximum = trend.Sample(speed, animate);
         rate.Text = Bytes(speed) + "/s";
+        rate.Foreground = speed > 0 ? Teal : Ink;
+        dial.Set(maximum > 0 ? speed / maximum : 0, animate);
         peak.Text = Bytes(maximum) + "/s";
         count.Text = T("{0} 项", downloading);
         state.Text = !online ? T("核心已断开") : speed > 0 ? T("正在接收") : downloading > 0 ? T("等待数据") : T("当前空闲");
-        indicator.Background = speed > 0 ? Jade : Idle;
+        if (!heading.IsVisible)
+            rateLabel.Text = state.Text;
+        indicator.Background = speed > 0 ? Teal : Idle;
         return maximum > 0;
     }
 
     private static TextBlock Reading(string value, double size)
     {
-        var label = Text(value, size, Snow, true);
+        var label = Text(value, size, Ink, true);
         label.TextWrapping = TextWrapping.NoWrap;
-        label.FontFamily = new FontFamily("Segoe UI, sans-serif");
+        label.FontFamily = MeterFace;
+        label.FontWeight = FontWeight.Medium;
         return label;
+    }
+}
+
+internal sealed class SpeedDial : Control
+{
+    private static readonly Pen Tick = new(Brush.Parse("#BED4CE"), 1.55, lineCap: PenLineCap.Round);
+    private static readonly Pen Lit = new(Teal, 1.75, lineCap: PenLineCap.Round);
+    private static readonly Pen Hand = new(Teal, 2.2, lineCap: PenLineCap.Round);
+    private static readonly Pen Ring = new(Brush.Parse("#DAEAE3"), 3, lineCap: PenLineCap.Round);
+    private MeterResponse needle;
+    private double target;
+
+    public void Set(double fraction, bool animate)
+    {
+        fraction = Math.Clamp(fraction, 0, 1);
+        if (target == fraction && (animate || needle.Value == target))
+            return;
+        target = fraction;
+        var window = TopLevel.GetTopLevel(this) as MainWindow;
+        if (!animate || window == null)
+        {
+            window?.Motion.Cancel(this);
+            Advance(1);
+            return;
+        }
+        window.Motion.Follow(this, .46, Advance);
+    }
+
+    private void Advance(double step)
+    {
+        needle.Advance(target, step);
+        InvalidateVisual();
+    }
+
+    public override void Render(DrawingContext context)
+    {
+        Point center = new(47, 47);
+        double position = needle.Value;
+        Point At(double fraction, double length)
+        {
+            double angle = Math.PI * (1.1 * fraction - 1.05);
+            return center + new Vector(Math.Cos(angle) * length, Math.Sin(angle) * length);
+        }
+        const int steps = 30;
+        for (int i = 0; i <= steps; i++)
+        {
+            double x = (double)i / steps;
+            context.DrawLine(x <= position ? Lit : Tick, At(x, 43), At(x, i % 5 == 0 ? 34 : 38));
+        }
+        context.DrawEllipse(null, Ring, center, 6, 6);
+        context.DrawLine(Hand, center, At(position, 30));
+        context.DrawEllipse(Teal, null, center, 3.5, 3.5);
     }
 }
 
@@ -99,23 +180,24 @@ internal sealed class NetworkTrend : Control
     private const int Seconds = 30;
     private readonly double[] samples = new double[Seconds + 1];
     private long second = -1;
-    private double peak, plottedEnd, plottedCeiling = 1;
-    private int generation;
-    private static readonly Pen GridLine = new(Brush.Parse("#26BFE2E1"), 1);
+    private double peak, plottedCeiling = 1, shift, departing;
+    private readonly double[] plotted = new double[Seconds + 1];
+    private readonly double[] origins = new double[Seconds + 1];
+    private static readonly Pen GridLine = new(Brush.Parse("#234F7161"), 1);
     private static readonly Pen Trace = new(
         new LinearGradientBrush
         {
             EndPoint = new RelativePoint(1, 0, RelativeUnit.Relative),
-            GradientStops = [new GradientStop(Color.Parse("#84CBB6"), 0),
-                new GradientStop(Color.Parse("#A8DFD5"), .62), new GradientStop(Color.Parse("#B9E9FF"), 1)]
+            GradientStops = [new GradientStop(Color.Parse("#386F61"), 0),
+                new GradientStop(Color.Parse("#427F75"), .62), new GradientStop(Color.Parse("#386A78"), 1)]
         }, 2.2, lineCap: PenLineCap.Round);
     private static readonly IBrush Area = new LinearGradientBrush
     {
         EndPoint = new RelativePoint(0, 1, RelativeUnit.Relative),
-        GradientStops = [new GradientStop(Color.Parse("#65AEE0DD"), 0),
+        GradientStops = [new GradientStop(Color.Parse("#467BB3A4"), 0),
             new GradientStop(Color.Parse("#008ACDCA"), 1)]
     };
-    private static readonly IBrush Halo = Brush.Parse("#33A8E7FF"), Tip = Brush.Parse("#E2F8FF");
+    private static readonly IBrush Halo = Brush.Parse("#4273A99D"), Tip = Brush.Parse("#36695F");
 
     public double Sample(double speed, bool animate)
     {
@@ -134,41 +216,56 @@ internal sealed class NetworkTrend : Control
         double previousPeak = peak;
         if (shifted || increased)
             peak = samples.Max();
-        double ceiling = Math.Max(1, peak * 1.12), end = samples[^1];
-        if (!animate || !IsEffectivelyVisible || TopLevel.GetTopLevel(this) is not { } window)
+        double ceiling = Math.Max(1, peak * 1.12);
+        var window = TopLevel.GetTopLevel(this) as MainWindow;
+        if (!animate || peak == 0 || !IsEffectivelyVisible || window == null)
         {
-            ++generation;
-            if (shifted || increased || plottedCeiling != ceiling || plottedEnd != end)
+            bool moving = window?.Motion.IsMoving(this) == true;
+            window?.Motion.Cancel(this);
+            if (shifted || increased || moving || plottedCeiling != ceiling)
             {
+                samples.CopyTo(plotted, 0);
                 plottedCeiling = ceiling;
-                plottedEnd = end;
+                shift = 0;
                 InvalidateVisual();
             }
         }
         else if (shifted || increased)
         {
-            int ticket = ++generation;
-            double fromCeiling = plottedCeiling, fromEnd = elapsed > 0 ? samples[^2] : plottedEnd;
-            if (previousPeak == 0)
-                fromCeiling = ceiling;
-            long start = Stopwatch.GetTimestamp();
-            void Frame(TimeSpan _)
+            // Scroll existing points horizontally. Cross-fading adjacent heights
+            // would flatten a spike and draw a second one a column to its left.
+            if (shifted && elapsed == 1)
             {
-                if (ticket != generation)
-                    return;
-                double t = IsEffectivelyVisible && TopLevel.GetTopLevel(this) == window
-                    ? Math.Min(1, Stopwatch.GetElapsedTime(start).TotalSeconds / .24) : 1;
-                double ease = 1 - Math.Pow(1 - t, 3);
-                plottedCeiling = fromCeiling + (ceiling - fromCeiling) * ease;
-                plottedEnd = fromEnd + (end - fromEnd) * ease;
-                InvalidateVisual();
-                if (t < 1)
-                    window.RequestAnimationFrame(Frame);
+                departing = plotted[0];
+                Array.Copy(plotted, 1, plotted, 0, Seconds);
+                shift = 1;
             }
-            Frame(default);
+            else if (shifted)
+                shift = 0;
+            plotted.CopyTo(origins, 0);
+            double fromCeiling = previousPeak == 0 ? ceiling : plottedCeiling;
+            double fromShift = shift;
+            window.Motion.Play(this, .22 + .17 * fromShift, t =>
+            {
+                var ease = MotionTimeline.Ease(t);
+                shift = fromShift * (1 - MotionTimeline.Smooth(t));
+                plottedCeiling = MotionTimeline.Mix(fromCeiling, ceiling, ease);
+                for (int i = 0; i < plotted.Length; i++)
+                    plotted[i] = MotionTimeline.Mix(origins[i], samples[i], ease);
+                InvalidateVisual();
+            });
         }
         return peak;
     }
+
+    // For evenly spaced samples the harmonic mean gives a shared tangent
+    // on each slope. Only flatten at a real extremum or a level interval.
+    internal static double SlopeHandle(double left, double right) =>
+        left * right > 0 ? 2 * left * right / (3 * (left + right)) : 0;
+
+    // The right edge intersects the last cubic at t = 1 - shift.
+    internal static double TipHeight(double left, double right, double outgoing, double shift) =>
+        MotionTimeline.Mix(right, left, MotionTimeline.Smooth(shift)) + 3 * shift * shift * (1 - shift) * outgoing;
 
     public override void Render(DrawingContext context)
     {
@@ -177,50 +274,62 @@ internal sealed class NetworkTrend : Control
         if (width < 2 || height < 2)
             return;
         double bottom = height + inset;
+        context.DrawLine(GridLine, new Point(inset, bottom), new Point(inset + width, bottom));
         for (int i = 0; i <= 3; i++)
         {
-            double y = inset + height * i / 3;
-            context.DrawLine(GridLine, new Point(inset, y), new Point(inset + width, y));
+            double x = inset + width * i / 3;
+            context.DrawLine(GridLine, new Point(x, bottom), new Point(x, bottom + 3));
         }
-        for (int i = 0; i <= 6; i++)
+        for (int i = 1; i <= 2; i++)
         {
-            double x = inset + width * i / 6;
-            context.DrawLine(GridLine, new Point(x, inset), new Point(x, bottom));
+            double y = bottom - height * i / 3;
+            context.DrawLine(GridLine, new Point(inset, y), new Point(inset + width, y));
         }
         if (peak == 0)
             return;
 
         Point At(int i)
         {
-            double value = i == Seconds ? plottedEnd : samples[i];
-            return new Point(inset + width * i / Seconds, bottom - height * Math.Min(1, value / plottedCeiling));
+            double value = i < 0 ? departing : plotted[i];
+            return new Point(inset + width * (i + shift) / Seconds, bottom - height * Math.Min(1, value / plottedCeiling));
         }
         var trace = new StreamGeometry();
         var area = new StreamGeometry();
+        double tip = bottom;
         using (var line = trace.Open())
         using (var fill = area.Open())
         {
-            Point previous = At(0);
+            int start = shift > 0 ? -1 : 0;
+            Point previous = At(start);
+            double outgoing = 0;
             line.BeginFigure(previous, false);
-            fill.BeginFigure(new Point(inset, bottom), true);
+            fill.BeginFigure(new Point(previous.X, bottom), true);
             fill.LineTo(previous);
-            for (int i = 1; i <= Seconds; i++)
+            for (int i = start + 1; i <= Seconds; i++)
             {
                 Point next = At(i);
                 double third = (next.X - previous.X) / 3;
-                var first = new Point(previous.X + third, previous.Y);
-                var second = new Point(next.X - third, next.Y);
+                double incoming = i == Seconds ? 0 : SlopeHandle(next.Y - previous.Y, At(i + 1).Y - next.Y);
+                var first = new Point(previous.X + third, previous.Y + outgoing);
+                var second = new Point(next.X - third, next.Y - incoming);
                 line.CubicBezierTo(first, second, next);
                 fill.CubicBezierTo(first, second, next);
+                if (i == Seconds)
+                    tip = TipHeight(previous.Y, next.Y, outgoing, shift);
+                outgoing = incoming;
                 previous = next;
             }
             line.EndFigure(false);
-            fill.LineTo(new Point(inset + width, bottom));
+            fill.LineTo(new Point(previous.X, bottom));
             fill.EndFigure(true);
         }
-        context.DrawGeometry(Area, null, area);
-        context.DrawGeometry(null, Trace, trace);
-        context.DrawEllipse(Halo, null, At(Seconds), 6, 6);
-        context.DrawEllipse(Tip, null, At(Seconds), 2.8, 2.8);
+        using (context.PushClip(new Rect(inset, 0, width, Bounds.Height)))
+        {
+            context.DrawGeometry(Area, null, area);
+            context.DrawGeometry(null, Trace, trace);
+        }
+        var end = new Point(inset + width, tip);
+        context.DrawEllipse(Halo, null, end, 6, 6);
+        context.DrawEllipse(Tip, null, end, 2.8, 2.8);
     }
 }

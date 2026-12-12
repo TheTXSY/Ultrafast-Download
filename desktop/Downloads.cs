@@ -15,62 +15,111 @@ public partial class MainWindow
 {
     private Control BuildDashboard()
     {
-        var intro = new Grid { MinHeight = 106, ClipToBounds = true };
-        var linework = new FlowLines { MaxWidth = 465, Width = 430, HorizontalAlignment = HorizontalAlignment.Right };
-        intro.Children.Add(linework);
-        var status = Row(7, new Border { Width = 6, Height = 6, Background = Teal, CornerRadius = new CornerRadius(3) }, heroStatus);
-        intro.Children.Add(Stack(4, status, Text(T("下载工作台"), 38, Ink, true), Text(T("粘贴链接，选择要保存的视频、音频或文件。"), 14, Muted)));
-        var entryIcon = Icon("link", Teal, 24);
+        var intro = Header(T("下载工作台"), T("粘贴链接，选择要保存的视频、音频或文件。"),
+            shortHint: T("粘贴链接，选择要保存的内容。"));
+        var entryIcon = Icon("link", Teal, 22);
         inspectButton = Button(T("识别链接"), () => Do(() => Inspect(false)), "primary");
-        inspectButton.Content = Row(9, Text(T("识别链接"), 15, Brushes.White, true), Icon("arrow", Brushes.White, 15));
+        var inspectLabel = Text(T("识别链接"), 15, Brushes.White, true);
+        var arrow = Icon("arrow", Brushes.White, 18);
+        inspectButton.Content = Row(12, inspectLabel, arrow);
+        ToolTip.SetTip(inspectButton, T("识别链接"));
         Avalonia.Automation.AutomationProperties.SetAutomationId(link, "ufd-link");
         Avalonia.Automation.AutomationProperties.SetName(link, T("资源链接"));
         Avalonia.Automation.AutomationProperties.SetLiveSetting(heroStatus, Avalonia.Automation.AutomationLiveSetting.Polite);
         ToolTip.SetTip(link, OperatingSystem.IsMacOS() ? T("定位链接输入框  ⌘L") : T("定位链接输入框  Ctrl+L"));
+        link.SizeChanged += (_, e) =>
+        {
+            double required = Language switch { "fr" => 320, "en" => 266, _ => 228 };
+            link.PlaceholderText = e.NewSize.Width < required ? T("粘贴链接") : T("粘贴网页、分享链接或文件地址");
+        };
         link.KeyDown += (_, e) => { if (e.Key == Key.Enter && !resolving) { e.Handled = true; Do(() => Inspect(false)); } };
+        var focusScale = new ScaleTransform(0, 1);
+        var focusLine = new Border
+        {
+            Name = "LinkFocusLine", Height = 2, Margin = new Thickness(3, 0),
+            VerticalAlignment = VerticalAlignment.Bottom, Background = Teal, CornerRadius = new CornerRadius(1),
+            RenderTransform = focusScale, RenderTransformOrigin = new RelativePoint(0, 1, RelativeUnit.Relative),
+            IsHitTestVisible = false
+        };
+        var field = new Grid { Children = { link, focusLine } };
+        var hint = Button(OperatingSystem.IsMacOS() ? "⌘ L" : "Ctrl + L", () => { link.Focus(); link.SelectAll(); }, "flat");
+        hint.FontSize = 12;
+        hint.Padding = new Thickness(9, 5);
+        ToolTip.SetTip(hint, ToolTip.GetTip(link));
+        var context = new Grid { Children = { hint, heroStatus } };
+        var entry = Columns("Auto,*,Auto,Auto", entryIcon, field, context, inspectButton);
+        entry.ColumnSpacing = 10;
         var input = new Border
         {
             CornerRadius = new CornerRadius(16),
             BorderThickness = new Thickness(1),
-            BorderBrush = Brush.Parse("#BDD3CB"),
-            Background = Brushes.White,
-            Padding = new Thickness(15, 7, 7, 7),
-            BoxShadow = BoxShadows.Parse("0 3 12 0 #0C244A44"),
-            Child = Columns("Auto,*,Auto", entryIcon, link, inspectButton)
+            BorderBrush = Brush.Parse("#C9DBD4"),
+            Background = Brush.Parse("#F2F7F3"),
+            BoxShadow = BoxShadows.Parse("inset 0 2 5 0 #1F244D40, 0 1 0 0 #FFFFFFFF"),
+            Child = entry
         };
-        link.GotFocus += (_, _) => { linework.Emphasize(true, reduceMotion); input.BorderBrush = Teal; input.BoxShadow = BoxShadows.Parse("0 0 0 3 #202E8776"); };
-        link.LostFocus += (_, _) => { linework.Emphasize(false, reduceMotion); input.BorderBrush = Brush.Parse("#BDD3CB"); input.BoxShadow = BoxShadows.Parse("0 3 12 0 #0C244A44"); };
-        var quickDownload = Quick("download", T("粘贴并下载"), () => Do(QuickDownload));
+        input.PointerPressed += (_, e) =>
+        {
+            if (!e.Handled && e.GetCurrentPoint(input).Properties.IsLeftButtonPressed)
+                link.Focus();
+        };
+        void FocusField(bool focused)
+        {
+            input.BorderBrush = focused ? Teal : Brush.Parse("#C9DBD4");
+            input.BoxShadow = BoxShadows.Parse(focused ? "inset 0 2 4 0 #17223029, 0 0 0 3 #223A8E78"
+                : "inset 0 2 5 0 #1F244D40, 0 1 0 0 #FFFFFFFF");
+            double from = focusScale.ScaleX;
+            Motion.Play(focusLine, focused ? .26 : .16, t =>
+                focusScale.ScaleX = MotionTimeline.Mix(from, focused ? 1 : 0, MotionTimeline.Ease(t)));
+        }
+        link.GotFocus += (_, _) => FocusField(true);
+        link.LostFocus += (_, _) => FocusField(false);
+        var quickDownload = Quick("clipboard", T("粘贴并下载"), () => Do(QuickDownload));
+        bool compactShortcuts = false;
+        void ReflectStatus()
+        {
+            bool empty = string.IsNullOrWhiteSpace(link.Text);
+            hint.IsVisible = !resolving && empty && !link.IsFocused;
+            heroStatus.IsVisible = resolving || !empty;
+            context.IsVisible = input.Bounds.Width >= 680 && (hint.IsVisible || heroStatus.IsVisible);
+        }
+        input.SizeChanged += (_, _) => ReflectStatus();
+        link.GotFocus += (_, _) => ReflectStatus();
+        link.LostFocus += (_, _) => ReflectStatus();
+        heroStatus.PropertyChanged += (_, e) => { if (e.Property == TextBlock.TextProperty) ReflectStatus(); };
         void UpdateShortcut()
         {
-            var label = string.IsNullOrWhiteSpace(link.Text) ? T("粘贴并下载") : T("直接下载");
+            bool paste = string.IsNullOrWhiteSpace(link.Text);
+            var label = paste ? T("粘贴并下载") : T("直接下载");
             if (!resolving)
-                heroStatus.Text = string.IsNullOrWhiteSpace(link.Text) ? T("准备就绪") : T("链接已填入");
-            ((TextBlock)((StackPanel)quickDownload.Content!).Children[1]).Text = label;
+                heroStatus.Text = paste ? T("准备就绪") : T("链接已填入");
+            var caption = (TextBlock)((StackPanel)quickDownload.Content!).Children[1];
+            caption.Text = compactShortcuts && Language != DefaultLanguage
+                ? (paste ? T("粘贴下载") : T("立即下载")) : label;
+            ToolTip.SetTip(quickDownload, caption.Text == label ? null : label);
             Avalonia.Automation.AutomationProperties.SetName(quickDownload, label);
+            ReflectStatus();
         }
         link.TextChanged += (_, _) => UpdateShortcut();
         UpdateShortcut();
-        var quick = Columns("*,*,*,*", quickDownload,
+        var shortcuts = new[] { quickDownload,
             Quick("batch", T("批量链接"), () => Navigate(2)), Quick("torrent", T("种子文件"), () => Do(() => Import(true))),
-            Quick("folder", T("本地素材"), () => Do(() => Import(false))));
-        quick.RowDefinitions = new RowDefinitions("Auto,Auto");
-        var hero = new Border
+            Quick("folder", T("本地素材"), () => Do(() => Import(false))) };
+        var quick = Columns("*,*,*,*", shortcuts);
+        quick.ColumnSpacing = 0;
+        for (int i = 0; i < shortcuts.Length - 1; i++)
         {
-            Background = new LinearGradientBrush
-            {
-                StartPoint = new RelativePoint(0, .25, RelativeUnit.Relative),
-                EndPoint = new RelativePoint(1, .75, RelativeUnit.Relative),
-                GradientStops = [new GradientStop(Color.Parse("#F9FAF4"), 0),
-                    new GradientStop(Color.Parse("#EAF4EF"), .54), new GradientStop(Color.Parse("#E0EDF2"), 1)]
-            },
-            BorderBrush = Brush.Parse("#D6E3DB"),
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(21),
-            Padding = new Thickness(24, 21, 24, 15),
-            Child = Stack(12, intro, input, quick)
-        };
-        var filters = Row(3);
+            var seam = new Border { Background = Edge, Width = 1, Height = 18,
+                HorizontalAlignment = HorizontalAlignment.Right, IsHitTestVisible = false };
+            Grid.SetColumn(seam, i);
+            quick.Children.Add(seam);
+        }
+        var sheet = new Border { Classes = { "sheet" }, Opacity = .35, IsHitTestVisible = false };
+        var entries = Stack(10, intro, input, quick);
+        var composer = new Border { Child = entries };
+        var hero = Card(new Grid { Children = { sheet, composer } }, 0);
+        hero.CornerRadius = new CornerRadius(20);
+        var filters = new WrapPanel { ItemSpacing = 1 };
         var choices = new[] { ("all", T("全部")), ("active", T("进行中")), ("held", T("待确认")) };
         for (int i = 0; i < choices.Length; i++)
         {
@@ -79,44 +128,121 @@ public partial class MainWindow
             {
                 if (queueFilter == key)
                     return;
+                CancelQueueReflow();
                 queueFilter = key;
                 RefreshQueue();
-                Reveal(taskList, 0);
+                RevealRows(taskList);
             }, "choice");
             filters.Children.Add(b);
             queueTabs[i] = b;
         }
-        var head = Columns("*,Auto", Row(8, Text(T("任务队列"), 21, Ink, true), queueCount), filters);
-        int layout = -1;
-        void Reflow(double width)
+        var queueTitle = Text(T("任务队列"), 17, Ink, true);
+        var head = AdaptivePair(Row(9, Icon("queue", Teal, 21), queueTitle, queueCount), SegmentStrip(filters), 340);
+        head.SizeChanged += (_, e) =>
         {
-            bool narrow = width < 640;
-            int next = narrow ? 2 : width < 830 ? 1 : 0;
-            if (next == layout)
-                return;
-            layout = next;
-            quick.ColumnDefinitions = new ColumnDefinitions(narrow ? "*,*" : "*,*,*,*");
-            quick.RowSpacing = narrow ? 6 : 0;
-            for (int i = 0; i < quick.Children.Count; i++)
-            {
-                Grid.SetColumn(quick.Children[i], narrow ? i % 2 : i);
-                Grid.SetRow(quick.Children[i], narrow ? i / 2 : 0);
-            }
-            hero.Padding = narrow ? new Thickness(16) : new Thickness(24, 21, 24, 15);
-            linework.Width = next switch { 2 => 100, 1 => 240, _ => 430 };
-            linework.Opacity = next switch { 2 => .26, 1 => .45, _ => 1 };
+            bool shortTitle = Language != DefaultLanguage && e.NewSize.Width < 505;
+            queueTitle.Text = shortTitle ? T("队列") : T("任务队列");
+            foreach (var tab in queueTabs)
+                tab.Padding = shortTitle ? new Thickness(8, 6) : new Thickness(12, 6);
+        };
+        head.MinHeight = 42;
+        taskList.Spacing = 0;
+        var rule = Divider();
+        var jobsPane = new Grid
+        {
+            RowDefinitions = new RowDefinitions("Auto,Auto,*"),
+            Children = { head, rule, taskList }
+        };
+        Grid.SetRow(rule, 1);
+        Grid.SetRow(taskList, 2);
+        var queue = Card(jobsPane);
+        Avalonia.Automation.AutomationProperties.SetAutomationId(queue, "ufd-queue");
+        taskList.DetachedFromVisualTree += (_, _) => CancelQueueReflow();
+        queue.ClipToBounds = true;
+        var workspace = Columns("3*,2*", queue, network);
+        workspace.RowDefinitions = new RowDefinitions("Auto,Auto");
+        var dashboard = Stack(18, hero, workspace);
+        bool? split = null;
+        void FitSpacing()
+        {
+            double room = ExtraSpace;
+            bool shortWindow = CompactHeight;
+            bool compact = compactShortcuts || !wideQueue && Bounds.Height < 750;
+            intro.IsVisible = !shortWindow;
+            inspectButton.MinHeight = shortWindow ? 44 : 48;
+            input.Padding = shortWindow ? new Thickness(16, 5, 5, 5) : new Thickness(18, 7, 7, 7);
+            dashboard.Spacing = shortWindow ? 10 : wideQueue ? 18 + Math.Round(room / 2) : 14;
+            workspace.ColumnSpacing = wideQueue ? dashboard.Spacing : 0;
+            workspace.RowSpacing = wideQueue ? 0 : dashboard.Spacing;
+            bool queueFirst = !wideQueue && Bounds.Height < 520;
+            Grid.SetRow(queue, wideQueue || queueFirst ? 0 : 1);
+            Grid.SetRow(network, queueFirst ? 1 : 0);
+            entries.Spacing = shortWindow ? 6 : compact ? 8 : 10 + Math.Round(room / 2);
+            composer.Padding = shortWindow ? new Thickness(14, 8, 14, 6)
+                : compact ? new Thickness(16, 12, 16, 8)
+                : new Thickness(22 + room, 16 + room, 22 + room, 12 + room);
+            queue.Padding = wideQueue ? new Thickness(20, 16, 20, 10)
+                : shortWindow ? new Thickness(16, 8, 16, 3) : new Thickness(16, 12, 16, 8);
+            rule.Margin = !wideQueue && shortWindow ? new Thickness(0, 5, 0, 0) : new Thickness(0, 10, 0, 4);
+            network.SetRibbon(!wideQueue, room, shortWindow);
+            // Keep the board steady as the first three jobs arrive. Leave
+            // a gutter above the footer and let long queues grow independently.
+            double available = Bounds.Height - Caption.Height - Footer.Height - PageHost.Margin.Top
+                - hero.Bounds.Height - dashboard.Spacing - 26;
+            network.MinHeight = wideQueue ? Math.Clamp(available, 0, 362 + 2 * room) : 0;
         }
-        SizeChanged += (_, e) => Reflow(e.NewSize.Width);
-        Reflow(Bounds.Width);
-        return Stack(18, hero, network, Stack(12, head, taskList));
+        SizeChanged += (_, _) => FitSpacing();
+        workspace.SizeChanged += (_, e) =>
+        {
+            bool sideBySide = e.NewSize.Width >= (Language == DefaultLanguage ? 796 : 850);
+            network.VerticalAlignment = sideBySide && e.NewSize.Height > 395
+                ? VerticalAlignment.Top : VerticalAlignment.Stretch;
+            if (split == sideBySide)
+                return;
+            split = sideBySide;
+            wideQueue = sideBySide;
+            singleRow?.SetFeatured(wideQueue);
+            if (emptyMark != null)
+                emptyMark.IsVisible = wideQueue;
+            workspace.ColumnDefinitions = new ColumnDefinitions(sideBySide ? "3*,2*" : "*");
+            FitSpacing();
+            Grid.SetColumn(network, sideBySide ? 1 : 0);
+        };
+        bool? lastCompact = null;
+        hero.SizeChanged += (_, e) =>
+        {
+            bool narrow = e.NewSize.Width < (Language == DefaultLanguage ? 575 : 865);
+            bool compact = e.NewSize.Width < (Language == DefaultLanguage ? 480 : 620);
+            arrow.IsVisible = !compact;
+            inspectLabel.Text = compact && Language != DefaultLanguage ? T("识别") : T("识别链接");
+            inspectButton.Padding = narrow ? new Thickness(12, 9) : new Thickness(22, 10);
+            if (lastCompact == narrow)
+            {
+                FitSpacing();
+                return;
+            }
+            lastCompact = compactShortcuts = narrow;
+            foreach (var shortcut in shortcuts)
+            {
+                var item = (StackPanel)shortcut.Content!;
+                item.Orientation = narrow ? Orientation.Vertical : Orientation.Horizontal;
+                item.Spacing = narrow ? 4 : 9;
+                var label = (TextBlock)item.Children[1];
+                label.FontSize = narrow ? 13 : 14;
+                label.TextAlignment = TextAlignment.Center;
+                shortcut.Padding = narrow ? new Thickness(2, 5) : new Thickness(5);
+            }
+            UpdateShortcut();
+            FitSpacing();
+        };
+        return dashboard;
     }
     private static Button Quick(string icon, string title, Action action)
     {
         var b = Button(title, action, "quick");
         b.HorizontalAlignment = HorizontalAlignment.Stretch;
-        b.HorizontalContentAlignment = HorizontalAlignment.Left;
-        b.Padding = new Thickness(9, 8);
-        b.Content = Row(8, Icon(icon, Teal, 17), Text(title, 13, Muted));
+        b.HorizontalContentAlignment = HorizontalAlignment.Center;
+        b.Content = Row(9, Icon(icon, Teal, 20), Text(title, 14, Ink));
         return b;
     }
     private readonly SemaphoreSlim inspections = new(1);
@@ -173,7 +299,7 @@ public partial class MainWindow
             inspectButton.IsEnabled = false;
             inspectButton.Content = Waiting(T("识别中…"), true);
         }
-        Notice.IsVisible = false;
+        DismissNotice();
         if (media && page == 1)
             Alert(T("正在查找更多素材…"), false);
         try
@@ -262,10 +388,25 @@ public partial class MainWindow
             jobs[id] = row = new JobRow(id, TaskAction);
         var old = row!.Phase;
         row.Update(n, reduceMotion);
-        if (dashboard != null && (added || MatchesQueue(old) != MatchesQueue(row.Phase)))
+        bool enters = MatchesQueue(row.Phase) && (added || !MatchesQueue(old));
+        bool leaves = !added && MatchesQueue(old) && !MatchesQueue(row.Phase);
+        if (dashboard != null && (added || enters || leaves))
+        {
+            if (enters || leaves)
+                CaptureQueuePositions();
             RefreshQueue();
-        if (page == 0 && added && row.View.Parent == taskList)
-            Reveal(row.View, 9);
+        }
+        if (page == 0 && enters && row.View.Parent == taskList)
+        {
+            if (oldRows == null)
+                Reveal(row.View, 7);
+            else
+            {
+                row.View.RenderTransform = null;
+                Motion.Play(row.View, .24, t => row.View.Opacity =
+                    MotionTimeline.Smooth(Math.Clamp((t - .38) / .62, 0, 1)));
+            }
+        }
         else if (page == 0 && old != row.Phase && row.View.Parent == taskList)
             Reveal(row.Badge, 2);
         if (added || old != row.Phase)
@@ -313,12 +454,81 @@ public partial class MainWindow
         _ => true
     };
     private Control? emptyQueue;
+    private EmptyMark? emptyMark;
     private string? emptyFilter;
+    private bool wideQueue;
+    private JobRow? singleRow;
+    private List<(Control Row, double Center)>? oldRows;
+    private void RemoveJob(string id)
+    {
+        if (!jobs.Remove(id, out var removed))
+            return;
+        bool visible = removed.View.Parent == taskList;
+        if (visible)
+            CaptureQueuePositions();
+        RefreshQueue();
+        RefreshMeter();
+        if (visible && emptyQueue?.Parent == taskList)
+            Reveal(emptyQueue, 7);
+    }
+
+    // Capture once per layout pass, even when a batch of notifications arrives.
+    // Centering and wrapped labels make the removed row's height a poor estimate.
+    private void CaptureQueuePositions()
+    {
+        if (oldRows != null || page != 0 || reduceMotion || !taskList.IsEffectivelyVisible ||
+            taskList.TranslatePoint(default, Scroll) is not { } origin)
+            return;
+        foreach (var row in taskList.Children)
+        {
+            if (origin.Y + row.Bounds.Top > Scroll.Bounds.Height + 100)
+                break;
+            if (row == emptyQueue || row.Bounds.Height <= 0 || origin.Y + row.Bounds.Bottom < -100)
+                continue;
+            double offset = (row.RenderTransform as TranslateTransform)?.Y ?? 0;
+            (oldRows ??= []).Add((row, taskList.Bounds.Y + row.Bounds.Center.Y + offset));
+        }
+        if (oldRows != null)
+            taskList.LayoutUpdated += SettleQueue;
+    }
+
+    private void CancelQueueReflow()
+    {
+        taskList.LayoutUpdated -= SettleQueue;
+        oldRows = null;
+    }
+
+    private void SettleQueue(object? sender, EventArgs args)
+    {
+        var positions = oldRows;
+        CancelQueueReflow();
+        if (positions == null || page != 0 || reduceMotion)
+            return;
+        foreach (var (row, center) in positions)
+        {
+            if (row.Parent != taskList)
+                continue;
+            double start = center - taskList.Bounds.Y - row.Bounds.Center.Y;
+            if (Math.Abs(start) < .5)
+                continue;
+            start = Math.Clamp(start, -120, 120);
+            var offset = row.RenderTransform as TranslateTransform ?? new TranslateTransform();
+            row.RenderTransform = offset;
+            double alpha = row.Opacity;
+            Motion.Play(row, .24, t =>
+            {
+                double eased = MotionTimeline.Ease(t);
+                offset.Y = start * (1 - eased);
+                row.Opacity = MotionTimeline.Mix(alpha, 1, eased);
+            });
+        }
+    }
     private void RefreshQueue()
     {
         if (queueTabs[0] == null)
             return;
         queueCount.Text = jobs.Count.ToString();
+        queueCount.IsVisible = jobs.Count > 0;
         for (int i = 0; i < 3; i++)
         {
             var b = queueTabs[i];
@@ -326,36 +536,48 @@ public partial class MainWindow
             SelectChoice(b, s);
         }
         var shown = jobs.Values.Where(j => MatchesQueue(j.Phase)).OrderByDescending(j => j.Order).ToArray();
+        taskList.VerticalAlignment = VerticalAlignment.Center;
+        var only = shown.Length == 1 ? shown[0] : null;
+        if (only != singleRow)
+        {
+            singleRow?.SetFeatured(false);
+            singleRow = only;
+            singleRow?.SetFeatured(wideQueue);
+        }
         if (shown.Length == 0 && emptyQueue?.Parent == taskList && emptyFilter == queueFilter)
             return;
         if (shown.Length == 0)
         {
-            var center = Stack(5, IconWell("tray", "#E4EEEA", 42), Text(queueFilter switch
+            emptyMark = new EmptyMark(false) { IsVisible = wideQueue };
+            var words = Stack(6, Text(queueFilter switch
             {
                 "active" => T("当前没有进行中的任务"),
                 "held" => T("当前没有待确认的文件"),
                 _ => T("还没有下载任务")
             }, 16, Ink, true),
                 Text(queueFilter == "all" ? T("识别链接并选好素材后，进度会显示在这里。") : T("切换到「全部」可查看其他任务。"), 13, Muted));
+            foreach (var line in words.Children.OfType<TextBlock>())
+                line.TextAlignment = TextAlignment.Center;
+            var center = Stack(7, emptyMark, words);
             center.HorizontalAlignment = HorizontalAlignment.Center;
-            foreach (var child in center.Children)
-                child.HorizontalAlignment = HorizontalAlignment.Center;
-            var blank = Card(center, 24);
-            blank.MinHeight = 138;
-            blank.VerticalAlignment = VerticalAlignment.Stretch;
+            var blank = new Border { Child = center, Padding = new Thickness(8, 10) };
             taskList.Children.Clear();
             taskList.Children.Add(blank);
             emptyQueue = blank;
             emptyFilter = queueFilter;
             return;
         }
+        emptyQueue = emptyMark = null;
         var visible = shown.Select(j => j.View).ToHashSet();
         for (int i = taskList.Children.Count - 1; i >= 0; i--)
             if (taskList.Children[i] is not Border view || !visible.Contains(view))
                 taskList.Children.RemoveAt(i);
         for (int i = 0; i < shown.Length; i++)
+        {
+            shown[i].View.BorderThickness = i < shown.Length - 1 ? new Thickness(0, 0, 0, 1) : default;
             if (shown[i].View.Parent != taskList)
                 taskList.Children.Insert(i, shown[i].View);
+        }
     }
     private void RefreshMeter()
     {
@@ -401,7 +623,9 @@ internal sealed class JobRow
     private readonly TextBlock title = Text("", 15, Ink, true), info = Text("", 12, Muted), state = Text("", 12, Teal), detail = Text("", 12, Muted);
     private readonly Button mainAction, folderAction, upscaleAction, previewAction, removeAction;
     public Border Badge { get; }
-    private readonly TransferBar bar = new() { Height = 8 };
+    private readonly TransferBar bar = new() { Height = 6 };
+    private readonly Border fileIcon = new() { VerticalAlignment = VerticalAlignment.Center, CornerRadius = new CornerRadius(12) };
+    private readonly StackPanel body;
     private static readonly IBrush Normal = Brush.Parse("#E4F1EC"), Busy = Brush.Parse("#E5EFF6"),
         Held = Brush.Parse("#F5ECDB"), Error = Brush.Parse("#F6E6E1");
     private string actionKey = "", actionLabel = "";
@@ -448,10 +672,13 @@ internal sealed class JobRow
             }
         };
         folderAction = Button(T("目录"), () => _ = action(this, "folder"), "task");
+        SetGlyph(folderAction, "folder", T("目录"));
         previewAction = Button(T("预览"), () => _ = action(this, "preview-job"), "task");
+        SetGlyph(previewAction, "preview", T("预览"));
         previewAction.IsVisible = false;
         removeAction = Button(T("移除"), () => { }, "task");
-        Avalonia.Automation.AutomationProperties.SetName(removeAction, T("从列表移除"));
+        SetGlyph(removeAction, "close", T("从列表移除"));
+        removeAction.Classes.Add("close");
         ToolTip.SetTip(removeAction, T("从列表移除，保留已下载文件"));
         removeAction.Click += async (_, _) =>
         {
@@ -467,10 +694,40 @@ internal sealed class JobRow
             try { await action(this, "nvidia-vsr"); }
             finally { upscaleAction.IsEnabled = true; }
         };
-        var heading = Columns("*,Auto", title, Row(5, mainAction, previewAction, upscaleAction, folderAction, removeAction));
-        Badge = new Border { CornerRadius = new CornerRadius(10), Padding = new Thickness(9, 2), Child = state };
+        Badge = new Border { CornerRadius = new CornerRadius(7), Padding = new Thickness(9, 4), Child = state,
+            VerticalAlignment = VerticalAlignment.Center };
+        var heading = Columns("Auto,*,Auto", fileIcon, title, Badge);
+        heading.ColumnSpacing = 9;
+        var actions = new WrapPanel { ItemSpacing = 4, LineSpacing = 4, HorizontalAlignment = HorizontalAlignment.Right };
+        actions.Children.AddRange([mainAction, previewAction, upscaleAction, folderAction, removeAction]);
         eta.IsVisible = false;
-        View = Card(Stack(6, heading, bar, Columns("*,Auto", Stack(2, info, eta), Badge), detail), 15);
+        var summary = new WrapPanel
+        {
+            VerticalAlignment = VerticalAlignment.Center, ItemSpacing = 16, LineSpacing = 2,
+            Children = { info, eta }
+        };
+        var controls = AdaptivePair(summary, actions, 325, minFirstWidth: 94);
+        body = Stack(6, heading, bar, controls, detail);
+        View = Card(body, 0);
+        View.Classes.Add("queueEntry");
+        View.Padding = new Thickness(0, 8);
+        View.PropertyChanged += (_, e) =>
+        {
+            if (e.Property == Visual.OpacityProperty)
+                View.IsHitTestVisible = View.Opacity >= .15;
+        };
+    }
+
+    public void SetFeatured(bool featured)
+    {
+        title.FontSize = featured ? 17 : 15;
+        title.TextWrapping = featured ? TextWrapping.Wrap : TextWrapping.NoWrap;
+        title.MaxLines = featured ? 2 : 1;
+        info.FontSize = eta.FontSize = featured ? 14 : 12;
+        fileIcon.Padding = featured ? new Thickness(10) : default;
+        fileIcon.Background = featured ? Mist : null;
+        body.Spacing = featured ? 18 : 6;
+        bar.Height = featured ? 9 : 6;
     }
     public void Update(JsonNode n, bool reduced)
     {
@@ -480,6 +737,17 @@ internal sealed class JobRow
             File = path.ToString();
             title.Text = Path.GetFileName(File);
             ToolTip.SetTip(title, File);
+            if (fileIcon.Child == null || previousFile != File)
+            {
+                var kind = Path.GetExtension(File).ToLowerInvariant() switch
+                {
+                    ".mp4" or ".webm" or ".mkv" or ".mov" or ".avi" or ".ts" or ".m4v" => "video",
+                    ".mp3" or ".m4a" or ".flac" or ".ogg" or ".wav" or ".opus" => "audio",
+                    ".png" or ".jpg" or ".jpeg" or ".webp" or ".gif" or ".avif" => "image",
+                    _ => "file"
+                };
+                fileIcon.Child = Icon(kind, Teal, 20);
+            }
         }
         if (n is JsonObject record && record.ContainsKey("webpage"))
             Webpage = record["webpage"]?.ToString() ?? "";
@@ -498,6 +766,14 @@ internal sealed class JobRow
                 "downloading" or "processing" or "verifying" or "scanning" => Busy,
                 _ => Normal
             };
+            state.Foreground = Phase switch
+            {
+                "failed" or "quarantined" => Brush.Parse("#8C4637"),
+                "paused" or "awaiting-scan" => Brush.Parse("#825824"),
+                "downloading" or "processing" or "verifying" or "scanning" => Brush.Parse("#31667F"),
+                _ => Teal
+            };
+            bar.IsVisible = Phase != "complete";
             (string key, string label) = Phase switch
             {
                 _ when Active => ("pause", T("暂停")),
@@ -545,7 +821,7 @@ internal sealed class JobRow
             "quarantined" => T("已隔离"),
             _ => T("未完成")
         };
-        info.Text = isUpscaling
+        info.Text = Phase == "complete" ? Bytes(received) : isUpscaling
             ? processingFraction is { } fraction ? T("超分辨率  {0:P0}", fraction) : T("正在准备 RTX 超分辨率…")
             : total > 0 ? $"{Bytes(received)}  /  {Bytes(total)}    ·    {Math.Clamp(received / total, 0, 1):P0}" : Bytes(received);
         detail.IsVisible = Phase is "failed" or "quarantined" or "awaiting-scan" && !string.IsNullOrEmpty(detail.Text);
@@ -586,59 +862,46 @@ internal sealed class JobRow
         };
         eta.IsVisible = true;
     }
-    public void Settle() => bar.Settle();
     public static bool Openable(string file) => new[] { ".mp4", ".mp3", ".wav", ".webm", ".m4a", ".flac", ".mkv", ".mov", ".png", ".jpg", ".jpeg", ".webp", ".pdf" }.Contains(Path.GetExtension(file), StringComparer.OrdinalIgnoreCase);
 }
 
 internal sealed class TransferBar : Control
 {
-    private double current, origin, target, recent, recentOrigin, recentTarget;
-    private long start; private bool scheduled;
-    private static readonly IBrush Track = Brush.Parse("#E2EBE8"), Settled = Brush.Parse("#286E67"),
-        Recent = Brush.Parse("#8ED2C5");
+    private MeterResponse progress, highlight;
+    private double target, recentTarget;
+    private static readonly IBrush Track = Glaze("#D5E4DF", "#E5EFEB", "#EAF2EE"),
+        Settled = Glaze("#438578", "#216B62", "#1D5E59"),
+        Recent = Glaze("#ACE0D9", "#83C9C1", "#7BBDB6");
     public void Set(double fraction, double front, bool reduced)
     {
         double next = Math.Clamp(fraction, 0, 1);
         double nextRecent = Math.Clamp(front, 0, next);
-        if (reduced || TopLevel.GetTopLevel(this) == null)
-        {
-            target = next;
-            recentTarget = nextRecent;
-            Settle();
-            return;
-        }
-        if (target == next && recentTarget == nextRecent)
+        if (target == next && recentTarget == nextRecent && (!reduced ||
+            (progress.Value == next && highlight.Value == nextRecent)))
             return;
         target = next;
         recentTarget = nextRecent;
-        origin = current;
-        recentOrigin = recent;
-        start = Stopwatch.GetTimestamp();
-        if (!scheduled)
-            Tick(default);
+        var window = TopLevel.GetTopLevel(this) as MainWindow;
+        if (reduced || !IsEffectivelyVisible || window == null)
+        {
+            window?.Motion.Cancel(this);
+            Advance(1);
+            return;
+        }
+        window.Motion.Follow(this, .34, Advance);
     }
-    public void Settle()
+    private void Advance(double step)
     {
-        current = origin = target;
-        recent = recentOrigin = recentTarget;
+        progress.Advance(target, step);
+        highlight.Advance(recentTarget, step);
         InvalidateVisual();
-    }
-    private void Tick(TimeSpan _)
-    {
-        var t = Math.Min(1, Stopwatch.GetElapsedTime(start).TotalSeconds / .20);
-        double eased = 1 - Math.Pow(1 - t, 3);
-        current = origin + (target - origin) * eased;
-        recent = recentOrigin + (recentTarget - recentOrigin) * eased;
-        InvalidateVisual();
-        scheduled = t < 1 && TopLevel.GetTopLevel(this) != null;
-        if (scheduled)
-            TopLevel.GetTopLevel(this)?.RequestAnimationFrame(Tick);
     }
     public override void Render(DrawingContext c)
     {
         var rect = new Rect(Bounds.Size);
         double radius = rect.Height / 2;
         c.DrawRectangle(Track, null, rect, radius, radius);
+        double current = progress.Value, recent = highlight.Value;
         if (current <= 0)
             return;
         var r = rect.WithWidth(rect.Width * current);

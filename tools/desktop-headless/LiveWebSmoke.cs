@@ -44,6 +44,9 @@ public sealed partial class SmokeApp
             await ClickButton("Français");
         await ClickButton("我同意，开始使用");
         await ClickButton("设置");
+        await ClickButton("外观与存储");
+        (await Find<CheckBox>("减少动态效果")).IsChecked = true;
+        await Until(() => !window.Classes.Contains("motion") ? window : null, "reduced desktop motion");
         await ClickButton("传输与安全");
         var options = await Until(() => window.GetVisualDescendants().OfType<Expander>()
             .FirstOrDefault(e => e.IsEffectivelyVisible && Equals(e.Header, Label("扫描器与会话权限"))), "session permissions");
@@ -71,6 +74,8 @@ public sealed partial class SmokeApp
             }
             throw new TimeoutException("Timed out waiting for " + name);
         }
+        await Wait(async () => (await Eval("!!document.querySelector('[data-ufd-still]')"))?.GetValue<bool>() == true,
+            "the embedded toolbar inheriting reduced motion");
         static JsonNode? FindNode(JsonNode? node, string name)
         {
             if (node == null)
@@ -135,7 +140,7 @@ public sealed partial class SmokeApp
         var read = native.GetType().GetMethod("PickerAsync")!;
         var selection = await (Task<JsonNode?>)read.Invoke(native, ["read()"])!;
         Require(selection?["selected"]?.AsArray().Count == 1,
-            $"Dragging the video at {item} did not select exactly one asset. Selected {selection?["selected"]}, regions {selection?["regions"]}.");
+            $"Dragging the video at {item} did not select exactly one asset. Selected {selection?["selected"]}, area {selection?["area"]}, regions {selection?["regions"]}.");
         await ClickElement("original-audio");
         await ClickButton("素材列表");
         var film = await Find<CheckBox>("Live preview");
@@ -234,7 +239,7 @@ public sealed partial class SmokeApp
         var crawlerBox = (await Eval("document.querySelector('#crawler-player').getBoundingClientRect().toJSON()"))!;
         await Drag(crawlerBox);
         await ClickButton("素材列表");
-        Require((await Find<CheckBox>("crawler-only.mp4")).IsChecked == true, "The boxed player lost the crawler's asset.");
+        Require((await Find<CheckBox>("crawler-only.mp4")).IsChecked == true, "The boxed player lost the crawler asset.");
         await ClickButton("下载所选");
         await Until(() => File.Exists(Path.Combine(downloads, "crawler-only.mp4")) ? new object() : null, "crawler-backed download");
         Console.WriteLine("PASS native in-app WebView2, scrolling, playback, preserved media choices, and download from a crawler-backed selection.");
