@@ -938,7 +938,12 @@ async fn enhanced_security_holds_input_before_media_processing() -> Result<()> {
         .download(request, CancellationToken::new(), no_progress())
         .await?;
     assert_eq!(record.phase, Phase::AwaitingScan);
-    assert!(record.detail.contains("尚未启用文件扫描器"));
+    let reason = if cfg!(windows) {
+        "尚未启用文件扫描器"
+    } else {
+        "此平台暂未接入文件扫描器"
+    };
+    assert!(record.detail.contains(reason), "{}", record.detail);
     assert!(!output.exists());
     assert!(
         !engine

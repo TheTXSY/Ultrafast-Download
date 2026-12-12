@@ -51,7 +51,7 @@ An AppContainer can still access its own profile and resources Windows makes ava
 
 ## Windows x64 AppContainer results
 
-The Windows 0.5.0 ZIP with isolation is 53,131,866 bytes, up 15,637 bytes from the preceding 0.5.0 build on this machine. The new inspector is 465.5 KiB. The package SHA-256 is `ad0141714f4d26575eaa2a8436e3b334f65b3a2eb85903578f66b56cd6270381`.
+The Windows x64 release archive is 53,131,901 bytes. SHA-256 `a73ac80a40c64703367c75128a0463f403104f9be4b644c02c2f64f0b4e3c4e4`. In a live desktop core, 256 consecutive rechecks left the handle count at 215. Its working set changed from 16.398 MiB to 16.430 MiB. All inspectors exited.
 
 ### Release comparison with 0.4.0
 
@@ -59,14 +59,16 @@ These Windows x64 tests used the packaged CLI and its children. We alternated ve
 
 | Workload | Runs per version | Time 0.4.0 → 0.5.0 | CPU time 0.4.0 → 0.5.0 | Peak committed memory 0.4.0 → 0.5.0 |
 | --- | ---: | ---: | ---: | ---: |
-| Batch, standard | 6 | 678.63 → 450.33 ms | 976.56 → 554.69 ms | 13.10 → 11.47 MiB |
-| Batch, enhanced | 6 | 731.25 → 582.97 ms | 1,070.31 → 703.13 ms | 14.83 → 13.26 MiB |
-| Single, standard | 4 | 305.02 → 324.71 ms | 289.06 → 250.00 ms | 5.29 → 3.82 MiB |
-| Single, enhanced | 4 | 267.55 → 318.47 ms | 265.63 → 203.13 ms | 102.80 → 3.82 MiB |
+| Batch, standard | 6 | 674.707 → 506.685 ms | 945.312 → 500.000 ms | 13.492 → 12.184 MiB |
+| Batch, enhanced | 6 | 774.922 → 639.436 ms | 1,171.875 → 796.875 ms | 14.355 → 12.281 MiB |
+| Single, standard | 4 | 330.461 → 333.850 ms | 312.500 → 234.375 ms | 5.297 → 3.812 MiB |
+| Single, enhanced | 4 | 268.663 → 332.953 ms | 257.812 → 226.562 ms | 102.570 → 3.816 MiB |
 
 CPU time and peak committed memory fell in all four workloads. The single file took longer in both modes. Standard mode delivered matching bytes. With no external scanner available, Enhanced ended at Needs review. The measurements exclude the GUI, antivirus services and internet transfers. They describe this machine and do not establish detection rates or resource savings on other systems.
 
-### End-to-end local checks
+### Earlier local builds before and after isolation
+
+The earlier local Windows 0.5.0 ZIP with isolation is 53,131,866 bytes, up 15,637 bytes from the preceding 0.5.0 build on this machine. The new inspector is 465.5 KiB. The package SHA-256 is `ad0141714f4d26575eaa2a8436e3b334f65b3a2eb85903578f66b56cd6270381`.
 
 The comparison used the two 0.5.0 packages, one warm-up per mode and alternating timed runs. Each run started a fresh CLI with a temporary store. Values are medians. Peak commit covers the CLI process tree and excludes external services. It measures committed memory, which differs from resident memory. The batch contained 24 WAV files of 1,644 bytes each. The single WAV contained a 128 MiB payload. Standard mode delivered matching bytes. Enhanced mode held every file pending a scanner. No external antivirus scan completed in these timings.
 
