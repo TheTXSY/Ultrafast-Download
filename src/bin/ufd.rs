@@ -40,7 +40,7 @@ enum Action {
     #[command(hide = true)]
     DesktopSession,
     /// Download files, media manifests, or authorized peer-to-peer content.
-    Get(Get),
+    Get(Box<Get>),
     /// Find resources behind a webpage or a supported share link.
     Resolve {
         url: Url,
@@ -506,7 +506,7 @@ async fn run(cli: Cli) -> Result<i32> {
                     json(&job)?;
                     return Ok(if job.phase == Phase::Complete { 0 } else { 2 });
                 }
-                Action::Get(input) => return get(engine, input, print).await,
+                Action::Get(input) => return get(engine, *input, print).await,
                 _ => unreachable!(),
             }
         }
