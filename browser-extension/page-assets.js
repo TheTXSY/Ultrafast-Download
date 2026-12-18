@@ -1,12 +1,13 @@
 // Chrome runs this function in the active tab's isolated world.
 function collectPageAssets(visual, nativeMedia, target) {
   const assets = new Map();
+  // Keep the picker and Rust discovery suffixes in sync (checked in formats.rs).
   const kinds = {
-    video: /\.(mp4|m4v|webm|avi|mov|mkv|ogv|mpg|mpeg|3gp)$/i,
-    audio: /\.(mp3|m4a|wav|flac|opus|ogg|aac|oga|weba|aiff?)$/i,
-    image: /\.(png|jpe?g|bmp|gif|webp|avif|svg)$/i,
     playlist: /\.(m3u8|mpd)$/i,
-    file: /\.(pdf|zip|tar|gz|7z|rar|txt|csv|json|xml|exe|msi|dmg|deb|iso|torrent|safetensors|pptx?|docx?|xlsx?|epub|srt|vtt)$/i,
+    video: /\.(3g2|3gp|3gpp|3gpp2|asf|av1|avi|divx|dv|f4v|flv|h264|h265|h266|hevc|ivf|m2p|m2t|m2ts|m2v|m4v|mjpeg|mjpg|mk3d|mkv|mov|mp4|mpe|mpeg|mpegts|mpg|mpv|mts|mxf|nut|ogm|ogv|qt|rm|rmvb|ts|vob|vvc|webm|wmv|y4m)$/i,
+    audio: /\.(aac|aacp|aax|ac3|ac4|adts|aif|aifc|aiff|alac|amr|ape|au|awb|bwf|caf|dff|dsf|dts|dtsma|eac3|flac|it|m4a|m4b|m4p|m4r|mid|midi|mka|mod|mp1|mp2|mp3|mp4a|mpc|oga|ogg|oma|opus|ra|rf64|s3m|snd|spx|tak|tta|voc|wav|weba|wma|wv|xm)$/i,
+    image: /\.(apng|arw|avif|avifs|bmp|cr2|cr3|cur|dds|dng|exr|gif|hdr|heic|heif|hif|icns|ico|j2k|jfif|jp2|jpe|jpeg|jpg|jph|jxl|jxr|nef|nrw|orf|pam|pbm|pcx|pef|pgm|png|pnm|ppm|qoi|raf|rw2|sr2|srw|svg|svgz|tga|tif|tiff|webp|x3f|xbm|xpm)$/i,
+    file: /\.(ass|bcc|dfxp|itt|json3|lrc|mks|sami|sbv|scc|smi|srt|ssa|sub|sup|ttml|vtt|webvtt|azw|azw3|bib|cbr|cbz|chm|djvu|doc|docm|docx|dot|dotx|eml|enex|epub|fb2|ics|key|kfx|markdown|md|mm|mobi|msg|numbers|odf|odg|odp|ods|odt|one|opml|oxps|pages|pdf|pot|potx|pps|ppsx|ppt|pptm|pptx|ps|rst|rtf|tex|txt|vcf|xls|xlsb|xlsm|xlsx|xltx|xmind|xps|bdf|eot|fnt|fon|otc|otf|pcf|pfa|pfb|pfm|ttc|ttf|woff|woff2|3dm|3ds|3mf|abc|abr|aep|afdesign|afphoto|afpub|ai|ase|aseprite|basis|blend|c4d|cdr|clip|cube|dae|drawio|drp|dwg|dxf|eps|fbx|fcpxml|fig|glb|gltf|godot|idml|ifc|iges|igs|indd|kra|ktx|ktx2|las|laz|lottie|lut|ma|max|mb|mogrt|mtl|obj|ply|procreate|prproj|psb|psd|psdt|riv|rvt|sketch|skp|ora|spine|step|stl|stp|unitypackage|usd|usda|usdc|usdz|vdb|vsd|vsdx|xcf|xd|ztl|caffemodel|ckpt|ggml|gguf|keras|mlmodel|mlmodelc|mlpackage|model|msgpack|onnx|params|pb|pt|pth|safetensors|tflite|arff|arrow|avro|csv|db|dbf|dta|feather|fits|geojson|gpx|h5|hdf5|json|jsonl|kml|kmz|log|mat|mbtiles|mol|nc|ndjson|ndx|npy|npz|orc|parquet|pcap|pickle|pkl|proto|rdata|rds|sav|sdf|shp|sql|sqlite|sqlite3|toml|topojson|tsv|xml|yaml|yml|7z|ace|arj|br|bz|bz2|cab|cpio|ear|gz|img|iso|jar|lz|lz4|lzma|lzo|ova|ovf|qcow2|rar|tar|tarball|tbz2|tgz|torrent|txz|tzst|vhd|vhdx|vmdk|war|xz|zip|zst|zstd|aab|apk|apks|appimage|appx|appxbundle|crx|deb|dll|dmg|dylib|exe|flatpak|flatpakref|ipa|msi|msix|msixbundle|msp|nupkg|pkg|rpm|snap|so|vsix|wasm|whl|xapk|xpi|asc|bash|bat|c|cc|cmd|cpp|cs|css|dart|diff|go|h|hpp|ipynb|java|js|jsx|kt|less|lua|md5|mjs|patch|pl|ps1|py|r|rb|rs|sass|scala|scss|sh|sha1|sha256|sha512|sig|swift|tsx|vue|bin|dat|m4s|raw)$/i,
   };
   let remaining = 53_000;
   const roots = [document];
@@ -50,17 +51,32 @@ function collectPageAssets(visual, nativeMedia, target) {
     if (mime?.startsWith("video/")) return "video";
     if (mime?.startsWith("audio/")) return "audio";
     if (mime?.startsWith("image/")) return "image";
-    if (mime === "application/pdf") return "file";
+    if (/^(?:font\/|model\/|application\/(?:pdf|zip|gzip|x-tar|x-7z-compressed|msword|x-subrip|ttml\+xml|epub\+zip|vnd\.(?:ms-|openxmlformats-|oasis\.opendocument|apache\.parquet))|text\/(?:csv|vtt|markdown|tab-separated-values|calendar))/.test(mime)) return "file";
   }
   function add(raw, hint, name, element, mark = true) {
     if (visual && (!element || !mark)) return false;
     const url = address(raw, element?.baseURI || document.baseURI);
     if (!url) return false;
-    const detected = Object.keys(kinds).find(kind => kinds[kind].test(url.pathname));
+    const identify = path => Object.keys(kinds).find(kind => kinds[kind].test(path));
+    let detected = identify(url.pathname);
+    if (!detected && url.search) {
+      const file = ["filename","file_name","download","attachment","file"]
+        .map(key => url.searchParams.get(key)).find(s => s && s.length <= 255 && !/[\\/?#]/.test(s) && identify(s));
+      if (file) { detected = identify(file); name ||= file; }
+    }
     const kind = detected === "playlist" || hint === "playlist" ? "playlist"
-      : hint === "audio" && detected === "video" ? "audio" : detected ?? hint;
+      : hint === "audio" && detected === "video" ? "audio" : detected === "file" ? hint ?? detected : detected ?? hint;
     if (!kind) return false;
     const item = { url: url.href, kind, name: name?.slice(0, 240) };
+    const owner = element?.closest?.("video,audio");
+    const player = owner && playerIds.get(owner);
+    const region = element?.closest?.("[class*=recommend i], [class*=related i], [data-section=recommended i]");
+    const episode = element?.closest?.("[class*=episode i], [class*=collection i], [class*=playlist i]");
+    const role = region ? "related" : element?.localName === "track" ? "subtitles"
+      : kind === "image" && owner ? "cover" : episode ? "collection"
+      : kind === "audio" ? "audio" : player && (kind === "video" || kind === "playlist")
+        ? owner === primary ? "main" : "collection" : null;
+    if (role) item.context = {role, player, detail: element?.getAttribute?.("srclang")?.slice(0, 32)};
     // Hit testing has a separate rectangle budget. The picker applies the
     // transfer limits only after it knows what the user actually selected.
     if (visual) return visual(element, item);
@@ -111,6 +127,9 @@ function collectPageAssets(visual, nativeMedia, target) {
   }
   const unresolved = new Map();
   const players = [...elements("video, audio", 200)];
+  const playerIds = new Map(players.map((p, i) => [p, i + 1]));
+  const primary = players.find(p => p.localName === "video" &&
+    !p.closest?.("[class*=recommend i], [class*=related i], [class*=episode i], [class*=collection i]"));
   const counts = new Map();
   for (const element of players) {
     const doc = element.ownerDocument;
@@ -130,7 +149,7 @@ function collectPageAssets(visual, nativeMedia, target) {
       readable ||= added;
     }
     for (const track of Array.from(element.querySelectorAll("track[src]")).slice(0, 20)) {
-      add(track.src, "file", track.label || undefined);
+      add(track.src, "file", track.label || undefined, track, false);
     }
     if (!readable && !element.mediaKeys) {
       const wrapper = element.parentElement?.closest(declaredSelector);
@@ -153,14 +172,30 @@ function collectPageAssets(visual, nativeMedia, target) {
   add(cover?.content, "image");
   for (const preload of Array.from(document.querySelectorAll("link[rel~=preload][href][as]")).slice(0, 150)) {
     if (["image", "audio", "video"].includes(preload.as)) add(preload.href, preload.as);
+    if (["font", "document"].includes(preload.as)) add(preload.href, "file");
   }
   for (const element of elements(declaredSelector, 250)) {
     if (element.matches("video,audio,source") || element.querySelector("video,audio")) continue;
     declaredMedia(element, element, element.getAttribute("aria-label") || element.title || undefined);
   }
-  for (const element of elements("[data-download-url]", 300)) {
-    add(element.getAttribute("data-download-url"), "file", element.getAttribute("aria-label") || undefined, element);
+  const attributes = ["data-download-url", "data-attachment-url", "data-download", "data-file-url",
+    "data-image-url", "data-subtitle-url", "data-file", "data-href", "data-url"];
+  for (const element of elements(attributes.map(a => "[" + a + "]").join(","), 500)) {
+    for (const name of attributes) {
+      const raw = element.getAttribute(name)?.trim();
+      if (!raw || /^(?:true|false|null|undefined|auto|[01]|#.*)$/i.test(raw)) continue;
+      if (!name.endsWith("-url") && !/[/.?]/.test(raw)) continue;
+      const hint = name === "data-image-url" ? "image" : ["data-file","data-href","data-url"].includes(name) ? undefined : "file";
+      add(raw, hint, element.getAttribute("data-filename") || element.getAttribute("aria-label") || undefined, element);
+    }
   }
+  for (const model of elements("model-viewer", 100)) {
+    const shown = add(model.getAttribute("src"), "file", undefined, model);
+    add(model.getAttribute("ios-src"), "file", undefined, model, !shown);
+    add(model.getAttribute("poster"), "image", undefined, model, false);
+  }
+  for (const link of elements("link[rel~=icon],link[rel~=apple-touch-icon],link[rel~=mask-icon]", 50))
+    add(link.href, "image");
   for (const embed of elements("object[data], embed[src]", 150)) {
     target?.(embed, "embed");
     add(embed.data || embed.src, mimeKind(embed.type), undefined, embed);
@@ -172,7 +207,7 @@ function collectPageAssets(visual, nativeMedia, target) {
   if (target) {
     for (const canvas of elements("canvas", 300)) target(canvas, "canvas");
   }
-  for (const anchor of elements("a[href]", 3000)) {
+  for (const anchor of elements("a[href], area[href]", 3000)) {
     const label = (anchor.getAttribute("aria-label") || anchor.getAttribute("title") || anchor.textContent).trim().slice(0, 120);
     const rel = anchor.getAttribute("rel")?.toLowerCase().split(/\s+/) ?? [];
     const explicit = anchor.hasAttribute("download") || rel.includes("download") || rel.includes("attachment") ||
@@ -180,15 +215,47 @@ function collectPageAssets(visual, nativeMedia, target) {
     add(anchor.getAttribute("href"), mimeKind(anchor.getAttribute("type")) ?? (explicit ? "file" : undefined),
       anchor.getAttribute("download") || (explicit ? label : undefined), anchor);
   }
-  for (const image of elements("img", 1000)) {
-    const readable = add(image.currentSrc, "image", image.alt || undefined, image);
-    add(image.getAttribute("src"), "image", image.alt || undefined, image, !readable);
-    add(image.getAttribute("data-src"), "image", image.alt || undefined, image, !readable);
+  for (const image of elements("img,input[type=image]", 1000)) {
+    const name = image.alt || undefined;
+    let readable = add(image.currentSrc, "image", name, image);
+    for (const key of ["src","data-src","data-original","data-original-src","data-lazy-src",
+      "data-zoom-image","data-full-src","data-large","data-hires","data-actualsrc","data-lazy"]) {
+      const raw = image.getAttribute(key);
+      if (key === "data-lazy" && !/[/.]/.test(raw ?? "")) continue;
+      readable = add(raw, "image", name, image, !readable) || readable;
+    }
+  }
+  if (!visual) {
+    for (const node of elements("img,picture source", 1000)) {
+      for (const key of ["srcset","data-srcset","data-lazy-srcset"]) {
+        let rest = node.getAttribute(key) || "";
+        for (let n = 0; rest && n < 16; n++) {
+          const m = rest.match(/^[,\s]*([^\s]+)/);
+          if (!m) break;
+          add(m[1].replace(/,+$/, ""), "image", undefined, node);
+          rest = rest.slice(m[0].length);
+          if (!m[1].endsWith(",")) {
+            const next = rest.indexOf(",");
+            rest = next < 0 ? "" : rest.slice(next + 1);
+          }
+        }
+      }
+    }
+    // Resource Timing may contain API calls, scripts and private identifiers.
+    // Include only declared visual resources and fonts, never arbitrary fetches.
+    for (const doc of documents) {
+      for (const entry of (doc.defaultView?.performance.getEntriesByType("resource") || []).slice(-500)) {
+        if (entry.initiatorType !== "css") continue;
+        const url = address(entry.name, doc.baseURI);
+        if (url && (kinds.image.test(url.pathname) || /\.(?:woff2?|ttf|otf|ttc|otc|eot)$/i.test(url.pathname)))
+          add(url.href);
+      }
+    }
   }
   for (const image of elements("svg image", 300))
     add(image.getAttribute("href") || image.getAttribute("xlink:href"), "image", undefined, image);
   for (const video of elements("video[poster]", 200)) {
-    add(video.poster, "image");
+    add(video.poster, "image", undefined, video, false);
   }
   for (const element of renderable) {
     if (!visual(element)) continue;

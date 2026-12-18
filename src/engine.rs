@@ -18,8 +18,10 @@ mod job;
 mod mirroring;
 mod preview;
 mod progress;
+mod recovery;
 
 pub use mirroring::MirrorResult;
+pub use preview::AssetSample;
 
 /// One engine can serve the GUI, CLI and integrations with a shared connection budget.
 #[derive(Clone)]
@@ -30,6 +32,8 @@ pub struct Engine {
     slots: Arc<Semaphore>,
     resolver_slots: Arc<Semaphore>,
     inspector: Option<Arc<crate::security::Inspector>>,
+    // Only the clone running an immediate export retains its inspected source.
+    document: Option<Arc<crate::FocusDocument>>,
 }
 
 impl Engine {
@@ -43,6 +47,7 @@ impl Engine {
             slots: Arc::new(Semaphore::new(8)),
             resolver_slots: Arc::new(Semaphore::new(2)),
             inspector: None,
+            document: None,
         })
     }
 
@@ -53,6 +58,11 @@ impl Engine {
 
     pub fn store(&self) -> &Store {
         &self.store
+    }
+
+    pub fn with_focus_document(mut self, document: Option<Arc<crate::FocusDocument>>) -> Self {
+        self.document = document;
+        self
     }
 
     pub async fn discover(&self, source: &Url, allow_private: bool) -> Result<Discovery> {
@@ -119,6 +129,18 @@ impl Engine {
         cancel: &CancellationToken,
         notify: &(dyn Fn(&str, u64, u64) + Send + Sync),
     ) -> Result<()> {
+        self.install_media_pack_with_progress(pack, cancel, &|label, done, total, _| {
+            notify(label, done, total)
+        })
+        .await
+    }
+
+    pub async fn install_media_pack_with_progress(
+        &self,
+        pack: crate::MediaPack,
+        cancel: &CancellationToken,
+        notify: crate::media_support::Notify<'_>,
+    ) -> Result<()> {
         crate::media_support::install(&self.store, self.inspector.as_deref(), pack, cancel, notify)
             .await
     }
@@ -139,7 +161,7 @@ impl Engine {
             && source.query().is_none()
             && source.host_str() != Some("drive.google.com");
         let cache = self.store.root().join("cache").join(format!(
-            "page-v6-{}.json",
+            "page-v9-{}.json",
             sha256(source.as_str().as_bytes())
         ));
         if public

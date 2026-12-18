@@ -1,6 +1,6 @@
 [package]
 name = "ultrafast-download"
-version = "0.5.1"
+version = "0.6.0"
 edition = "2024"
 rust-version = "1.89"
 description = "Portable Rust download manager and media collector"
@@ -23,27 +23,33 @@ path = "src/bin/boost.rs"
 [features]
 default = ["plugins", "librqbit"]
 plugins = ["dep:wasmi"]
-librqbit = ["dep:futures-util", "dep:librqbit", "dep:librqbit-bencode", "dep:librqbit-sha1-wrapper", "dep:librqbit-tracker-comms"]
+librqbit = ["dep:librqbit", "dep:librqbit-bencode", "dep:librqbit-sha1-wrapper", "dep:librqbit-tracker-comms"]
 
 [dependencies]
 anyhow = "1"
+async-compression = { version = "0.4", features = ["tokio", "gzip", "zlib"] }
 base64 = "0.22"
+brotli-decompressor = "5"
 bytes = "1"
 clap = { version = "4.5", features = ["derive"] }
 cssparser = "0.36"
 dom_query = "0.27"
 ed25519-dalek = "2.2"
+encoding_rs = "0.8"
 flate2 = "1.1"
-futures-util = { version = "0.3", default-features = false, features = ["std"], optional = true }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 hex = "0.4"
 httpdate = "1.0.3"
+image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "pnm", "qoi", "tiff", "webp"] }
 infer = "0.19"
 librqbit = { version = "=9.1.0", default-features = false, features = ["rust-tls"], optional = true }
 librqbit-bencode = { version = "=9.1.0", optional = true }
 librqbit-sha1-wrapper = { version = "=9.1.0", default-features = false, features = ["sha1-ring"], optional = true }
 librqbit-tracker-comms = { version = "=9.1.0", optional = true }
 mp4forge = { version = "0.8.0", default-features = false, features = ["mux", "async"] }
-reqwest = { version = "=0.13.5", default-features = false, features = ["http2", "rustls"] }
+percent-encoding = "2"
+reqwest = { version = "=0.13.5", default-features = false, features = ["http2", "rustls", "stream"] }
+resvg = { version = "0.47", default-features = false }
 roxmltree = "0.21"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -51,10 +57,12 @@ sevenz-rust2 = { version = "0.20.2", default-features = false }
 sha2 = "0.10"
 tempfile = "3"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
-tokio-util = { version = "0.7", features = ["rt"] }
+tokio-util = { version = "0.7", features = ["rt", "io"] }
 toml = "0.9"
 tree-sitter = "0.25.10"
 tree-sitter-javascript = "0.25.0"
+ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
+unicode-segmentation = "1.13"
 url = { version = "2.5", features = ["serde"] }
 uuid = { version = "1", features = ["v4"] }
 wasmi = { version = "0.47.2", default-features = false, features = ["std"], optional = true }
@@ -62,6 +70,7 @@ zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2
 
 [target.'cfg(windows)'.dependencies]
 memmap2 = "0.9.12"
+windows = { version = "0.62.2", features = ["Data_Pdf", "Graphics_Imaging", "Storage_Streams", "Win32_Graphics_DirectWrite", "Win32_System_WinRT"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Isolation", "Win32_System_Pipes", "Win32_System_Console", "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_Security_WinTrust", "Win32_Storage_FileSystem", "Win32_System_Antimalware", "Win32_System_JobObjects", "Win32_System_Power", "Win32_System_Registry", "Win32_System_Services", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]

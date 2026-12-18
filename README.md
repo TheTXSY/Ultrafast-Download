@@ -2,7 +2,7 @@
 
 By [TheTXSY](https://github.com/TheTXSY) · [UFD Attribution License 1.0](LICENSE)
 
-Paste a file link to download it, or open a webpage inside UFD and draw a box around what you want to save. Pick a video, keep just its audio, or grab the cover images next to it.
+Paste a link and choose what to save. Download a file, grab the cover art, or pick just the part of a video you need for a presentation.
 
 **[Download UFD for Windows, macOS or Linux](https://github.com/TheTXSY/Ultrafast-Download/releases/latest)**
 
@@ -20,7 +20,7 @@ The Mac app is ad-hoc signed, without Apple Developer ID signing or notarization
 
 ## Start here
 
-1. Choose English, Simplified Chinese, or French, then read and accept the usage policy.
+1. Choose English, Simplified Chinese or French. Review the five key points or open **Full terms**. Continue only if you agree to the complete policy.
 2. Paste a link in **Downloads**. For a file link, click **Download directly**. For a webpage, click **Find assets**.
 3. Pick the videos, audio, images, or files you want and click **Download selected**.
 
@@ -36,15 +36,31 @@ The integrated live webpage requires Microsoft Edge WebView2 on Windows. On macO
 
 1. In the results, click **Find assets on the page** to open the live webpage inside UFD.
 2. Use **Browse** to scroll or play media. Switch to **Select area** and drag a box around a video or a row of cover images. For a video, choose **Full video**, **Original audio**, or **Video clip**.
-3. Open **Asset list** to review your picks and download them.
+3. Open **Asset list**. A single **Video clip** opens the editor. For other selections, review the list and choose **Download selected**.
 
-Available assets depend on what the page loads and makes accessible.
+The picker can only offer assets the page makes accessible. Use **Show on page** in a result’s menu to find it again.
+
+## Save just the part you need with In Focus
+
+1. Click **In Focus** beside a video or audio track. Scroll over the timeline to zoom at the pointer. Hold **Shift** and scroll to pan. Drag the two handles, or open **Captions** and pick a line to set the time range.
+2. Click **+** for another range. Choose MP4, MP3, PNG, GIF, or SRT and click **Save clip**. Each range produces a separate file.
+3. To collect files from several pages first, choose **Add to basket**. In **Basket**, give them names and subfolders, then click **Download selected**. The basket clears when you quit.
+
+You can also open **In Focus** beside a picture, document or archive. Try **Import local files** for files already on your computer.
+
+- **Crop a picture.** Drag a box, use the arrow keys for fine adjustments, then choose **Save selection** for a PNG. On Windows you can crop a PDF page the same way.
+- **Take a passage.** Open a Word document, presentation, spreadsheet or ebook. Pick a section or embedded picture. Search the current page, highlight text and save it as a TXT file.
+- **Browse a ZIP or CBZ.** Pick an image or text file from the list. You can also crop embedded images in Krita, OpenRaster and Sketch files, or preview a font without installing it.
+
+Common pictures and documents work directly. AVIF and HEIC can use FFmpeg if the system cannot decode them.
+
+Audio and video editing uses optional FFmpeg tools. On Windows x64, enable **Transcoding and clips** in **Settings → Components and connections**. The status bar below the navigation shows download, extraction and file checks. On macOS or Linux, put `ffmpeg`, `ffprobe` and, for listening, `ffplay` on your PATH. Timed text files such as SRT and WebVTT work directly.
 
 ## More ways to use UFD
 
-- Pause and resume downloads from the queue. Choose **UltraFast** in Settings to let UFD tune parallel connections.
+- Pause and resume downloads from the queue. UFD adjusts parallel requests as your connection changes. Choose **UltraFast** in Settings for the highest concurrency limit.
 - Use Chrome or Edge to send links and webpage selections to UFD. Load the bundled `browser-extension` folder and pair it under **Settings → Components and connections**.
-- Use `ufd-cli.exe` on Windows or `./ufd-cli` on macOS and Linux for scripts, or download the Codex skill from the release. [Codex skill setup](skills/ufd/SKILL.md)
+- Use `ufd-cli.exe` on Windows or `./ufd-cli` on macOS and Linux for scripts, or download the Codex skill from the release. [Codex skill setup](https://github.com/TheTXSY/Ultrafast-Download/blob/main/skills/ufd/SKILL.md)
 
 For supported protocols, CLI examples, and build instructions, see the [technical reference](https://github.com/TheTXSY/Ultrafast-Download/blob/main/docs/technical-reference.md).
 
@@ -59,4 +75,6 @@ If you distribute UFD or offer a product or hosted service that uses its engine,
 
 For a fork, try “Based on Ultrafast Download (UFD) by TheTXSY.” Equivalent wording and translations are welcome.
 
-Using UFD to download or process a file requires no UFD credit on that file. See the [usage policy](USAGE-POLICY.md) for responsible downloading.
+Using UFD to download or process a file requires no UFD credit on that file. Check that you have the rights to use and share the content itself.
+
+Review the usage policy in **Settings → Usage policy** or read it here in [English](USAGE-POLICY.en.md), [简体中文](USAGE-POLICY.md) or [Français](USAGE-POLICY.fr.md).

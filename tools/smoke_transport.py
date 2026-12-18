@@ -156,7 +156,7 @@ def main():
         directory = pathlib.Path(directory)
         data = directory / "UFD Files"
         launcher = [str(exe), "--data-dir", str(data), "--quiet"]
-        command(*launcher, "policy", "accept", "--version", "3")
+        command(*launcher, "policy", "accept", "--version", "4")
         target = data / "components" / curl.name
         try:
             target.hardlink_to(curl)

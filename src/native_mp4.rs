@@ -8,6 +8,8 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 
+pub(crate) mod index;
+mod timeline;
 const MAX_METADATA: u64 = 48 * 1024 * 1024;
 const MAX_SAMPLES: u64 = 1_500_000;
 
@@ -20,6 +22,7 @@ struct Profile {
     fragment_headers: usize,
     needs_fragment_remux: bool,
     standalone_fragments: bool,
+    open_edit: bool,
     samples: u64,
     boxes: usize,
 }
@@ -32,7 +35,7 @@ fn number(data: &[u8], offset: usize) -> Result<u32> {
     ))
 }
 
-fn span(header: &[u8], remaining: u64) -> Result<(u64, usize)> {
+pub(crate) fn span(header: &[u8], remaining: u64) -> Result<(u64, usize)> {
     let (size, head) = match number(header, 0)? {
         0 => (remaining, 8),
         1 => (
@@ -56,9 +59,10 @@ impl Profile {
             let (size, head) = span(data, data.len() as u64)?;
             let body = &data[head..size as usize];
             match &data[4..8] {
-                b"trak" | b"mdia" | b"minf" | b"stbl" | b"dinf" | b"mvex" | b"traf" => {
+                b"trak" | b"edts" | b"mdia" | b"minf" | b"stbl" | b"dinf" | b"mvex" | b"traf" => {
                     self.metadata(body, depth + 1)?
                 }
+                b"elst" => self.open_edit |= timeline::open_tail(body)?.is_some(),
                 b"dref" => {
                     // A full box containing exactly one self-contained 'url ' entry.
                     ensure!(
@@ -217,37 +221,44 @@ pub(crate) async fn try_mux(
 ) -> Result<bool> {
     let files = inputs.to_vec();
     let token = cancel.clone();
-    let specs = tokio::task::spawn_blocking(move || -> Result<Option<Vec<MuxTrackSpec>>> {
-        let mut specs = Vec::new();
-        for (index, path) in files.iter().enumerate() {
-            let Some(p) = profile(path, &token)? else {
-                if !audio_only && inputs_without_container(path, &mut specs, index, files.len())? {
-                    continue;
+    let specs =
+        tokio::task::spawn_blocking(move || -> Result<Option<(Vec<MuxTrackSpec>, bool)>> {
+            let mut specs = Vec::new();
+            let mut open_edit = false;
+            for (index, path) in files.iter().enumerate() {
+                let Some(p) = profile(path, &token)? else {
+                    if !audio_only
+                        && inputs_without_container(path, &mut specs, index, files.len())?
+                    {
+                        continue;
+                    }
+                    return Ok(None);
+                };
+                if p.unsupported_codec {
+                    return Ok(None);
                 }
-                return Ok(None);
-            };
-            if p.unsupported_codec {
-                return Ok(None);
+                open_edit |= p.open_edit && p.fragment_headers > 0;
+                let video = !audio_only && (files.len() == 1 || index == 0);
+                let audio = files.len() == 1 || index == 1;
+                if audio_only && !p.aac {
+                    bail!("所选文件没有兼容 AAC 音轨");
+                }
+                if files.len() == 2 && ((video && !p.video) || (audio && !p.audio)) {
+                    return Ok(None);
+                }
+                if video && p.video {
+                    specs.push(MuxTrackSpec::mp4(path, Track::Video));
+                }
+                if audio && p.audio {
+                    specs.push(MuxTrackSpec::mp4(path, Track::Audio { occurrence: 1 }));
+                }
             }
-            let video = !audio_only && (files.len() == 1 || index == 0);
-            let audio = files.len() == 1 || index == 1;
-            if audio_only && !p.aac {
-                bail!("所选文件没有兼容 AAC 音轨");
-            }
-            if files.len() == 2 && ((video && !p.video) || (audio && !p.audio)) {
-                return Ok(None);
-            }
-            if video && p.video {
-                specs.push(MuxTrackSpec::mp4(path, Track::Video));
-            }
-            if audio && p.audio {
-                specs.push(MuxTrackSpec::mp4(path, Track::Audio { occurrence: 1 }));
-            }
-        }
-        Ok((!specs.is_empty()).then_some(specs))
-    })
-    .await??;
-    let Some(specs) = specs else { return Ok(false) };
+            Ok((!specs.is_empty()).then_some((specs, open_edit)))
+        })
+        .await??;
+    let Some((specs, open_edit)) = specs else {
+        return Ok(false);
+    };
     let scratch = tempfile::tempdir_in(output.parent().context("缺少暂存目录")?)?;
     let candidate = scratch.path().join("mux.mp4");
     let request = MuxRequest::new(specs);
@@ -262,6 +273,11 @@ pub(crate) async fn try_mux(
         Err(error) => return Err(error.into()),
     }
     ensure!(!cancel.is_cancelled(), "合并已取消");
+    if open_edit {
+        let file = candidate.clone();
+        tokio::task::spawn_blocking(move || timeline::finalize(&file)).await??;
+        ensure!(!cancel.is_cancelled(), "合并已取消");
+    }
     let completed = tokio::fs::File::open(&candidate).await?;
     ensure!(completed.metadata().await?.len() > 0, "合并结果为空");
     drop(completed);

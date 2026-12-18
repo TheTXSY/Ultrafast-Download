@@ -15,18 +15,50 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio_util::sync::CancellationToken;
 
 pub const POLICY: &str = include_str!("../USAGE-POLICY.md");
-pub const POLICY_VERSION: &str = "3";
+pub const POLICY_VERSION: &str = "4";
 const METADATA_LIMIT: u64 = 8 * 1024 * 1024;
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, clap::ValueEnum)]
 pub enum InterfaceLanguage {
     #[default]
+    #[value(name = "zh-CN", alias = "zh")]
     #[serde(rename = "zh-CN")]
     Chinese,
+    #[value(name = "en")]
     #[serde(rename = "en")]
     English,
+    #[value(name = "fr")]
     #[serde(rename = "fr")]
     French,
+}
+
+impl InterfaceLanguage {
+    pub fn usage_policy(self) -> &'static str {
+        match self {
+            Self::Chinese => POLICY,
+            Self::English => include_str!("../USAGE-POLICY.en.md"),
+            Self::French => include_str!("../USAGE-POLICY.fr.md"),
+        }
+    }
+
+    pub fn policy_summary(self) -> &'static str {
+        let text = self.usage_policy();
+        text.match_indices("\n## ")
+            .nth(1)
+            .map_or(text, |(end, _)| text[..end].trim_end())
+    }
+}
+
+/// Bind consent to all three texts. Changing languages or checkout line endings
+/// must not prompt again, but an edit to any translation must invalidate consent.
+pub fn policy_digest() -> &'static str {
+    use InterfaceLanguage::{Chinese, English, French};
+    static DIGEST: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        let documents = [Chinese, English, French]
+            .map(|language| language.usage_policy().replace("\r\n", "\n"));
+        sha256(documents.join("\0").as_bytes())
+    });
+    &DIGEST
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -173,7 +205,9 @@ impl Store {
 
     pub fn accepted(&self) -> bool {
         read_json::<Consent>(&self.root.join("consent.json")).is_ok_and(|value| {
-            value.version == POLICY_VERSION && value.sha256 == sha256(POLICY.as_bytes())
+            value.version == POLICY_VERSION
+                && value.sha256 == policy_digest()
+                && value.accepted_at > 0
         })
     }
 
@@ -186,7 +220,7 @@ impl Store {
             &self.root.join("consent.json"),
             &Consent {
                 version: version.to_owned(),
-                sha256: sha256(POLICY.as_bytes()),
+                sha256: policy_digest().to_owned(),
                 accepted_at: unix_time(),
             },
         )
@@ -195,7 +229,7 @@ impl Store {
     pub fn require_consent(&self) -> Result<()> {
         ensure!(
             self.accepted(),
-            "read and accept usage policy v{POLICY_VERSION} before starting tasks"
+            "read and accept usage policy v{POLICY_VERSION} before starting tasks. Run 'policy show --summary' for key points or 'policy show' for the full terms."
         );
         Ok(())
     }
@@ -206,6 +240,25 @@ impl Store {
             .output_directory
             .map(|path| self.expand_path(&path))
             .unwrap_or_else(|| self.root.join("Downloads")))
+    }
+
+    /// A basket category is exactly one real subdirectory of the selected output.
+    /// Use the normal portable directory checks, including Windows reparse points.
+    pub fn collection_destination(&self, file: &Path, name: &str) -> Result<PathBuf> {
+        validate_destination(file)?;
+        let base = self.output_directory()?;
+        ensure!(file.parent() == Some(base.as_path()), "下载目录已更改");
+        ensure!(
+            name == safe_filename(name) && name.chars().count() <= 64,
+            "分类名含有无效字符或过长"
+        );
+        let folder = base.join(name);
+        match fs::symlink_metadata(&folder) {
+            Ok(_) => ensure_directory(&folder).context("分类目录指向了别处")?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error.into()),
+        }
+        Ok(folder.join(file.file_name().context("invalid output name")?))
     }
 
     pub fn expand_path(&self, path: &Path) -> PathBuf {
@@ -613,6 +666,45 @@ pub(crate) fn validate_destination(path: &Path) -> Result<()> {
         .and_then(|v| v.to_str())
         .context("invalid output name")?;
     ensure!(safe_filename(name) == name, "invalid output name: {name}");
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn basket_category_stays_under_output() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    let output = store.output_directory()?;
+    let target = output.join("file.mp4");
+    for invalid in [
+        "",
+        "..",
+        " .",
+        "a/b",
+        r"a\b",
+        "COM1.txt",
+        "name:stream",
+        "file.",
+    ] {
+        assert!(store.collection_destination(&target, invalid).is_err());
+    }
+    assert_eq!(
+        store.collection_destination(&target, "演讲")?,
+        output.join("演讲/file.mp4")
+    );
+    assert!(
+        store
+            .collection_destination(&dir.path().join("file.mp4"), "cat")
+            .is_err()
+    );
+    fs::create_dir_all(&output)?;
+    fs::write(output.join("blocked"), b"")?;
+    assert!(store.collection_destination(&target, "blocked").is_err());
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&output, output.join("loop"))?;
+        assert!(store.collection_destination(&target, "loop").is_err());
+    }
     Ok(())
 }
 

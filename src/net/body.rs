@@ -1,5 +1,5 @@
 use crate::cancel::operation;
-use anyhow::Result;
+use anyhow::{Result, bail};
 use bytes::Bytes;
 use reqwest::{Response, header};
 use tokio_util::sync::CancellationToken;
@@ -25,13 +25,19 @@ impl ContentRange {
         }
         let (range, total) = value.split_once('/')?;
         let (start, end) = range.split_once('-')?;
-        let start: u64 = start.parse().ok()?;
-        let end: u64 = end.parse().ok()?;
+        let decimal = |s: &str| {
+            s.bytes()
+                .all(|b| b.is_ascii_digit())
+                .then(|| s.parse::<u64>().ok())
+                .flatten()
+        };
+        let start = decimal(start)?;
+        let end = decimal(end)?;
         end.checked_sub(start)?.checked_add(1)?;
         let total = if total == "*" {
             None
         } else {
-            let total: u64 = total.parse().ok()?;
+            let total = decimal(total)?;
             if end >= total {
                 return None;
             }
@@ -60,6 +66,24 @@ pub(crate) fn identity_encoded(headers: &header::HeaderMap) -> bool {
     !headers.contains_key(header::CONTENT_ENCODING)
         || single_header(headers, header::CONTENT_ENCODING)
             .is_some_and(|value| value.eq_ignore_ascii_case("identity"))
+}
+
+pub(crate) enum Encoding {
+    Gzip,
+    Deflate,
+    Brotli,
+}
+
+pub(crate) fn encoding(headers: &header::HeaderMap) -> Result<Encoding> {
+    match single_header(headers, header::CONTENT_ENCODING)
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("gzip" | "x-gzip") => Ok(Encoding::Gzip),
+        Some("deflate") => Ok(Encoding::Deflate),
+        Some("br") => Ok(Encoding::Brotli),
+        _ => bail!("unsupported or ambiguous content encoding"),
+    }
 }
 
 pub(crate) async fn next_chunk(
@@ -97,6 +121,8 @@ mod tests {
         for value in [
             "bytes */8",
             "bytes 8-7/*",
+            "bytes +3-7/8",
+            "bytes 3-7/+8",
             "bytes 3-8/8",
             "bytes 0-18446744073709551615/*",
         ] {

@@ -4,7 +4,7 @@
     <TargetFramework>net10.0</TargetFramework>
     <ApplicationIcon>Assets/ufd.ico</ApplicationIcon>
     <AssemblyName>UFD</AssemblyName>
-    <Version>0.5.1</Version>
+    <Version>0.6.0</Version>
     <Authors>TheTXSY</Authors>
     <Copyright>Copyright (c) 2026 TheTXSY and contributors to Ultrafast Download</Copyright>
     <Nullable>enable</Nullable>
@@ -28,6 +28,7 @@
     <AvaloniaResource Include="Assets/celadon.png" />
     <AvaloniaResource Include="../browser-extension/gauge.png" Link="Assets/gauge.png" />
     <EmbeddedResource Include="Translations.json" LogicalName="Ufd.Translations.json" />
+    <EmbeddedResource Include="../src/asset_focus/formats.txt" LogicalName="Ufd.FocusFormats.txt" />
     <EmbeddedResource Include="../browser-extension/_locales/zh_CN/messages.json" LogicalName="Ufd.Extension.zh_CN.json" />
     <EmbeddedResource Include="../browser-extension/_locales/en/messages.json" LogicalName="Ufd.Extension.en.json" />
     <EmbeddedResource Include="../browser-extension/_locales/fr/messages.json" LogicalName="Ufd.Extension.fr.json" />

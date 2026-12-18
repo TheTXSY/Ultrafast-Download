@@ -191,7 +191,29 @@ const PACKAGES: &[Package] = &[
 ];
 
 const WINDOWS_X64: bool = cfg!(all(target_os = "windows", target_arch = "x86_64"));
-type Notify<'a> = &'a (dyn Fn(&str, u64, u64) + Send + Sync);
+
+/// Download bytes and unpacked bytes have different denominators. A complete
+/// download is never a signal that the inspected binaries have been activated.
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(tag = "phase", rename_all = "kebab-case")]
+pub enum MediaInstallStep {
+    Check,
+    Connect,
+    Download,
+    Unpack {
+        file: &'static str,
+        bytes: u64,
+        size: u64,
+    },
+    Scan {
+        file: &'static str,
+        index: usize,
+        count: usize,
+    },
+    Activate,
+    Ready,
+}
+pub(crate) type Notify<'a> = &'a (dyn Fn(&str, u64, u64, MediaInstallStep) + Send + Sync);
 
 pub(crate) fn managed_executable(store: &Store, name: &str) -> Option<PathBuf> {
     if !WINDOWS_X64 {
@@ -366,10 +388,20 @@ fn check_cancel(cancel: &CancellationToken) -> Result<()> {
 }
 
 fn verified_copy(
+    input: impl Read,
+    output: impl Write,
+    file: &Binary,
+    cancel: &CancellationToken,
+) -> Result<()> {
+    verified_copy_with_progress(input, output, file, cancel, |_| {})
+}
+
+fn verified_copy_with_progress(
     mut input: impl Read,
     mut output: impl Write,
     file: &Binary,
     cancel: &CancellationToken,
+    mut progress: impl FnMut(u64),
 ) -> Result<()> {
     let mut buffer = [0u8; 64 * 1024];
     let mut count = 0u64;
@@ -384,6 +416,7 @@ fn verified_copy(
         ensure!(count <= file.size, "{} 大小不符", file.name);
         digest.update(&buffer[..n]);
         output.write_all(&buffer[..n])?;
+        progress(count);
     }
     ensure!(
         count == file.size && hex::encode(digest.finalize()) == file.digest,
@@ -423,6 +456,7 @@ async fn fetch(
     cancel: &CancellationToken,
     notify: Notify<'_>,
 ) -> Result<()> {
+    notify("正在连接下载源", done, total, MediaInstallStep::Connect);
     let mut response = operation(cancel, client.get(package.source).send())
         .await??
         .error_for_status()?;
@@ -435,14 +469,19 @@ async fn fetch(
     let mut hash = Sha256::new();
     let mut count = 0u64;
     let mut last = Instant::now();
-    notify(package.label, done, total);
+    notify(package.label, done, total, MediaInstallStep::Download);
     while let Some(chunk) = operation(cancel, response.chunk()).await?? {
         count += chunk.len() as u64;
         ensure!(count <= package.size, "上游文件超过发布大小");
         hash.update(&chunk);
         out.write_all(&chunk).await?;
         if last.elapsed().as_millis() >= 160 {
-            notify(package.label, done + count, total);
+            notify(
+                package.label,
+                done + count,
+                total,
+                MediaInstallStep::Download,
+            );
             last = Instant::now();
         }
     }
@@ -450,6 +489,12 @@ async fn fetch(
     ensure!(
         count == package.size && hex::encode(hash.finalize()) == package.digest,
         "上游文件校验不符，已停止安装"
+    );
+    notify(
+        package.label,
+        done + count,
+        total,
+        MediaInstallStep::Download,
     );
     Ok(())
 }
@@ -459,6 +504,7 @@ fn unpack(
     payload: &Path,
     output: &Path,
     cancel: &CancellationToken,
+    report: impl Fn(MediaInstallStep),
 ) -> Result<()> {
     if let Some(prefix) = package.archive_prefix {
         let mut archive =
@@ -474,6 +520,8 @@ fn unpack(
             "组件归档超过大小限制"
         );
         let mut extracted = 0;
+        let size = package.files.iter().map(|f| f.size).sum();
+        let mut bytes = 0;
         archive.for_each_entries(|entry, reader| {
             if cancel.is_cancelled() {
                 return Err(sevenz_rust2::Error::Other("安装已取消".into()));
@@ -487,9 +535,25 @@ fn unpack(
                     return Err(sevenz_rust2::Error::Other("组件与清单不符".into()));
                 }
                 let dst = File::create_new(output.join(file.name))?;
-                verified_copy(reader, &dst, file, cancel)
-                    .map_err(|e| sevenz_rust2::Error::Other(e.to_string().into()))?;
+                let emit = |n| {
+                    report(MediaInstallStep::Unpack {
+                        file: file.name,
+                        bytes: bytes + n,
+                        size,
+                    })
+                };
+                emit(0);
+                let mut last = Instant::now();
+                verified_copy_with_progress(reader, &dst, file, cancel, |n| {
+                    if last.elapsed().as_millis() >= 160 {
+                        emit(n);
+                        last = Instant::now();
+                    }
+                })
+                .map_err(|e| sevenz_rust2::Error::Other(e.to_string().into()))?;
                 dst.sync_all()?;
+                emit(file.size);
+                bytes += file.size;
                 extracted += 1;
             } else {
                 // Solid 7z blocks share a decoder across entries.
@@ -539,7 +603,7 @@ pub(crate) async fn install(
     for package in pack.packages() {
         check_cancel(cancel)?;
         let dest = root.join(package.directory);
-        notify("检查已安装组件", done, total);
+        notify("检查已安装组件", done, total, MediaInstallStep::Check);
         let existing = dest.clone();
         let token = cancel.clone();
         if tokio::task::spawn_blocking(move || group_matches(&existing, package, &token)).await?? {
@@ -554,13 +618,33 @@ pub(crate) async fn install(
             .await
             .with_context(|| format!("获取{}失败（{}）", package.label, package.source))?;
         done += package.size;
-        notify("校验并准备组件", done, total);
         let token = cancel.clone();
         let dir = output.clone();
-        tokio::task::spawn_blocking(move || unpack(package, &payload, &dir, &token)).await??;
+        // Decode off the async worker. Do not queue one UI update per buffer.
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        let unpacked = tokio::task::spawn_blocking(move || {
+            unpack(package, &payload, &dir, &token, |step| {
+                let _ = tx.blocking_send(step);
+            })
+        });
+        while let Some(step) = rx.recv().await {
+            notify("解压并校验组件", done, total, step);
+        }
+        unpacked.await??;
         let mut inspected = Vec::with_capacity(package.files.len());
-        for bin in package.files {
+        for (i, bin) in package.files.iter().enumerate() {
+            check_cancel(cancel)?;
             let name = bin.name;
+            notify(
+                "安全检查",
+                done,
+                total,
+                MediaInstallStep::Scan {
+                    file: name,
+                    index: i + 1,
+                    count: package.files.len(),
+                },
+            );
             let path = output.join(name);
             security::mark_download(&path)?;
             let report = security::evaluate(
@@ -586,6 +670,8 @@ pub(crate) async fn install(
         }
         drop(inspected);
         let _release = store.release_lock(policy)?;
+        check_cancel(cancel)?;
+        notify("正在启用组件", done, total, MediaInstallStep::Activate);
         if dest.try_exists()? {
             ensure_directory(&dest)?;
             check_members(&dest, package)?;
@@ -613,7 +699,7 @@ pub(crate) async fn install(
             fs::rename(&output, &dest).context("启用便携组件")?;
         }
     }
-    notify("媒体支持已就绪", total, total);
+    notify("媒体支持已就绪", total, total, MediaInstallStep::Ready);
     Ok(())
 }
 
@@ -676,6 +762,34 @@ mod tests {
         fs::write(&a, b"bad")?;
         Ok(())
     }
+    #[test]
+    fn unpack_progress_only_counts_written_bytes_and_stops_on_cancel() {
+        let input = vec![0u8; 3 * 64 * 1024];
+        let binary = Binary {
+            name: "fixture",
+            size: input.len() as u64,
+            digest: "",
+        };
+        let cancel = CancellationToken::new();
+        let mut written = Vec::new();
+        let mut updates = Vec::new();
+        let result = verified_copy_with_progress(
+            input.as_slice(),
+            &mut written,
+            &binary,
+            &cancel,
+            |bytes| {
+                updates.push(bytes);
+                if updates.len() == 2 {
+                    cancel.cancel();
+                }
+            },
+        );
+        assert_eq!(result.unwrap_err().to_string(), "安装已取消");
+        assert_eq!(updates, vec![65536, 131072]);
+        assert_eq!(written.len() as u64, updates[1]);
+    }
+
     #[test]
     fn corrupted_truncated_oversized_and_cancelled_tools_are_never_accepted() {
         let binary = Binary {

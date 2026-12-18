@@ -179,7 +179,7 @@ impl Engine {
             progress.received = size;
             progress.total = Some(size);
             progress.phase(&mut record, Phase::Complete, &detail, &self.store)?;
-            finish_staging(&directory);
+            finish_staging(&directory).await;
             return Ok(record);
         }
         // A previous, interrupted publish no longer has an output to recover.
@@ -260,6 +260,14 @@ impl Engine {
     ) -> Result<()> {
         let transfer_slot = operation(cancel, self.slots.acquire()).await??;
         let mut input = request.clone();
+        if matches!(input.media, MediaAction::Excerpt { .. }) {
+            input.max_bytes = Some(
+                input
+                    .max_bytes
+                    .unwrap_or(u64::MAX)
+                    .min(crate::asset_focus::LIMIT),
+            );
+        }
         input.source = protocols::transfer_url(&self.store, &request.source)?;
         let ready_path = directory.join("verified.json");
         let ready_identity = request
@@ -301,10 +309,11 @@ impl Engine {
         } else {
             let source = directory.join("source.part");
             progress.phase(record, Phase::Downloading, "receiving source", &self.store)?;
-            self.receive(&input, &source, policy, cancel, |received, total| {
-                progress.bytes(received, total)
-            })
-            .await?;
+            let window = self
+                .receive_job(&input, &source, policy, cancel, |received, total| {
+                    progress.bytes(received, total)
+                })
+                .await?;
             let primary_bytes = fs::metadata(&source)?.len().max(progress.received);
             input_bytes = Some(primary_bytes);
             progress.phase(
@@ -334,17 +343,31 @@ impl Engine {
                 (verified_input, input_hash)
             } else {
                 let input_label = discovery::asset(request.source.clone(), None).title;
+                let purpose = if matches!(request.media, MediaAction::Excerpt { .. }) {
+                    crate::security::Purpose::File
+                } else {
+                    crate::security::Purpose::Media
+                };
                 let source_guard = self
-                    .check_media_input(&source, &input_label, policy, cancel)
+                    .check_input(&source, &input_label, policy, cancel, purpose)
                     .await?;
                 verified_input.check()?;
                 drop(verified_input);
-                let audio = if let MediaAction::Merge { audio } = &request.media {
+                let audio = if let Some(audio) = request.media.companion() {
                     let audio_path = directory.join("audio.part");
                     let mut audio_request = DownloadRequest::new(audio.clone(), audio_path.clone());
                     audio_request.allow_private = request.allow_private;
+                    audio_request.referring_page = request.referring_page.clone();
                     audio_request.performance = request.performance;
                     audio_request.security = request.security;
+                    if let Some((start, end, _)) = request.media.selection() {
+                        // The companion may have a different keyframe/segment boundary.
+                        audio_request.media = MediaAction::Clip {
+                            start,
+                            end,
+                            audio: true,
+                        };
+                    }
                     if let Some(limit) = request.max_bytes {
                         audio_request.max_bytes = Some(
                             limit
@@ -361,20 +384,21 @@ impl Engine {
                         &self.store,
                     )?;
                     let mut audio_received = 0;
-                    self.receive(
-                        &audio_request,
-                        &audio_path,
-                        policy,
-                        cancel,
-                        |received, total| {
-                            audio_received = received;
-                            progress.bytes(
-                                primary_bytes.saturating_add(received),
-                                total.and_then(|n| primary_bytes.checked_add(n)),
-                            );
-                        },
-                    )
-                    .await?;
+                    let audio_window = self
+                        .receive_job(
+                            &audio_request,
+                            &audio_path,
+                            policy,
+                            cancel,
+                            |received, total| {
+                                audio_received = received;
+                                progress.bytes(
+                                    primary_bytes.saturating_add(received),
+                                    total.and_then(|n| primary_bytes.checked_add(n)),
+                                );
+                            },
+                        )
+                        .await?;
                     let audio_bytes = fs::metadata(&audio_path)?.len().max(audio_received);
                     let total = primary_bytes
                         .checked_add(audio_bytes)
@@ -399,7 +423,11 @@ impl Engine {
                             cancel,
                         )
                         .await?;
-                    Some(audio_guard)
+                    let seek = request
+                        .media
+                        .selection()
+                        .map_or(0., |(start, _, _)| (start - audio_window.offset).max(0.));
+                    Some((audio_guard, seek))
                 } else {
                     None
                 };
@@ -408,31 +436,34 @@ impl Engine {
                     Phase::Processing,
                     if matches!(request.media, MediaAction::NvidiaVsr { .. }) {
                         "正在运行 NVIDIA RTX 超分辨率"
+                    } else if matches!(request.media, MediaAction::Excerpt { .. }) {
+                        "正在保存选区"
                     } else {
                         "preparing the selected media"
                     },
                     &self.store,
                 )?;
                 source_guard.check()?;
-                if let Some(track) = &audio {
+                if let Some((track, _)) = &audio {
                     track.check()?;
                 }
                 crate::security::check_policy(&self.store, policy)?;
                 media::process_local(
                     &self.store,
-                    &source,
-                    audio.as_ref().map(|track| track.path()),
+                    &source_guard,
+                    audio.as_ref().map(|(track, seek)| (track.path(), *seek)),
                     &candidate,
-                    &request.media,
+                    &window.local_action(&request.media),
                     &mut |fraction, remaining| {
                         progress.emit(0, "正在运行 NVIDIA RTX 超分辨率", remaining, Some(fraction));
                     },
                     cancel,
                 )
                 .await?;
+                source_guard.check()?;
                 let mut pin = InputGuard::open(&candidate)?;
                 pin.mark_from(Some(&source_guard))?;
-                if let Some(track) = &audio {
+                if let Some((track, _)) = &audio {
                     pin.mark_from(Some(track))?;
                 }
                 let digest = pin.sha256(cancel).await?;
@@ -465,7 +496,7 @@ impl Engine {
         let sensitive = |url: &Url| {
             url.query().is_some() || !url.username().is_empty() || url.password().is_some()
         };
-        if let MediaAction::Merge { audio } = &request.media
+        if let Some(audio) = request.media.companion()
             && sensitive(audio)
         {
             return None;
@@ -495,10 +526,7 @@ fn validate(request: &DownloadRequest) -> Result<()> {
     discovery::require_file_url(&request.source)?;
     for url in std::iter::once(&request.source)
         .chain(request.mirrors.iter())
-        .chain(match &request.media {
-            MediaAction::Merge { audio } => Some(audio),
-            _ => None,
-        })
+        .chain(request.media.companion())
     {
         if matches!(url.scheme(), "http" | "https") {
             crate::net::validate_url(url, request.allow_private)?;
@@ -506,8 +534,26 @@ fn validate(request: &DownloadRequest) -> Result<()> {
             protocols::local_path(url)?;
         }
     }
-    if let MediaAction::Merge { audio } = &request.media {
+    if let Some(page) = request.referring_page.as_ref() {
+        crate::net::validate_url(page, request.allow_private)?;
+    }
+    if let Some(audio) = request.media.companion() {
+        ensure!(
+            audio.scheme() != "file" || request.source.scheme() == "file",
+            "远程素材不能引用本地文件"
+        );
         discovery::require_file_url(audio)?;
+        ensure!(
+            matches!(
+                request.media,
+                MediaAction::Merge { .. }
+                    | MediaAction::Focus {
+                        format: crate::FocusFormat::Video,
+                        ..
+                    }
+            ),
+            "a companion track requires a video export"
+        );
     }
     if protocols::is_torrent(&request.source) {
         protocols::validate_peer_scope(request)?;
@@ -516,6 +562,16 @@ fn validate(request: &DownloadRequest) -> Result<()> {
         request.max_bytes != Some(0),
         "the download byte limit must be positive"
     );
+    if matches!(request.media, MediaAction::Excerpt { .. }) {
+        ensure!(
+            request.expected_sha256.is_some()
+                && matches!(request.source.scheme(), "file" | "http" | "https")
+                && !protocols::is_torrent(&request.source)
+                && !request.manifest
+                && !media::is_manifest(&request.source),
+            "请重新载入素材后选择内容"
+        );
+    }
     if matches!(request.media, MediaAction::NvidiaVsr { .. }) {
         ensure!(
             request.source.scheme() == "file" && !request.manifest,
@@ -553,14 +609,18 @@ fn validate(request: &DownloadRequest) -> Result<()> {
                 && request.expected_sha256.is_some()),
         "mirrors require an HTTP byte-range download and a trusted SHA-256"
     );
-    if let MediaAction::Clip { start, end, .. } = &request.media {
+    if let Some((start, end, format)) = request.media.selection() {
         ensure!(
             start.is_finite()
                 && end.is_finite()
-                && *start >= 0.0
-                && start < end
-                && *end <= 24.0 * 3600.0,
+                && start >= 0.0
+                && end - start >= 0.000_999
+                && end <= 24.0 * 3600.0,
             "invalid clip start/end time"
+        );
+        ensure!(
+            format != crate::FocusFormat::Gif || end - start <= 60.0,
+            "GIF 片段最长为 60 秒"
         );
     }
     Ok(())

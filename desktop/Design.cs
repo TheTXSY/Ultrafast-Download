@@ -174,6 +174,20 @@ internal static class Design
     {
         string path = name switch
         {
+            "play" => "M7 4L20 12L7 20Z",
+            "focusStill" => "M9 4H5Q3 4 3 6V10M15 4H19Q21 4 21 6V10M3 14V18Q3 20 5 20H9M21 14V18Q21 20 19 20H15M7 9H17V15H7Z",
+            "previous" => "M15 5L8 12L15 19",
+            "next" => "M9 5L16 12L9 19",
+            "resetCrop" => "M5 3V16Q5 19 8 19H21 M3 5H16Q19 5 19 8V21 M10 14L21 3",
+            "pause" => "M8 5V19M16 5V19",
+            "loop" => "M3 11Q3 6 8 6H20L16 2M21 13Q21 18 16 18H4L8 22",
+            "stepBack" => "M5 5V19M19 5L9 12L19 19Z",
+            "stepNext" => "M19 5V19M5 5L15 12L5 19Z",
+            "fitCut" => "M8 4H5V20H8 M16 4H19V20H16 M10 9V15 M14 9V15",
+            "fitAll" => "M3 5V19 M21 5V19 M6 12H18 M10 8L6 12L10 16 M14 8L18 12L14 16",
+            "caption" => "M3 5H21V19H3ZM6 12H9M12 12H18M6 15H13M16 15H18",
+            "add" => "M5 12H19M12 5V19",
+            "focus" => "M9 4H5Q3 4 3 6V10M15 4H19Q21 4 21 6V10M3 14V18Q3 20 5 20H9M21 14V18Q21 20 19 20H15M9.5 8L16 12L9.5 16Z",
             "audio" => "M9 17V6L19 4V15 M9 15C7 14 4 15 4 17C4 20 9 20 9 17 M19 13C17 12 14 13 14 15C14 18 19 18 19 15",
             "video" => "M5 4H19Q21 4 21 6V18Q21 20 19 20H5Q3 20 3 18V6Q3 4 5 4Z M10 8.5L15.5 12L10 15.5Z",
             "image" => "M3 4H21V20H3Z M4 17L10 11L14 15L17 12L21 16",

@@ -43,7 +43,7 @@ def main():
         store=root/"data"
         def ufd(*args):
             return run(opt.ufd.resolve(),"--quiet","--data-dir",store,*args,env=env)
-        ufd("policy","accept","--version","3")
+        ufd("policy","accept","--version","4")
         caps=json.loads(ufd("media-support"))
         assert not any(caps[k] for k in ("resolver","javascript","processing","portable")), caps
         def generate(*args):

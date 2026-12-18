@@ -1,5 +1,5 @@
-use anyhow::{Context, Result, bail, ensure};
-use reqwest::{Client, RequestBuilder, Response, dns, header, redirect};
+use anyhow::{Context, Result, ensure};
+use reqwest::{Client, RequestBuilder, Response, dns, redirect};
 use std::{
     collections::HashMap,
     io::Read,
@@ -13,7 +13,12 @@ use url::{Host, Url};
 mod admission;
 pub(crate) use admission::{Permit, Traffic, ULTRA_RANGE_LIMIT};
 mod body;
-pub(crate) use body::{ContentRange, TRANSFER_CHUNK, identity_encoded, next_chunk, strong_etag};
+pub(crate) use body::{
+    ContentRange, Encoding, TRANSFER_CHUNK, encoding, identity_encoded, next_chunk, strong_etag,
+};
+mod retry;
+pub(crate) use retry::{MAX_ATTEMPTS, backoff, retry_read, retryable, status_error};
+pub(crate) const DOCUMENT_ENCODINGS: &str = "gzip, deflate, br, identity";
 
 const USER_AGENT: &str = concat!("UFD/", env!("CARGO_PKG_VERSION"));
 pub(crate) type UrlScope = Arc<dyn Fn(&Url) -> bool + Send + Sync>;
@@ -272,25 +277,28 @@ pub(crate) async fn bounded_body(mut response: Response, limit: usize) -> Result
 }
 
 pub(crate) async fn decoded_body(response: Response, limit: usize) -> Result<Vec<u8>> {
-    let encoding = response
-        .headers()
-        .get(header::CONTENT_ENCODING)
-        .map(|value| value.to_str())
-        .transpose()?;
-    let gzip = match encoding {
-        None => false,
-        Some(value) if value.eq_ignore_ascii_case("identity") => false,
-        Some(value) if value.eq_ignore_ascii_case("gzip") => true,
-        Some(_) => bail!("unsupported webpage content encoding"),
-    };
-    let body = bounded_body(response, limit).await?;
-    if !gzip {
-        return Ok(body);
+    if identity_encoded(response.headers()) {
+        return bounded_body(response, limit).await;
     }
+    let encoding = body::encoding(response.headers())?;
+    let body = bounded_body(response, limit).await?;
+    // Limit simultaneous decoder workspaces, especially Brotli windows. Keep
+    // the permit with the blocking work, even if its async caller is dropped.
+    static DECODERS: Semaphore = Semaphore::const_new(2);
+    let slot = DECODERS.acquire().await?;
     tokio::task::spawn_blocking(move || {
+        let _slot = slot;
         let mut decoded = Vec::new();
-        flate2::read::MultiGzDecoder::new(body.as_slice())
-            .take((limit + 1) as u64)
+        let decoder: Box<dyn Read + '_> = match encoding {
+            body::Encoding::Gzip => Box::new(flate2::read::MultiGzDecoder::new(body.as_slice())),
+            body::Encoding::Deflate => Box::new(flate2::read::ZlibDecoder::new(body.as_slice())),
+            body::Encoding::Brotli => Box::new(brotli_decompressor::Decompressor::new(
+                body.as_slice(),
+                8192,
+            )),
+        };
+        decoder
+            .take((limit as u64).saturating_add(1))
             .read_to_end(&mut decoded)?;
         ensure!(
             decoded.len() <= limit,
@@ -302,11 +310,9 @@ pub(crate) async fn decoded_body(response: Response, limit: usize) -> Result<Vec
 }
 
 pub(crate) fn checked(response: Response) -> Result<Response> {
-    ensure!(
-        response.status().is_success(),
-        "server returned HTTP {}",
-        response.status().as_u16()
-    );
+    if !response.status().is_success() {
+        return Err(status_error(&response));
+    }
     Ok(response)
 }
 

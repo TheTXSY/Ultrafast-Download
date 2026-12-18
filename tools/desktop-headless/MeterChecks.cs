@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using Ufd.Desktop;
 
 namespace Ufd.DesktopSmoke;
@@ -6,6 +7,7 @@ public sealed partial class SmokeApp
 {
     private static void CheckMeters()
     {
+        CheckInstallStatus();
         var progress = new MeterResponse();
         progress.Advance(.41, 1);
         progress.Advance(.44, 181d / 340);
@@ -47,5 +49,30 @@ public sealed partial class SmokeApp
             }
         }
         Console.WriteLine("PASS meter retargeting and 100,000 monotone graph segments with a moving tip.");
+    }
+
+    private static void CheckInstallStatus()
+    {
+        var state = new MainWindow.InstallStatus("processing", 4);
+        bool Send(double now, object step, long done = 0, long run = 4) =>
+            state.Update(JsonNode.Parse(System.Text.Json.JsonSerializer.Serialize(new { run, done, total = 4096, step }))!, now);
+        Require(!state.CanCancel && Send(0, new { phase = "connect" }) && state.CanCancel &&
+            state.Fraction == null, "An unknown connection time was displayed as transfer progress.");
+        Send(2, new { phase = "download" });
+        Send(3, new { phase = "download" }, 2048);
+        Require(state.Fraction == .5 && state.Detail(3).Contains("2 KiB/s"), "Transfer speed or fraction missing.");
+        Require(!state.Detail(8).Contains("/s") && state.Detail(8).Contains(Localization.T("{0} 秒未收到新数据", 5)),
+            "Stalled transfer kept reporting an old speed.");
+        Send(9, new { phase = "unpack", file = "ffprobe.exe", bytes = 64, size = 256 }, 4096);
+        Require(state.Fraction == .25 && state.Detail(9).Contains("ffprobe.exe"), "Unpacking reused the network total.");
+        Send(10, new { phase = "scan", file = "ffplay.exe", index = 3, count = 3 }, 4096);
+        Require(!Send(11, new { phase = "ready" }, 4096, 3) && state.CanCancel && state.Fraction == null
+            && state.Detail(10) == "ffplay.exe" && state.Stage.Contains("3/3"), "Scan stage overwritten by an old event.");
+        state.Cancelling = true;
+        Require(!state.CanCancel && state.Detail(12) == "", "Repeat cancel was offered.");
+        state.Cancelling = false;
+        Send(13, new { phase = "activate" }, 4096);
+        Require(!state.CanCancel && state.Fraction == null, "Activation offered cancellation.");
+        Console.WriteLine("PASS connection, measured rate, stalled transfer, unpack, scan, stale event and cancel.");
     }
 }

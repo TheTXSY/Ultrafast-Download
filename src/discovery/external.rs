@@ -93,7 +93,7 @@ impl PlayerScripts {
                     let response = send(
                         client
                             .get(url)
-                            .header(header::ACCEPT_ENCODING, "gzip, identity"),
+                            .header(header::ACCEPT_ENCODING, crate::net::DOCUMENT_ENCODINGS),
                     )
                     .await
                     .ok()?;

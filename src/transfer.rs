@@ -2,8 +2,9 @@ use crate::{
     DownloadRequest, Performance,
     cancel::operation,
     net::{
-        ContentRange, Http, Permit, TRANSFER_CHUNK, Traffic, ULTRA_RANGE_LIMIT, checked,
-        identity_encoded, next_chunk, send, strong_etag,
+        ContentRange, Http, MAX_ATTEMPTS, Permit, TRANSFER_CHUNK, Traffic, ULTRA_RANGE_LIMIT,
+        backoff, checked, identity_encoded, next_chunk, retry_read, retryable, send, status_error,
+        strong_etag,
     },
     storage::{ensure_regular_file, sha256},
 };
@@ -20,16 +21,21 @@ use std::{
 };
 use tokio::{
     fs::{self, File},
-    io::AsyncWriteExt,
+    io::{AsyncWriteExt, BufWriter},
     sync::Semaphore,
     task::JoinSet,
 };
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
+mod encoded;
+mod focus;
 mod origin;
 mod ranges;
+#[cfg(test)]
+mod tests;
 mod tuning;
+pub(crate) use tuning::LaneTuning;
 
 const DEFAULT_LIMIT: u64 = 4 * 1024 * 1024 * 1024 * 1024;
 const MAX_BLOCKS: u64 = 8192;
@@ -37,7 +43,8 @@ const MAX_BLOCKS: u64 = 8192;
 #[derive(Clone)]
 struct Source {
     url: Url,
-    validator: String,
+    // Only a trusted final digest permits combining responses without If-Range.
+    validator: Option<String>,
     local: Option<IpAddr>,
     stats: Arc<RouteStats>,
 }
@@ -85,15 +92,28 @@ fn smooth_sample(value: &AtomicU64, sample: u64) {
 }
 
 enum Probe {
-    Ranges {
-        source: Source,
-        total: u64,
-    },
-    Whole(Response, Permit),
-    RetryWhole {
-        open_range: bool,
-        local: Option<IpAddr>,
-    },
+    Ranges { source: Source, total: u64 },
+    Whole(Box<Whole>),
+}
+
+struct Whole {
+    url: Url,
+    local: Option<IpAddr>,
+    open_range: bool,
+    expected_length: Option<u64>,
+    ready: Option<(Response, Permit)>,
+}
+
+impl Whole {
+    fn initial(url: &Url, local: Option<IpAddr>, response: Response, permit: Permit) -> Box<Self> {
+        Box::new(Self {
+            url: url.clone(),
+            local,
+            open_range: false,
+            expected_length: None,
+            ready: Some((response, permit)),
+        })
+    }
 }
 
 #[derive(Clone)]
@@ -133,29 +153,37 @@ impl Transfer {
         cancel: &CancellationToken,
     ) -> Result<bool> {
         ensure!(limit > 0, "the preview byte limit must be positive");
-        let admission = operation(cancel, self.http.admit(url, Traffic::Interactive)).await??;
-        let request = identity_request(self.http.client(url, allow_private)?, url)
-            .header(header::RANGE, format!("bytes=0-{}", limit - 1));
-        let mut response = checked(operation(cancel, send(request)).await??)?;
-        admission.observe(&response);
+        let (mut response, _admission) = retry_read(cancel, || async {
+            let admission = self.http.admit(url, Traffic::Interactive).await?;
+            let client = self.http.client(url, allow_private)?;
+            let request = identity_request(client, url)
+                .header(header::RANGE, format!("bytes=0-{}", limit - 1));
+            let mut response = send(request).await?;
+            admission.observe(&response);
+            if matches!(
+                response.status(),
+                StatusCode::BAD_REQUEST | StatusCode::RANGE_NOT_SATISFIABLE
+            ) {
+                drop(response);
+                response = send(identity_request(client, url)).await?;
+                admission.observe(&response);
+            }
+            Ok((checked(response)?, admission))
+        })
+        .await?;
+        require_file_type(url, &response)?;
         require_identity(&response)?;
         let ranged = response.status() == StatusCode::PARTIAL_CONTENT;
         let (expected, total) = if ranged {
-            let ContentRange {
-                start,
-                end,
-                total: Some(total),
-            } = ContentRange::read(&response).context("invalid preview Content-Range")?
-            else {
-                bail!("invalid preview Content-Range");
-            };
+            let ContentRange { start, end, total } =
+                ContentRange::read(&response).context("invalid preview Content-Range")?;
             ensure!(
                 start == 0
                     && end < limit
                     && response.content_length().is_none_or(|size| size == end + 1),
                 "the server returned a different preview range"
             );
-            (Some(end + 1), Some(total))
+            (Some(end + 1), total)
         } else {
             ensure!(
                 response.status() == StatusCode::OK,
@@ -183,7 +211,7 @@ impl Transfer {
             "incomplete preview response"
         );
         file.flush().await?;
-        Ok(total.map_or(received == limit, |bytes| received < bytes))
+        Ok(total.map_or(ranged || received == limit, |bytes| received < bytes))
     }
 
     pub async fn download(
@@ -206,25 +234,8 @@ impl Transfer {
         }
         let permit = operation(cancel, self.slots.acquire()).await??;
         let (probe, candidates) = self.discover_routes(request, cancel).await?;
-        match probe {
-            Probe::Whole(response, _admission) => {
-                remove_checkpoint(&checkpoint_path).await?;
-                self.stream(response, path, max_bytes, cancel, &mut report)
-                    .await?;
-            }
-            Probe::RetryWhole { open_range, local } => {
-                remove_checkpoint(&checkpoint_path).await?;
-                let admission =
-                    operation(cancel, self.http.admit(&request.source, Traffic::Bulk)).await??;
-                let response = operation(
-                    cancel,
-                    self.whole_response(&request.source, request.allow_private, open_range, local),
-                )
-                .await??;
-                admission.observe(&response);
-                self.stream(response, path, max_bytes, cancel, &mut report)
-                    .await?;
-            }
+        let whole = match probe {
+            Probe::Whole(whole) => whole,
             Probe::Ranges { source, total } => {
                 ensure!(
                     total <= max_bytes,
@@ -245,46 +256,52 @@ impl Transfer {
                     }
                 }
                 let resource = &sources[0];
-                let identity = request
-                    .expected_sha256
-                    .clone()
-                    .unwrap_or_else(|| {
-                        sha256(format!("{}\n{}", resource.url, resource.validator).as_bytes())
-                    })
-                    .to_ascii_lowercase();
-                let block_size = request
-                    .performance
-                    .block_size()
-                    .max(total.div_ceil(MAX_BLOCKS));
+                let identity = match &request.expected_sha256 {
+                    Some(hash) => hash.to_ascii_lowercase(),
+                    None => {
+                        let validator = resource
+                            .validator
+                            .as_deref()
+                            .context("missing range validator")?;
+                        sha256(format!("{}\n{validator}", resource.url).as_bytes())
+                    }
+                };
+                let block_size = initial_block_size(request.performance, total);
                 let ultra_fast = request.performance == Performance::UltraFast;
-                self.download_ranges(
-                    RangeJob {
-                        path: path.to_owned(),
-                        checkpoint_path,
-                        identity,
-                        total,
-                        block_size,
-                        sources,
-                        allow_private: request.allow_private,
-                        range_traffic: if ultra_fast {
-                            Traffic::UltraRange
-                        } else {
-                            Traffic::Bulk
+                let Some(whole) = self
+                    .download_ranges(
+                        RangeJob {
+                            path: path.to_owned(),
+                            checkpoint_path,
+                            identity,
+                            total,
+                            block_size,
+                            sources,
+                            allow_private: request.allow_private,
+                            range_traffic: if ultra_fast {
+                                Traffic::UltraRange
+                            } else {
+                                Traffic::Bulk
+                            },
+                            max_workers: if ultra_fast {
+                                ULTRA_RANGE_LIMIT
+                            } else {
+                                request.performance.connections()
+                            },
+                            initial_workers: request.performance.initial_connections(),
                         },
-                        max_workers: if ultra_fast {
-                            ULTRA_RANGE_LIMIT
-                        } else {
-                            request.performance.connections()
-                        },
-                        initial_workers: request.performance.initial_connections(),
-                    },
-                    cancel,
-                    &mut report,
-                )
-                .await?;
+                        cancel,
+                        &mut report,
+                    )
+                    .await?
+                else {
+                    return Ok(());
+                };
+                whole
             }
-        }
-        Ok(())
+        };
+        self.download_whole(whole, request, path, cancel, &mut report)
+            .await
     }
 
     async fn discover_routes(
@@ -294,8 +311,14 @@ impl Transfer {
     ) -> Result<(Probe, Vec<(Source, u64)>)> {
         if request.mirrors.is_empty() && request.bind_addresses.is_empty() {
             return Ok((
-                self.probe(&request.source, request.allow_private, None, cancel)
-                    .await?,
+                self.probe(
+                    &request.source,
+                    request.allow_private,
+                    None,
+                    request.expected_sha256.is_some(),
+                    cancel,
+                )
+                .await?,
                 Vec::new(),
             ));
         }
@@ -313,9 +336,15 @@ impl Transfer {
                 let source = source.clone();
                 let worker = self.clone();
                 let private = request.allow_private;
+                let trusted = request.expected_sha256.is_some();
                 let cancel = cancel.clone();
                 tasks.spawn(async move {
-                    (index, worker.probe(&source, private, local, &cancel).await)
+                    (
+                        index,
+                        worker
+                            .probe(&source, private, local, trusted, &cancel)
+                            .await,
+                    )
                 });
             }
         }
@@ -343,8 +372,10 @@ impl Transfer {
                             tokio::time::Instant::now() + Duration::from_millis(700),
                         );
                     }
-                    (0, Ok(probe)) if whole_file.is_none() => {
-                        whole_file = Some(probe);
+                    (index, Ok(probe))
+                        if whole_file.as_ref().is_none_or(|(best, _)| index < *best) =>
+                    {
+                        whole_file = Some((index, probe));
                         grace.get_or_insert(
                             tokio::time::Instant::now() + Duration::from_millis(700),
                         );
@@ -362,7 +393,7 @@ impl Transfer {
                     sources.into_iter().map(|(_, s, n)| (s, n)).collect(),
                 ));
             }
-            let probe = whole_file.ok_or_else(|| {
+            let (_, probe) = whole_file.ok_or_else(|| {
                 primary_error.unwrap_or_else(|| anyhow::anyhow!("no usable download route"))
             })?;
             Ok((probe, Vec::new()))
@@ -375,8 +406,32 @@ impl Transfer {
         url: &Url,
         allow_private: bool,
         local: Option<IpAddr>,
+        trusted: bool,
         cancel: &CancellationToken,
     ) -> Result<Probe> {
+        retry_read(cancel, || {
+            self.probe_once(url, allow_private, local, trusted, cancel)
+        })
+        .await
+    }
+
+    async fn probe_once(
+        &self,
+        url: &Url,
+        allow_private: bool,
+        local: Option<IpAddr>,
+        trusted: bool,
+        cancel: &CancellationToken,
+    ) -> Result<Probe> {
+        let whole = |open_range, expected_length| {
+            Probe::Whole(Box::new(Whole {
+                url: url.clone(),
+                local,
+                open_range,
+                expected_length,
+                ready: None,
+            }))
+        };
         let admission = operation(cancel, self.http.admit(url, Traffic::Bulk)).await??;
         let client = self.http.route(url, allow_private, local)?;
         let builder = identity_request(&client, url).header(header::RANGE, "bytes=0-0");
@@ -388,36 +443,44 @@ impl Transfer {
                 .unwrap()
                 .rate_limited(key, Instant::now());
         }
+        require_file_type(url, &response)?;
         match response.status() {
-            StatusCode::OK => Ok(Probe::Whole(response, admission)),
+            StatusCode::OK => Ok(Probe::Whole(Whole::initial(
+                url, local, response, admission,
+            ))),
             StatusCode::PARTIAL_CONTENT => {
-                require_identity(&response)?;
+                crate::discovery::require_file_url(response.url())?;
+                // A compressed range cannot be indexed by decoded byte offsets.
+                if !identity_encoded(response.headers()) {
+                    crate::net::encoding(response.headers())?;
+                    return Ok(whole(false, None));
+                }
                 let Some(ContentRange {
                     start: 0,
                     end: 0,
                     total: Some(total),
                 }) = ContentRange::read(&response)
                 else {
-                    return Ok(Probe::RetryWhole {
-                        open_range: false,
-                        local,
-                    });
+                    return Ok(whole(false, None));
                 };
-                let Some(validator) = strong_validator(response.headers()) else {
-                    return Ok(Probe::RetryWhole {
-                        open_range: true,
-                        local,
-                    });
-                };
+                if total == 1 {
+                    return Ok(Probe::Whole(Whole::initial(
+                        url, local, response, admission,
+                    )));
+                }
+                let validator = strong_validator(response.headers());
+                if validator.is_none() && !trusted {
+                    return Ok(whole(true, Some(total)));
+                }
                 let url = response.url().clone();
                 // Date-based If-Range is not universally implemented. Check the
                 // server honors it before launching workers or creating a checkpoint.
-                if !validator.starts_with('"') {
+                if let Some(date) = validator.as_deref().filter(|v| !v.starts_with('"')) {
                     drop(response);
                     let client = self.http.route(&url, allow_private, local)?;
                     let request = identity_request(&client, &url)
                         .header(header::RANGE, "bytes=0-0")
-                        .header(header::IF_RANGE, &validator);
+                        .header(header::IF_RANGE, date);
                     let conditional = operation(cancel, send(request)).await??;
                     if admission.observe(&conditional).is_some() {
                         let key = tuning::RouteKey::new(conditional.url(), local, allow_private);
@@ -427,11 +490,18 @@ impl Transfer {
                             .rate_limited(key, Instant::now());
                     }
                     if conditional.status() == StatusCode::OK {
-                        return Ok(Probe::Whole(conditional, admission));
+                        let mut full = Whole::initial(&url, local, conditional, admission);
+                        full.expected_length = Some(total);
+                        return Ok(Probe::Whole(full));
+                    }
+                    if conditional.status().is_server_error()
+                        || conditional.status() == StatusCode::TOO_MANY_REQUESTS
+                    {
+                        return Err(status_error(&conditional));
                     }
                     if conditional.status() != StatusCode::PARTIAL_CONTENT
                         || conditional.url() != &url
-                        || strong_validator(conditional.headers()).as_ref() != Some(&validator)
+                        || strong_validator(conditional.headers()) != validator
                         || ContentRange::read(&conditional)
                             != Some(ContentRange {
                                 start: 0,
@@ -439,10 +509,7 @@ impl Transfer {
                                 total: Some(total),
                             })
                     {
-                        return Ok(Probe::RetryWhole {
-                            open_range: true,
-                            local,
-                        });
+                        return Ok(whole(true, Some(total)));
                     }
                     require_identity(&conditional)?;
                 }
@@ -456,35 +523,85 @@ impl Transfer {
                     total,
                 })
             }
-            StatusCode::RANGE_NOT_SATISFIABLE | StatusCode::BAD_REQUEST => Ok(Probe::RetryWhole {
-                open_range: false,
-                local,
-            }),
-            _ => bail!("server returned HTTP {}", response.status().as_u16()),
+            StatusCode::RANGE_NOT_SATISFIABLE | StatusCode::BAD_REQUEST => Ok(whole(false, None)),
+            _ => Err(status_error(&response)),
+        }
+    }
+
+    async fn download_whole(
+        &self,
+        mut whole: Box<Whole>,
+        request: &DownloadRequest,
+        path: &Path,
+        cancel: &CancellationToken,
+        report: &mut (dyn FnMut(u64, Option<u64>) + Send),
+    ) -> Result<()> {
+        let max_bytes = request.max_bytes.unwrap_or(DEFAULT_LIMIT);
+        let mut attempt = 0;
+        loop {
+            let result = async {
+                let (response, _permit) = match whole.ready.take() {
+                    Some(ready) => ready,
+                    None => {
+                        self.whole_response(&mut whole, request.allow_private, cancel)
+                            .await?
+                    }
+                };
+                if !response.status().is_success() {
+                    return Err(status_error(&response));
+                }
+                require_file_type(&whole.url, &response)?;
+                self.stream(
+                    response,
+                    path,
+                    max_bytes,
+                    &mut whole.expected_length,
+                    cancel,
+                    report,
+                )
+                .await
+            }
+            .await;
+            match result {
+                Err(error) if attempt + 1 < MAX_ATTEMPTS && retryable(&error) => {
+                    // A new response replaces the previous one in full, never append
+                    // unvalidated bytes across responses.
+                    backoff(cancel, attempt).await?;
+                    attempt += 1;
+                }
+                result => return result,
+            }
         }
     }
 
     async fn whole_response(
         &self,
-        url: &Url,
+        whole: &mut Whole,
         allow_private: bool,
-        open_range: bool,
-        local: Option<IpAddr>,
-    ) -> Result<Response> {
-        let client = self.http.route(url, allow_private, local)?;
-        let request = || identity_request(&client, url);
-        if open_range {
-            // Some media CDNs serve range requests reliably but stall plain GETs.
-            // Without a strong validator all bytes must come from this one response.
-            let response = send(request().header(header::RANGE, "bytes=0-")).await?;
-            if !matches!(
-                response.status(),
-                StatusCode::BAD_REQUEST | StatusCode::RANGE_NOT_SATISFIABLE
-            ) {
-                return Ok(response);
+        cancel: &CancellationToken,
+    ) -> Result<(Response, Permit)> {
+        let client = self.http.route(&whole.url, allow_private, whole.local)?;
+        loop {
+            let permit = operation(cancel, self.http.admit(&whole.url, Traffic::Bulk)).await??;
+            let mut request = identity_request(&client, &whole.url);
+            if whole.open_range {
+                request = request.header(header::RANGE, "bytes=0-");
             }
+            let response = operation(cancel, send(request)).await??;
+            permit.observe(&response);
+            // Some CDNs cap open-ended requests but serve a complete plain GET.
+            if whole.open_range
+                && (matches!(
+                    response.status(),
+                    StatusCode::BAD_REQUEST | StatusCode::RANGE_NOT_SATISFIABLE
+                ) || (response.status() == StatusCode::PARTIAL_CONTENT
+                    && !complete_range(&response)))
+            {
+                whole.open_range = false;
+                continue;
+            }
+            return Ok((response, permit));
         }
-        send(request()).await
     }
 
     async fn stream(
@@ -492,60 +609,110 @@ impl Transfer {
         response: Response,
         path: &Path,
         max_bytes: u64,
+        expected_length: &mut Option<u64>,
         cancel: &CancellationToken,
         report: &mut (dyn FnMut(u64, Option<u64>) + Send),
     ) -> Result<()> {
-        let mut response = checked(response)?;
-        require_identity(&response)?;
+        let mut response = response;
+        crate::discovery::require_file_url(response.url())?;
+        if !identity_encoded(response.headers()) {
+            ensure!(
+                response.status() == StatusCode::OK
+                    && !response.headers().contains_key(header::CONTENT_RANGE),
+                "encoded download requires a complete response"
+            );
+            let limit = expected_length.map_or(max_bytes, |size| size.min(max_bytes));
+            let decoded =
+                encoded::stream(&self.http, response, path, limit, cancel, report).await?;
+            ensure!(
+                expected_length.is_none_or(|n| n == decoded),
+                "decoded response length changed"
+            );
+            report(decoded, Some(decoded));
+            return Ok(());
+        }
         let total = match response.status() {
-            StatusCode::OK => response.content_length(),
-            StatusCode::PARTIAL_CONTENT => {
-                let Some(ContentRange {
-                    start,
-                    end,
-                    total: Some(size),
-                }) = ContentRange::read(&response)
-                else {
-                    bail!("missing or invalid complete byte range");
-                };
-                ensure!(
-                    start == 0
-                        && end == size - 1
-                        && response.content_length().is_none_or(|v| v == size),
-                    "server returned a partial file for the whole download"
-                );
-                Some(size)
+            StatusCode::OK if !response.headers().contains_key(header::CONTENT_RANGE) => {
+                response.content_length()
+            }
+            StatusCode::PARTIAL_CONTENT if complete_range(&response) => {
+                ContentRange::read(&response).and_then(|range| range.total)
             }
             _ => bail!("whole download requires a complete response"),
         };
+        // A plain GET may omit its length or report a shorter success after a failed
+        // range. Never lose the known representation size on retries or fallback.
+        if let Some(length) = total {
+            ensure!(
+                expected_length.is_none_or(|n| n == length),
+                "the remote file length changed"
+            );
+            *expected_length = Some(length);
+        }
+        let total = *expected_length;
         ensure!(
             total.is_none_or(|length| length <= max_bytes),
             "the file exceeds the download byte limit"
         );
-        let mut file = File::create(path).await?;
+        remove_checkpoint(&path.with_extension("checkpoint.json")).await?;
+        let _reservation = operation(cancel, self.http.buffer(TRANSFER_CHUNK)).await??;
+        let mut file = BufWriter::with_capacity(TRANSFER_CHUNK, File::create(path).await?);
         let mut received = 0;
         let mut last_update = Instant::now();
         report(0, total);
-        while let Some(chunk) = next_chunk(cancel, &mut response).await? {
-            received += chunk.len() as u64;
-            ensure!(
-                received <= max_bytes,
-                "the file exceeds the download byte limit"
-            );
-            write_chunk(&self.http, &mut file, &chunk, cancel).await?;
-            if last_update.elapsed() >= Duration::from_millis(140) {
-                report(received, total);
-                last_update = Instant::now();
+        let result = async {
+            while let Some(chunk) = next_chunk(cancel, &mut response).await? {
+                received += chunk.len() as u64;
+                ensure!(
+                    received <= max_bytes && total.is_none_or(|length| received <= length),
+                    "the file exceeds the expected length or download byte limit"
+                );
+                file.write_all(&chunk).await?;
+                if last_update.elapsed() >= Duration::from_millis(140) {
+                    report(received, total);
+                    last_update = Instant::now();
+                }
             }
+            if total.is_some_and(|length| length != received) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "the server truncated the response",
+                )
+                .into());
+            }
+            file.flush().await?;
+            Ok::<_, anyhow::Error>(())
         }
-        ensure!(
-            total.is_none_or(|length| length == received),
-            "the server truncated the response"
-        );
-        file.sync_all().await?;
+        .await;
+        file.get_mut().flush().await?;
+        result?;
+        file.get_mut().sync_all().await?;
         report(received, Some(total.unwrap_or(received)));
         Ok(())
     }
+}
+
+fn initial_block_size(performance: Performance, total: u64) -> u64 {
+    let target = performance.block_size();
+    if performance == Performance::UltraFast {
+        // Preserve long ranges for sustained transfers, but let medium-sized
+        // files fill the initial lanes without creating tiny requests.
+        const ALIGN: u64 = 256 * 1024;
+        const MIN: u64 = 2 * 1024 * 1024;
+        let lanes = performance.initial_connections() as u64;
+        if total < target * lanes {
+            return total.div_ceil(lanes * ALIGN).saturating_mul(ALIGN).max(MIN);
+        }
+    }
+    target.max(total.div_ceil(MAX_BLOCKS))
+}
+
+fn complete_range(response: &Response) -> bool {
+    ContentRange::read(response).is_some_and(|range| {
+        range.start == 0
+            && range.total == Some(range.end + 1)
+            && response.content_length().is_none_or(|v| v == range.end + 1)
+    })
 }
 
 struct RangeJob {
@@ -591,6 +758,19 @@ fn identity_request(client: &Client, url: &Url) -> RequestBuilder {
         builder = builder.bearer_auth(token);
     }
     builder
+}
+
+fn require_file_type(requested: &Url, response: &Response) -> Result<()> {
+    // Login and error pages sometimes report 200 after a redirect. An explicit
+    // HTML download or a server-provided attachment remains a valid response.
+    ensure!(
+        !response.status().is_success()
+            || !crate::discovery::inline_html(response.headers())
+            || !(crate::discovery::direct_extension(requested.path())
+                || crate::discovery::direct_extension(response.url().path())),
+        "the server returned a web page instead of the requested file"
+    );
+    Ok(())
 }
 
 fn require_identity(response: &Response) -> Result<()> {

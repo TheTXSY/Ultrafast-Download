@@ -1,0 +1,9 @@
+image png apng jpg jpeg jpe jfif gif webp bmp ico tif tiff qoi pbm pgm ppm pam pnm
+text txt md markdown log rst csv tsv json jsonl ndjson geojson topojson yaml yml toml xml svg sql gpx kml ics bib tex opml proto arff lottie gltf obj mtl sha1 sha256 sha512 md5 diff patch rs c cc cpp h hpp cs css less scss java go js jsx mjs tsx swift py lua kt vue dart ipynb
+book docx dotx pptx ppsx potx xlsx xltx odt ods odp odg epub cbz zip kmz
+graphics ora kra sketch
+win-pdf pdf
+image avif avifs heic heif hif
+win-image jxr
+win-font woff woff2
+font otf otc ttf ttc

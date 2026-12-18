@@ -23,6 +23,67 @@ class Streaming(io.BytesIO):
         raise io.UnsupportedOperation()
 
 
+def check_usage_policy(exe, store, cli):
+    """Use only the disposable test store. Reading a policy must never accept it."""
+    receipt = store / "consent.json"
+    packaged = (exe.parent / "SHA256SUMS").is_file()
+    policy_dir = exe.parent if packaged else Path(__file__).resolve().parents[1]
+    if packaged and (policy_dir / "USAGE-POLICY.md").read_text(encoding="utf-8").splitlines()[0].endswith(" v3"):
+        # The portable workflow can build a previous release tag from a newer checkout.
+        assert cli("policy", "show").splitlines()[0].endswith(" v3")
+        cli("policy", "accept", "--version", "3")
+        return
+    documents = []
+    for language, suffix in [("zh-CN", ""), ("en", ".en"), ("fr", ".fr")]:
+        filename = f"USAGE-POLICY{suffix}.md"
+        source = (policy_dir / filename).read_text(encoding="utf-8")
+        documents.append(source)
+        text = cli("policy", "show", "--language", language)
+        summary = cli("policy", "show", "--summary", "--language", language)
+        assert text.rstrip() == source.rstrip() and text.splitlines()[0].endswith(" v4")
+        assert summary.rstrip() == text[:text.rindex("\n## ")].rstrip()
+        assert summary.count("\n**") == 5 and text.count("\n### ") == 15
+    assert cli("policy", "show").rstrip() == documents[0].rstrip()
+    assert not receipt.exists()
+    digest = hashlib.sha256("\0".join(documents).encode()).hexdigest()
+
+    def request(op, **args):
+        reply = subprocess.run([exe, "--data-dir", store, "desktop-session"],
+                               input=json.dumps({"id": 1, "op": op, **args}) + "\n",
+                               capture_output=True, encoding="utf-8", check=True, timeout=20)
+        return json.loads(reply.stdout.splitlines()[0])
+
+    initial = request("init")["value"]
+    assert not initial["accepted"] and not initial["policyChanged"]
+    assert initial["policyHash"] == digest and initial["version"] == "4"
+    old = json.dumps({"sha256": digest, "version": "3", "accepted_at": 1}).encode()
+    receipt.write_bytes(old)
+    assert request("init")["value"]["policyChanged"]
+    cli("policy", "accept", "--version", "3", expected=1)
+    assert "error" in request("accept", version="4")
+    assert "error" in request("accept", version="4", policyHash="0" * 64)
+    assert "error" in request("accept", version="3", policyHash=digest)
+    assert "usage policy v4" in request("components")["error"]
+    out = store / "Downloads" / "not-started.bin"
+    for task in [["get", "http://127.0.0.1:1/file", "--allow-private", "--output", out],
+                 ["resolve", "http://127.0.0.1:1/page", "--allow-private"]]:
+        result = subprocess.run([exe, "--data-dir", store, *task], capture_output=True,
+                                encoding="utf-8", timeout=15)
+        assert result.returncode == 1 and "usage policy v4" in result.stderr, result
+    assert not out.exists() and not json.loads(cli("jobs"))
+    assert receipt.read_bytes() == old
+    cli("policy", "accept", "--version", "4")
+    accepted = json.loads(receipt.read_bytes())
+    assert accepted["version"] == "4" and accepted["sha256"] == digest and accepted["accepted_at"] > 0
+    assert request("init")["value"]["accepted"]
+    receipt.write_text(json.dumps({**accepted, "sha256": "f" * 64}), encoding="utf-8")
+    assert not request("init")["value"]["accepted"]
+    assert "error" in request("components")
+    assert "value" in request("accept", version="4", policyHash=digest)
+    assert request("init")["value"]["accepted"]
+    print("PASS all policy texts, summary, digest, previous version, blocked actions and explicit acceptance")
+
+
 def check_content_delivery(root, store, cli):
     """Keep URL, name and size constant. Only the harmless file contents change."""
     public = root / "content"
@@ -312,7 +373,7 @@ def main():
                 raise RuntimeError((argv, run.returncode, run.stderr, run.stdout))
             return run.stdout
 
-        cli("policy", "accept", "--version", "3")
+        check_usage_policy(exe, store, cli)
         status = json.loads(cli("security"))
         assert status["engine"] == "HyperShield-EXLite v2.0 Reinforced"
         assert status["limits"]["appcontainer_required"] == (os.name == "nt")

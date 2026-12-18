@@ -59,7 +59,7 @@ public partial class MainWindow
         {
             bool wide = e.NewSize.Width >= 900;
             double room = e.NewSize.Width - rail.Padding.Left - rail.Padding.Right;
-            bool twoRows = buttons.Count > 2 && room < (Language == DefaultLanguage ? 555 : 820);
+            bool twoRows = buttons.Count > 2 && room < buttons.Count * (Language == DefaultLanguage ? 126 : 210);
             int columns = wide ? 1 : twoRows ? 2 : buttons.Count;
             double itemWidth = (room - strip.ColumnSpacing * (columns - 1)) / columns;
             bool textOnly = !wide && sections.Length > 2 && Language != DefaultLanguage && itemWidth < 240;
@@ -310,9 +310,9 @@ public partial class MainWindow
             choices.Children.Add(button);
         }
         Reflect();
-        var view = Stack(6, SectionTitle(T("界面语言"), "language"));
-        if (restartRequired)
-            view.Children.Add(hint);
+        if (!restartRequired)
+            return SegmentStrip(choices);
+        var view = Stack(6, SectionTitle(T("界面语言"), "language"), hint);
         view.VerticalAlignment = VerticalAlignment.Center;
         return Preference(view, SegmentStrip(choices), Language == DefaultLanguage ? 530 : 615);
     }
@@ -460,6 +460,8 @@ public partial class MainWindow
         };
         if (RtxPlatform)
             sections.Add((T("高级设置"), "pulse", NvidiaDefaults));
+        sections.Add((T("使用政策"), "shield", () => Card(Stack(14,
+            SectionTitle(T("使用政策 v{0}", policyVersion), "shield"), PolicyReader()))));
         var caption = Text(T("调整当前设备的传输偏好、界面和组件。"), 14, Muted);
         var view = Stack(16, PageHeading(T("设置"), caption, saved),
             Sections(sections.ToArray(), settingsSection, i => settingsSection = i));

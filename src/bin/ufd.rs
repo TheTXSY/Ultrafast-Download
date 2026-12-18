@@ -132,7 +132,15 @@ enum Action {
 
 #[derive(Subcommand)]
 enum Policy {
-    Show,
+    /// Read the usage policy in the saved interface language or a language you choose.
+    Show {
+        /// Print only the key points, including liability limits and your rights.
+        #[arg(long)]
+        summary: bool,
+        #[arg(long, alias = "lang", value_enum, ignore_case = true)]
+        language: Option<ufd_core::InterfaceLanguage>,
+    },
+    /// Explicitly agree to the entire policy for this data directory.
     Accept {
         #[arg(long)]
         version: String,
@@ -257,8 +265,14 @@ struct Get {
     nvidia_resolution: Option<String>,
     #[arg(long, value_names = ["START_SECONDS", "END_SECONDS"], num_args = 2)]
     clip: Vec<f64>,
-    #[arg(long, conflicts_with_all = ["audio", "clip"])]
+    /// Export the selected interval. A frame uses its first timestamp.
+    #[arg(long, requires = "clip", conflicts_with = "audio")]
+    export: Option<ufd_core::FocusFormat>,
+    #[arg(long, conflicts_with = "audio")]
     merge_audio: Option<Url>,
+    /// Re-inspect this authorized page once if its temporary link expires.
+    #[arg(long)]
+    source_page: Option<Url>,
     #[arg(long)]
     http3: bool,
     /// Use these local interface addresses for ordinary HTTP downloads.
@@ -317,8 +331,17 @@ async fn run(cli: Cli) -> Result<i32> {
     match cli.command {
         Action::DesktopSession => desktop_service::serve(store).await?,
         Action::Policy {
-            action: Policy::Show,
-        } => println!("{}", ufd_core::POLICY),
+            action: Policy::Show { summary, language },
+        } => {
+            let language =
+                language.unwrap_or_else(|| store.settings().unwrap_or_default().interface_language);
+            let text = if summary {
+                language.policy_summary()
+            } else {
+                language.usage_policy()
+            };
+            println!("{}", text.trim_end());
+        }
         Action::Policy {
             action: Policy::Accept { version },
         } => {
@@ -548,6 +571,14 @@ async fn get(engine: Engine, options: Get, print: bool) -> Result<i32> {
     }
     let settings = engine.store().settings()?;
     let action = match (options.clip.as_slice(), &options.merge_audio, options.audio) {
+        ([start, end], companion, _) if options.export.is_some() || companion.is_some() => {
+            MediaAction::Focus {
+                start: *start,
+                end: *end,
+                format: options.export.unwrap_or(ufd_core::FocusFormat::Video),
+                companion: companion.clone(),
+            }
+        }
         ([start, end], _, audio) => MediaAction::Clip {
             start: *start,
             end: *end,
@@ -624,6 +655,7 @@ async fn get(engine: Engine, options: Get, print: bool) -> Result<i32> {
             .map(SecurityLevel::from)
             .unwrap_or(settings.security);
         request.media = action.clone();
+        request.referring_page = options.source_page.clone();
         request.expected_sha256 = options.sha256.clone();
         request.mirrors = options.mirrors.clone();
         request.max_bytes = options.max_bytes;

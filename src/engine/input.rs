@@ -14,12 +14,22 @@ impl Engine {
         path: &Path,
         policy: ScanPolicy,
         cancel: &CancellationToken,
-        report: impl FnMut(u64, Option<u64>) + Send,
-    ) -> Result<()> {
+        mut report: impl FnMut(u64, Option<u64>) + Send,
+    ) -> Result<media::Window> {
+        // An immediate crop can reuse the bytes inspected for this editor.
+        // Basket / resumed jobs fall back to the normal SHA-pinned transfer.
+        if let Some(document) = &self.document
+            && document.matches(request)
+        {
+            let bytes = document.stage(path, cancel).await?;
+            report(bytes, Some(bytes));
+            return Ok(media::Window::default());
+        }
         if (request.manifest || media::is_manifest(&request.source))
             && matches!(request.source.scheme(), "http" | "https")
         {
-            let tracks = media::collect_manifest(&self.http, request, path, cancel, report).await?;
+            let (tracks, window) =
+                media::collect_manifest(&self.http, request, path, cancel, report).await?;
             let mut inputs = Vec::with_capacity(tracks.len());
             for track in &tracks {
                 inputs.push(
@@ -28,13 +38,31 @@ impl Engine {
                 );
             }
             security::check_policy(&self.store, policy)?;
-            media::mux_manifest(&self.store, inputs, path, cancel).await
+            media::mux_manifest(&self.store, inputs, path, window, cancel).await?;
+            return Ok(window);
         } else if matches!(request.source.scheme(), "http" | "https") && !request.http3 {
-            self.transfer.download(request, path, cancel, report).await
+            if let Some(window) = self
+                .transfer
+                .focus_range(request, path, cancel, &mut report)
+                .await?
+            {
+                return Ok(window);
+            }
+            self.transfer
+                .download(request, path, cancel, report)
+                .await?;
         } else {
-            protocols::external_download(&self.store, &self.transfer, request, path, cancel, report)
-                .await
+            protocols::external_download(
+                &self.store,
+                &self.transfer,
+                request,
+                path,
+                cancel,
+                report,
+            )
+            .await?;
         }
+        Ok(media::Window::default())
     }
 
     pub(super) async fn check_media_input(
@@ -44,6 +72,18 @@ impl Engine {
         policy: ScanPolicy,
         cancel: &CancellationToken,
     ) -> Result<security::InputGuard> {
+        self.check_input(path, name, policy, cancel, security::Purpose::Media)
+            .await
+    }
+
+    pub(super) async fn check_input(
+        &self,
+        path: &Path,
+        name: &str,
+        policy: ScanPolicy,
+        cancel: &CancellationToken,
+        purpose: security::Purpose,
+    ) -> Result<security::InputGuard> {
         let (reason, quarantine) = match security::evaluate(
             &self.store,
             security::InputGuard::open(path)?,
@@ -51,7 +91,7 @@ impl Engine {
             policy,
             self.inspector.as_deref(),
             cancel,
-            security::Purpose::Media,
+            purpose,
         )
         .await
         {

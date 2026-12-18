@@ -23,6 +23,8 @@ fn schema_kind(value: &Value) -> Option<AssetKind> {
         match t.rsplit(['/', ':']).next()? {
             "VideoObject" => return Some(AssetKind::Video),
             "AudioObject" | "MusicRecording" => return Some(AssetKind::Audio),
+            "ImageObject" | "Photograph" => return Some(AssetKind::Image),
+            "DataDownload" | "DigitalDocument" | "3DModel" => return Some(AssetKind::File),
             "MediaObject" => {
                 if let Some(k) = value["encodingFormat"].as_str().and_then(mime_kind) {
                     return Some(k);
@@ -164,6 +166,7 @@ pub(super) fn media_name(
         "audio/ogg" => "ogg",
         "audio/wav" | "audio/x-wav" => "wav",
         _ if media_kind(tail, None).is_some() => tail.rsplit_once('.')?.1,
+        m if !tail.contains('.') => super::formats::mime_extension(m)?,
         _ => return None,
     };
     let stem = title
@@ -210,14 +213,18 @@ pub(super) fn json(root: &Value, schema: bool, push: Emit<'_>) {
                         && let Some(k) =
                             kind.or_else(|| media_kind(url, node["encodingFormat"].as_str()))
                     {
-                        push(url, None, Some(k));
+                        let name = media_name(url, node["encodingFormat"].as_str(), None, None);
+                        push(url, name, Some(k));
+                    }
+                    if let Some(raw) = node["downloadUrl"].as_str() {
+                        push(raw, None, Some(AssetKind::File));
                     }
                 } else if in_sources || obj.contains_key("type") || obj.contains_key("mimeType") {
                     let mime = node["type"].as_str().or_else(|| node["mimeType"].as_str());
                     if let Some(url) = ["file", "src", "url"].iter().find_map(|k| node[k].as_str())
                         && let Some(k) = media_kind(url, mime)
                     {
-                        push(url, None, Some(k));
+                        push(url, media_name(url, mime, None, None), Some(k));
                     }
                 }
                 for (key, v) in obj.iter().rev().take(budget.saturating_sub(todo.len())) {

@@ -57,7 +57,7 @@ public partial class MainWindow
             string? format = index >= 0 ? visualFormats.GetValueOrDefault(index, "original") : null;
             foreach (var (kind, button) in buttons)
             {
-                button.IsEnabled = index >= 0 && (kind != "clip" || assets[index]?["companion_audio"] == null);
+                button.IsEnabled = index >= 0;
                 SelectChoice(button, kind == format);
             }
         }
@@ -220,6 +220,23 @@ internal sealed class VisualSelectionSurface : Control
         double scale = Math.Min(Bounds.Width / picture.Width, Bounds.Height / picture.Height);
         var size = picture * scale;
         return new Rect((Bounds.Width - size.Width) / 2, (Bounds.Height - size.Height) / 2, size.Width, size.Height);
+    }
+
+    public void Locate(int index)
+    {
+        var region = regions.FirstOrDefault(r => r.Index == index);
+        if (region.Bounds.Width <= 0) return;
+        Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+        {
+            var bounds = Scale(region.Bounds, PictureRect());
+            hovered = region;
+            confirmedAt = bounds.Center;
+            this.BringIntoView(bounds);
+            Focus();
+            InvalidateVisual();
+            if (TopLevel.GetTopLevel(this) is MainWindow window)
+                window.Motion.Play(this, .36, t => { confirm = 1 - MotionTimeline.Ease(t); InvalidateVisual(); });
+        }, Avalonia.Threading.DispatcherPriority.Loaded);
     }
 
     private static Rect Scale(Rect bounds, Rect page) => new(

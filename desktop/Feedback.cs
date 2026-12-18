@@ -63,6 +63,11 @@ public partial class MainWindow
     private Control Waiting(string text, bool primary = false)
     {
         var ink = primary ? Brushes.White : Teal;
+        return Row(8, Activity(ink), Text(text, 14, ink));
+    }
+
+    private ActivityMark Activity(IBrush ink)
+    {
         var bars = new ActivityMark(ink);
         bool inView = true;
         void Update() => bars.Animate(!reduceMotion && inView && bars.IsEffectivelyVisible && !closing);
@@ -73,7 +78,7 @@ public partial class MainWindow
         };
         bars.AttachedToVisualTree += (_, _) => { MotionChanged += Update; Update(); };
         bars.DetachedFromVisualTree += (_, _) => { MotionChanged -= Update; bars.Animate(false); };
-        return Row(8, bars, Text(text, 14, ink));
+        return bars;
     }
 
     private void Shortcuts(object? sender, KeyEventArgs e)
@@ -102,7 +107,7 @@ public partial class MainWindow
 }
 
 // Measure the complete message while its share of the page opens or closes.
-// Translations can wrap and the media installer can add an action mid-flight.
+// Translated notifications can wrap to more than one line.
 public sealed class NoticeSlot : Decorator
 {
     public double Fraction { get; private set; }

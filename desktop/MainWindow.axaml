@@ -19,19 +19,22 @@
       </Border>
       <StackPanel x:Name="WindowControls" Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" Spacing="2"/>
     </Grid>
-    <local:NoticeSlot x:Name="NoticeHost" Grid.Row="1" ClipToBounds="True">
+    <StackPanel Grid.Row="1">
+      <Border x:Name="SetupHost" IsVisible="False" CornerRadius="12" Padding="14,8"
+              Margin="32,0,32,6" MaxWidth="1170" Background="#E2EFEB" BorderBrush="#CCE3DA" BorderThickness="1"/>
+      <local:NoticeSlot x:Name="NoticeHost" ClipToBounds="True">
       <Border x:Name="Notice" IsVisible="False" CornerRadius="12" Padding="14,6" Margin="32,0,32,6" MaxWidth="1170" Background="#E2EFEB">
-        <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto" ColumnSpacing="12">
+        <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="12">
           <ContentControl x:Name="NoticeIcon" VerticalAlignment="Center"/>
           <ScrollViewer Grid.Column="1" MaxHeight="84" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
             <TextBlock x:Name="NoticeText" TextWrapping="Wrap" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
           </ScrollViewer>
           <Button x:Name="ShowQueue" Grid.Column="2" Classes="action surface" MinHeight="34" IsVisible="False" Padding="10,4"/>
-          <Button x:Name="CancelSetup" Grid.Column="3" Classes="action surface" MinHeight="34" IsVisible="False" Padding="10,4"/>
-          <Button x:Name="Dismiss" Grid.Column="4" Classes="action flat glyph" MinHeight="34" Padding="0"/>
+          <Button x:Name="Dismiss" Grid.Column="3" Classes="action flat glyph" MinHeight="34" Padding="0"/>
         </Grid>
       </Border>
-    </local:NoticeSlot>
+      </local:NoticeSlot>
+    </StackPanel>
     <ScrollViewer x:Name="Scroll" Grid.Row="2" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
       <ContentControl x:Name="PageHost" Margin="32,6,32,20" MaxWidth="1170" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Top"/>
     </ScrollViewer>

@@ -32,6 +32,7 @@ fn remap(url: &Url, protocol: &str) -> Result<Url> {
 
 pub(crate) fn transfer_url(store: &Store, url: &Url) -> Result<Url> {
     match url.scheme() {
+        "https" => Ok(crate::discovery::repository_file(url).unwrap_or_else(|| url.clone())),
         "webdav" => remap(url, "http"),
         "webdavs" => remap(url, "https"),
         "ipfs" => {
@@ -171,7 +172,18 @@ async fn local_copy(
         matches!(
             crate::discovery::path_kind(&input.to_string_lossy()),
             crate::AssetKind::Video | crate::AssetKind::Audio
-        ),
+        ) || (matches!(
+            request.media,
+            crate::MediaAction::Original
+                | crate::MediaAction::Focus {
+                    format: crate::FocusFormat::Subtitles,
+                    ..
+                }
+        ) && crate::discovery::is_caption(&request.source))
+            || (matches!(
+                request.media,
+                crate::MediaAction::Original | crate::MediaAction::Excerpt { .. }
+            ) && crate::asset_focus::supports_path(&input)),
         "local import expects a media file"
     );
     ensure!(input != path, "local import overlaps the staging file");

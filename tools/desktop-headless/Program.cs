@@ -45,7 +45,18 @@ public sealed partial class SmokeApp : App
         {
             try
             {
-                if (args.Contains("--live-native"))
+                if (args.Contains("--check-policy-decline"))
+                {
+                    await CheckPolicyDecline(window, data);
+                    return;
+                }
+                if (args.Contains("--check-install"))
+                    await CheckInstall(window, data);
+                else if (args.Contains("--focus-assets"))
+                    await CheckAssetEditor(window, fixture, data);
+                else if (args.Contains("--in-focus"))
+                    await CheckFocus(desktop, window, fixture, data);
+                else if (args.Contains("--live-native"))
                     await CheckLiveNative(window, fixture, data, args.Contains("--live-stream"), args.Contains("--check-languages"));
                 else if (args.Contains("--check-removed-job"))
                     await CheckRemovedJob(window, data);
@@ -72,6 +83,52 @@ public sealed partial class SmokeApp : App
         };
     }
 
+    private static async Task PolicyFrame(Window window, string name)
+    {
+        await Task.Delay(300);
+        if (Environment.GetEnvironmentVariable("UFD_TEST_POLICY_CAPTURES") is not { Length: > 0 } directory)
+            return;
+        using var image = window.CaptureRenderedFrame() ?? throw new InvalidOperationException("Missing policy frame.");
+        image.Save(Path.Combine(directory, name + ".png"), PngBitmapEncoderOptions.Default);
+    }
+
+    private static async Task CheckPolicyDecline(Window window, string data)
+    {
+        Task<T> Find<T>(string name) where T : Control => Until(() =>
+            window.GetVisualDescendants().OfType<T>().FirstOrDefault(c => c.IsEffectivelyVisible &&
+                (AutomationProperties.GetName(c) == name || c is TextBlock label && label.Text == name)), name);
+        async Task Press(string name) => await Click(window, await Find<Button>(name), verifyPaint: false);
+        await Find<TextBlock>("责任限制与法定权利");
+        await PolicyFrame(window, "zh-first");
+        Require(!window.GetVisualDescendants().OfType<CheckBox>().Any(c => c.IsChecked == true),
+            "Optional services were preselected.");
+        await Press("复制全文");
+        string full = await window.Clipboard!.TryGetTextAsync() ?? "";
+        Require(full.StartsWith("# UFD 使用政策 v4") && full.Contains("### 15. 确认、更新与退出"),
+            "Copying the summary did not provide the complete policy.");
+        await Press("查看第 10、11 条");
+        var section = await Find<TextBlock>("10. 服务范围与责任限制");
+        await PolicyFrame(window, "zh-liability");
+        Require(section.TranslatePoint(default, window) is { Y: > 0 and < 280 }, "The limits shortcut missed section 10.");
+        await Find<TextBlock>("11. 保留的权利与争议处理");
+        await Press("返回摘要");
+        await Press("地区条款");
+        var canada = await Find<TextBlock>("12. 加拿大与魁北克");
+        await PolicyFrame(window, "zh-region");
+        Require(canada.TranslatePoint(default, window) is { Y: > 0 and < 280 }, "The regional shortcut missed Canada.");
+        await Find<TextBlock>("13. 美国");
+        await Press("返回摘要");
+        window.Width = 460;
+        window.Height = 480;
+        await PolicyFrame(window, "zh-compact");
+        await Press("详细条款");
+        await Find<TextBlock>("01. 适用范围与软件许可");
+        await Press("返回摘要");
+        Require(!File.Exists(Path.Combine(data, "consent.json")), "Reading the policy wrote a receipt.");
+        await Press("不同意并退出");
+        Console.WriteLine("PASS summary, copy, liability, regional terms, compact view and decline.");
+    }
+
     private static async Task CheckLanguages(Window window, string fixture, string data, bool restarted)
     {
         Task<T> Find<T>(string name) where T : Control => Until(() =>
@@ -84,20 +141,50 @@ public sealed partial class SmokeApp : App
             await Find<TextBlock>("Download workspace");
             await Find<TextBlock>("Completed");
             await Press("Settings");
+            await Press("Usage policy");
+            await Find<TextBlock>("Liability limits and your rights");
+            await Press("Full terms");
+            await Find<TextBlock>("13. United States");
+            Require(!window.GetVisualDescendants().OfType<Button>().Any(b =>
+                Equals(b.Content, "I agree, start using UFD")), "Read-only policy asked for consent.");
+            await PolicyFrame(window, "en-settings");
             await Press("Appearance and storage");
             Require((await Find<Button>("English")).Classes.Contains("selected"), "English was not persisted.");
             Console.WriteLine("PASS restarted in English with the completed French-session download.");
             return;
         }
 
+        var receipt = Path.Combine(data, "consent.json");
+        var oldReceipt = File.ReadAllBytes(receipt);
+        await Find<TextBlock>("政策已更新或原记录已失效，请重新确认。");
+        await PolicyFrame(window, "zh-update");
         await Press("English");
-        await Find<TextBlock>("Usage policy v3");
+        await Find<TextBlock>("Usage policy v4");
+        await Find<TextBlock>("Liability limits and your rights");
+        await PolicyFrame(window, "en-summary");
+        await Press("Full terms");
+        await Find<TextBlock>("10. Service scope and limits on liability");
         window.Width = 565;
         await Press("Français");
-        await Find<TextBlock>("Conditions d’utilisation v3");
+        await Find<TextBlock>("Conditions d’utilisation v4");
+        await Find<TextBlock>("12. Canada et Québec");
+        await PolicyFrame(window, "fr-full");
+        await Press("Résumé");
+        await Find<TextBlock>("Limites de responsabilité et droits");
+        await PolicyFrame(window, "fr-summary");
+        window.Width = 1110;
+        await PolicyFrame(window, "fr-wide");
+        window.Width = 460;
+        await PolicyFrame(window, "fr-small");
+        await Press("Par région");
+        await Find<TextBlock>("12. Canada et Québec");
+        await Press("Retour au résumé");
         Require(!window.FindControl<Border>("Island")!.IsVisible, "Selecting a language accepted the policy.");
+        Require(oldReceipt.SequenceEqual(File.ReadAllBytes(receipt)), "Changing language modified a prior receipt.");
         await Press("J’accepte, ouvrir UFD");
         await Find<TextBlock>("Espace de téléchargement");
+        window.Width = 565;
+        Require(JsonNode.Parse(File.ReadAllText(receipt))?["version"]?.ToString() == "4", "Did not accept policy v4.");
         CheckArchiveFeedback();
         await Find<TextBlock>("Activité réseau");
         await Press("Paramètres");

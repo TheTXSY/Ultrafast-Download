@@ -44,32 +44,10 @@ public partial class MainWindow
         if (!await dialog.ShowDialog<bool>(this))
             return;
 
-        if (needsEncoder || needsProbe)
-        {
-            Alert(T("正在准备 NVIDIA 超分辨率组件…"), false);
-            CancelSetup.IsVisible = true;
-            void ShowInstallProgress()
-            {
-                if (installingPack is null || !CancelSetup.IsVisible)
-                    return;
-                NoticeText.Text = installTotal > 0
-                    ? $"{installStep} · {Bytes(installDone)} / {Bytes(installTotal)}"
-                    : installStep;
-            }
-            InstallChanged += ShowInstallProgress;
-            try
-            {
-                if (needsEncoder)
-                    await InstallMedia("nvidia-vsr", null, announce: false);
-                if (needsProbe)
-                    await InstallMedia("processing", null, announce: false);
-            }
-            finally
-            {
-                InstallChanged -= ShowInstallProgress;
-                CancelSetup.IsVisible = false;
-            }
-        }
+        if (needsEncoder)
+            await InstallMedia("nvidia-vsr", null, announce: false);
+        if (needsProbe)
+            await InstallMedia("processing", null, announce: false);
 
         var action = options.Value();
         action["kind"] = "nvidia-vsr";

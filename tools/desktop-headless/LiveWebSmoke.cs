@@ -231,15 +231,40 @@ public sealed partial class SmokeApp
         Console.WriteLine("PASS scrolling a separate panel preserves both the live drag and its crop.");
         Require(selection?["selected"]?.AsArray().Count == 1,
             $"Dragging the video at {item} did not select exactly one asset. Selected {selection?["selected"]}, area {selection?["area"]}, regions {selection?["regions"]}.");
+        await ClickElement("clip");
+        await ClickButton("素材列表");
+        await Find<Button>("保存片段");
+        Require(!Directory.Exists(Path.Combine(data, "Downloads")) ||
+            !Directory.EnumerateFiles(Path.Combine(data, "Downloads")).Any(), "A clip downloaded before confirmation.");
+        await ClickButton("关闭裁剪");
+        Require((await Find<CheckBox>("Live preview")).IsChecked == true,
+            "Closing In Focus lost the live video selection.");
+        await ClickButton("图形化查找素材");
         await ClickElement("original-audio");
+        Console.WriteLine("PASS a single clip opens In Focus directly, returns to the same selection, and never auto-saves.");
         await ClickButton("素材列表");
         var film = await Find<CheckBox>("Live preview");
         var audio = await Find<Button>("原声");
         Require(film.IsChecked == true && audio.Classes.Contains("selected"), "The live selection or video choice was lost.");
         var slides = await Find<CheckBox>("slides.pdf");
         Require(slides.IsChecked == false, "A file outside the box was selected.");
+        // Exercise the real action on a previously unselected, offscreen file.
+        // Raising the menu action avoids opening a separate native popup window.
+        var locate = ((Grid)slides.Parent!).Children.OfType<Button>()
+            .Select(button => button.Flyout).OfType<MenuFlyout>()
+            .SelectMany(menu => menu.ItemsSource!.Cast<MenuItem>())
+            .Single(entry => Equals(entry.Header, Label("在网页中定位")));
+        locate.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        await Wait(async () => (await Eval("scrollY"))!.GetValue<int>() < 25 &&
+            await Attribute("select", "aria-pressed") == "true", "jump from file list to an offscreen element");
+        await ClickButton("素材列表");
+        slides = await Find<CheckBox>("slides.pdf");
+        Require(slides.IsChecked == false && (await Find<CheckBox>("Live preview")).IsChecked == true,
+            "Locating an item must not change selection.");
+        Console.WriteLine("PASS list-to-page location without silently selecting the located file.");
         slides.IsChecked = true;
         await ClickButton("图形化查找素材");
+        await Eval($"window.scrollTo(0, {position})");
         Require((await Eval("scrollY"))!.GetValue<int>() == position && ReferenceEquals(native.GetType().GetProperty("Web")!.GetValue(native), web),
             "Returning to the live webpage reloaded it.");
         await ClickElement("browse");

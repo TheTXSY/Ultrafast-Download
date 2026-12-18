@@ -1,6 +1,6 @@
 # UFD technical reference
 
-This guide covers the source on the main branch. For the desktop quick start, see the [project README](../README.md).
+This guide covers UFD 0.6.0 · In Focus. For the desktop quick start, see the [project README](../README.md).
 
 ## Downloads and protocols
 
@@ -12,24 +12,43 @@ This guide covers the source on the main branch. For the desktop quick start, se
 | Media | Unencrypted on-demand HLS and common static single-period DASH, with bounded prefetching and segment checkpoints. Compatible MP4 video and audio can be merged natively. FFmpeg handles precise clips, transcoding, and previews. |
 | Websites | Same-origin crawling respects `robots.txt`, with up to 2,048 pages and a depth of 10 per run. Offline copies retain static content, available styles, local links, and attachments. |
 
-UltraFast starts with six connections for eligible range downloads and tests one additional connection at a time, up to 64. Same-origin jobs share a connection budget, the engine honors `Retry-After`, and spare workers can take over part of a slow range.
+UFD adjusts the number of concurrent HTTP range requests as a download runs. HTTP/2 can carry multiple requests on one connection. The Tokio thread pool stays in place.
+
+| Mode | Initial ranges on a new route | Maximum ranges per transfer | Maximum prefetched segments per media track |
+| --- | ---: | ---: | ---: |
+| Lite | 2 | 2 | 2 |
+| Balanced | 4 | 8 | 4 |
+| UltraFast | 6 | 64 | 6 |
+
+The scheduler measures total useful bytes per second. It tries one more request at a time, checks sustained slowdowns, and restores a lane if reducing concurrency hurts throughput. When a range retires early, the writer keeps its prefix and only the unassigned suffix goes back into the queue. Slow ranges can also share their remaining work with idle workers near the end of a transfer.
+
+Single-source UltraFast downloads from the same origin share a budget. Within one running core, a confirmed route can guide the next download for up to five minutes. A slow route can start below six. Throttling clears the hint. HLS and DASH adjust each track's prefetch depth by draining queued segments in order. The scheduler does not control external tools or peer-to-peer connections.
+
+A partial response needs a suitable validator or a trusted final SHA-256 before UFD combines ranges. With neither, UFD requests one complete response. Transient interruptions can resume a validated range at the next unwritten byte. A server that caps ranges can return shorter, contiguous pieces. UFD checks offsets, size and identity and honors `Retry-After`. Full responses with forced gzip or zlib-wrapped deflate are bounded to 512 MiB decoded, with an expansion guard. Brotli responses are limited to 8 MiB. Smaller user limits still apply.
+
+File links can include [GitHub release assets](https://docs.github.com/en/repositories/releasing-projects-on-github/linking-to-releases), GitHub and Hugging Face file pages, and public [Hugging Face Hub](https://huggingface.co/docs/huggingface_hub/en/package_reference/hf_api) model, dataset and Space subfolders. Listing results are bounded to 512 files. For large trees, open a subfolder to narrow the results.
 
 Repeat `--bind-address` to supply local interface addresses for an HTTP transfer. UFD probes available routes and considers latency, throughput, and failures. Job records expose actual time spent in each phase through `elapsed_ms`.
 
 ## Command line
 
-Source builds produce `ufd`. In the examples below, substitute `ufd-cli.exe` on Windows or `./ufd-cli` on macOS and Linux when using a release archive. Review the usage policy before running downloads. This source tree uses policy v3. For an older binary, use the version printed by that binary.
+Source builds produce `ufd`. In the examples below, substitute `ufd-cli.exe` on Windows or `./ufd-cli` on macOS and Linux when using a release archive.
+
+Review the [usage policy](../USAGE-POLICY.en.md) before starting a task. Run `ufd policy show --summary` for the five key points or `ufd policy show` for the complete terms. Both use the saved interface language. Append `--language en`, `--language fr` or `--language zh-CN` to choose a version without changing your settings.
+
+Only if you agree to the full policy, run `ufd policy accept --version 4` for this release. For another build, check the version in its own policy first. Reading the policy never records acceptance. The desktop and CLI share one local record per data directory. The record contains the version, confirmation time and a SHA-256 digest of the three policy texts in the order zh-CN, en, fr, separated by NUL bytes with line endings normalized to LF. A version or digest mismatch requires a new decision. Switching languages does not.
 
 ```text
-ufd policy show
 ufd security
-ufd policy accept --version 3
 ufd get https://example.com/file.zip --mode ultra-fast
 ufd get https://example.com/file.zip --mirror-url https://mirror.example.com/file.zip --sha256 SHA256
 ufd resolve https://github.com/owner/repository/releases
 ufd get https://example.com/video.mp4 --original-audio
 ufd get https://example.com/video.mp4 --clip 72 90 --audio
 ufd get https://example.com/video.mp4 --merge-audio https://example.com/audio.m4a
+ufd get https://example.com/video.mp4 --clip 9 11 --export video --output ./excerpt.mp4
+ufd get https://example.com/video.mp4 --clip 9 11 --export frame --output ./still.png
+ufd get https://example.com/captions.vtt --clip 9 11 --export subtitles --output ./excerpt.srt
 ufd crawl https://example.com/materials --depth 2
 ufd mirror https://example.com/materials --output ./materials-offline
 ufd mirror https://example.com/materials --rendered-html ./page.html --output ./rendered-offline
@@ -42,11 +61,56 @@ Use `--mode lite`, `--mode balanced`, or `--mode ultra-fast` independently of th
 
 UFD keeps data in `UFD Files` beside the executable. The macOS app and its CLI launcher use `~/Library/Application Support/UFD/UFD Files` to keep the app bundle intact. Use `--data-dir` before the command to select a different location and use the same location for policy acceptance and subsequent jobs. Completed files go in `Downloads` by default. `staging` holds partial or pending files, `quarantine` holds isolated files, and `cache` can be cleared independently.
 
+Use `--source-page https://example.com/watch` with a temporary HTTP asset URL to allow a fresh lookup on an eligible network or HTTP failure. The desktop supplies the originating page for web assets. The lookup runs once per transfer attempt, bypassing the page cache. It accepts a unique match after removing recognized signature parameters, or a file with a matching trusted SHA-256. An unrelated path or a different quality setting does not establish identity. UFD keeps the referring page in memory. After a restart, a new link may still be required.
+
+## In Focus
+
+The time range is in seconds, including the start and excluding the end. With the timeline focused, use the arrow keys to step and **I** and **O** to mark boundaries. The step uses the reported frame rate. On variable-frame-rate material it is approximate. Loop playback decodes short silent previews at up to 12 fps. **Listen** plays audio separately using FFplay.
+
+Scroll over the timeline to zoom around the pointer. Hold **Shift** while scrolling or drag with the middle button to pan. Use the slider or **+** and **−** to zoom around the playhead, **Fit selection** to frame the current cut, and **0** or **Fit entire timeline** for the full source. The lower ruler always shows the entire source. Zoom and pan leave the marked times unchanged. The filmstrip and waveform cover up to 30 seconds at a time. Click a different part of the overview to preview that part.
+
+| `--export` | Output for each range |
+| --- | --- |
+| `video` | MP4. Pass `--merge-audio URL` for a separate audio track. |
+| `audio` | MP3 |
+| `frame` | PNG at the start of the range |
+| `gif` | Up to 60 seconds, 12 fps, at most 640 pixels wide |
+| `subtitles` | SRT with intersecting cues clipped and retimed to start at zero |
+
+The desktop holds up to 32 ranges per item and 256 items in the session basket. Add files from other pages, then name or categorize them in the basket. A category is one subfolder under the configured output. Removing an entry leaves existing files alone.
+
+Native text readers support common SRT, WebVTT, ASS/SSA dialogue, LRC, SBV, clock-based TTML, BCC and JSON3 cues. They keep plain text and timing. Styles and image subtitles are outside this path. External text tracks are limited to 2 MiB and 20,000 cues. Embedded text extraction uses FFmpeg.
+
+For a remote timeline, UFD limits a media input to 96 MiB. For selections up to five minutes, it can read ordinary MP4 sample tables over HTTP with matching byte ranges and a strong ETag. It starts at a decode point and remuxes a compact input for inspection. For continuous HLS and DASH timelines, UFD keeps the initialization data and fetches segments covering the selection. When DASH track boundaries differ, it can use the declared presentation clocks and FFmpeg stream copy to align the tracks. A full-file hash, an unsupported index or a discontinuity can require the whole input. A changed validator stops the indexed transfer. A preview that cannot fit the limit may still be saved using manual times.
+
+### Pictures, documents and archives
+
+Choose **In Focus** in the asset list, basket or a completed download. **Import local files** adds files to the asset list. The eye icon remains a separate quick preview with a 4 MiB input limit.
+
+| Source | What you can select |
+| --- | --- |
+| PNG, JPEG, WebP, GIF, BMP, ICO, TIFF, QOI, PNM | A rectangle in the oriented source image. Animated inputs use the first frame. The preview fits within 1,440 pixels per side. Export uses source pixels. |
+| AVIF and HEIF, including HEIC | UFD first tries the Windows system codec where available. For a standalone file it can also use an installed FFmpeg build with the required decoder. The fallback reads one frame from a pipe and times out after 15 seconds. Windows also supports JPEG XR via its system codec. |
+| SVG and TTF, OTF, TTC, OTC | A rasterized shape or a specimen drawn from font outlines. On Windows, WOFF and WOFF2 can be unpacked using DirectWrite. The editor does not install fonts. SVGs with scripts, linked images or unsupported elements open as plain source text when readable. |
+| PDF on Windows | A page rendered by the system PDF decoder, up to 3,200 pixels on the long side. No OCR or password entry. |
+| Plain text, Markdown, CSV, JSON and source code | A passage or the whole current page. The reader accepts UTF-8, BOM-marked UTF-16 and a GB18030 fallback. It normalizes line endings and saves UTF-8 TXT. |
+| DOCX, PPTX, XLSX, OpenDocument and EPUB | Extracted text and supported embedded images. Spreadsheet values use tab separators and cached results. The reader does not calculate formulas or reproduce page layouts. |
+| ZIP and CBZ | Individual supported images and text entries. The reader never uses an archive member name as an output path. |
+| KRA, ORA, Sketch and KMZ | Embedded composite previews, supported raster images and KML source where present. UFD does not render proprietary design layers or fetch external resources. |
+
+Drag to select, scroll to zoom, and drag with the middle button to pan. The arrow keys move a rectangle by one source pixel. Hold **Shift** to move ten pixels. **Esc** cancels a drag. In the reader, **Ctrl+F** (**⌘F** on macOS) searches the current page. Use **Enter** and **Shift+Enter** to cycle through matches.
+
+Opening an item reads a complete inspected snapshot, up to 32 MiB. Text and XML inputs are limited to 4 MiB each. Pages hold up to 512 lines or 32,768 Unicode code points with grapheme boundaries preserved. The picker holds up to 2,048 items. Raster decoding is limited to 16,384 pixels per side, 24 megapixels and 96 MiB of decoded pixels. For files that exceed these limits, use **Save original**.
+
+Each queued selection records the source SHA-256 and coordinates. Immediate export can reuse a matching remote snapshot. A later download must match the digest before extraction. The queue checks the output before delivery.
+
 ## Web assets and optional components
 
 The Rust engine reads media tags, structured data, player configurations, and feed attachments. The Windows WebView2 picker and the browser extension can also collect assets from a live page. The extension can save an offline snapshot of rendered content, including open shadow roots. Offline copies retain native HTML controls. Site scripts, cross-origin embeds, and files requiring a signed-in session remain subject to browser and service permissions.
 
 Basic discovery and compatible MP4 merging are built in. On Windows x64, **Settings → Components and connections** offers **Enable more sites** for yt-dlp and QuickJS-NG, and **Transcoding and clips** for FFmpeg tools. UFD verifies optional component downloads and stores them in `UFD Files/components`. The CLI commands `ufd components` and `ufd media-support --install --pack resolver` show and add tools. Use the `processing` pack for FFmpeg tools or `all` for both packs.
+
+During setup the desktop shows the current step and elapsed time across pages. Download progress counts compressed bytes. Extraction progress counts the unpacked files as UFD verifies them. The next step shows which file is undergoing security checks. Wait for the ready message before using a new component.
 
 **RTX Upscale** on a completed video supports 2×, 3×, 4×, or an aspect-preserving target up to 4K on supported Windows x64 hardware. The speed presets change the processing cap. The chosen model and encoding quality apply across presets. The feature needs compatible NVIDIA RTX drivers, NVEncC, and FFprobe.
 
@@ -60,7 +124,7 @@ Run `ufd security` to see the active policy, selected worker, scanner availabili
 - Enhanced security also holds files when no supported scanner is selected or when archive inspection is incomplete. A request cannot lower the saved security level. Retrying a task preserves its earlier requirements.
 - For `awaiting-scan`, check the reason, restore the required scanner, then choose **Check again** or use `ufd resume TASK_ID`. Quarantined files are withheld. UFD never opens them automatically.
 
-See the [resource limits and verification results](hypershield-0.5.0.md) and [usage policy](../USAGE-POLICY.md).
+See the [resource limits and verification results](hypershield-0.5.0.md), [policy design and regional references](usage-policy-review.md) and the policy in [English](../USAGE-POLICY.en.md), [简体中文](../USAGE-POLICY.md) or [Français](../USAGE-POLICY.fr.md).
 
 ## Build and test
 
@@ -82,10 +146,26 @@ dotnet restore desktop/Ufd.Desktop.csproj --locked-mode -r win-x64 -p:SelfContai
 ```
 
 - [Adaptive benchmark](../tools/benchmark_adaptive.py) compares start-up, the last 5%, and repeat downloads against the same loopback server.
+- [Variable bandwidth benchmark](../tools/benchmark_dynamic.py) samples real response concurrency on a local server. Use `python -B tools/benchmark_dynamic.py path/to/old/ufd path/to/new/ufd --strict --repeats 3` to alternate builds and verify the published SHA-256. The default case penalizes excess concurrency between seconds 3 and 12. Use `--case cold` to start congested, `--case steady` for a control, or `--case waves` to test two slowdowns and two recoveries during one download. `--case wide` changes the best response count from 16 to 5 and back, with sparse bursts while overloaded. `--mirrors` tests two origins sharing a bottleneck. `--restart` interrupts a temporary UltraFast process and verifies that no resumed request overlaps a saved range.
+- [HTTP recovery cases](../tools/benchmark_recovery.py) cover interrupted responses, capped or ignored ranges, missing validators, busy origins and mirror fallback. `--negative` also checks that bad offsets, changed validators, short files, login pages and checksum mismatches never reach the requested destination.
+- [Media regression benchmark](../tools/benchmark_segments.py) checks ordering and retries. Add `--dual --adaptive` for separate audio tracks and a long playlist under changing load. FFmpeg builds the fixtures. For split tracks, place ffprobe beside FFmpeg. The test compares each HLS and DASH packet's SHA-256, presentation time and decode time with the source fragments. It reports older builds with different playback timelines separately.
 - [Recovery stress test](../tools/stress_recovery.py) checks truncated responses, recovery from a saved checkpoint, and concurrent jobs.
 - [Headless desktop smoke tests](../tools/smoke_headless.py) exercise the real Avalonia controls and packaged core without using the foreground desktop.
 - [Delivery checks](../tools/smoke_security.py) test release, quarantine, scanner failure, archive limits and restart using disposable files.
 - [Windows inspection benchmark](../tools/benchmark_inspection.py) measures worker startup, process-tree CPU time, memory and I/O.
+
+### Exercise In Focus locally
+
+The following checks use short synthetic media and disposable loopback servers. Set `CLI` to a built UFD binary and `FFMPEG` to a local FFmpeg executable with FFprobe beside it.
+
+```sh
+python3 -B tools/smoke_refresh.py "$CLI"
+python3 -B tools/smoke_materials.py "$CLI" --ffmpeg "$FFMPEG"
+python3 -B tools/smoke_focus.py "$CLI" --ffmpeg "$FFMPEG"
+python3 -B tools/smoke_focus_assets.py "$CLI"
+```
+
+To exercise the actual Avalonia controls offscreen, restore the test project in `tools/desktop-headless`. Append `--dotnet dotnet --focus-language fr` to the video check or `--dotnet dotnet --language fr` to the document check. The other locale options are `zh-CN` and `en`.
 
 ## Integrations
 

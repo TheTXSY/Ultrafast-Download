@@ -1,16 +1,9 @@
 use super::{
-    RangeJob, Source, Transfer, identity_request, require_identity, smooth_sample,
-    strong_validator,
-    tuning::{PROBE_WINDOW, RouteKey, UltraTuning},
-    write_chunk,
+    RangeJob, Transfer, Whole,
+    tuning::{LaneTuning, Meter, PROBE_WINDOW, RouteKey},
 };
-use crate::{
-    cancel::operation,
-    net::{ContentRange, Permit, Traffic, next_chunk, send},
-};
-use anyhow::{Context, Result, ensure};
-use reqwest::{StatusCode, header};
-use sha2::{Digest, Sha256};
+use crate::net::{Permit, Traffic};
+use anyhow::{Result, ensure};
 use std::{
     cmp::Reverse,
     collections::HashMap,
@@ -20,18 +13,19 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tokio::{
-    fs::OpenOptions,
-    io::{AsyncSeekExt, AsyncWriteExt},
-    sync::OwnedSemaphorePermit,
-    task::JoinSet,
-};
+use tokio::{fs::OpenOptions, sync::OwnedSemaphorePermit, task::JoinSet};
 use tokio_util::sync::CancellationToken;
 
 mod checkpoint;
+mod worker;
 use checkpoint::{Checkpoint, MAX_CHECKPOINT_RANGES};
+use worker::BlockResult;
 
 const MAX_TAIL_SPLITS: usize = 16;
+// Leave room for a full reduction from the maximum lane count to one.
+// The checkpoint's global range bound still applies to resumed jobs.
+const MAX_RETIREMENTS: usize = crate::net::ULTRA_RANGE_LIMIT;
+const LONG_TAIL_SECONDS: f64 = 2.0;
 const MIN_TAIL_BYTES: u64 = 512 * 1024;
 const MIN_DONOR_BYTES: u64 = 128 * 1024;
 const TAIL_DELAY: Duration = Duration::from_millis(600);
@@ -49,7 +43,7 @@ impl Transfer {
         job: RangeJob,
         cancel: &CancellationToken,
         report: &mut (dyn FnMut(u64, Option<u64>) + Send),
-    ) -> Result<()> {
+    ) -> Result<Option<Box<Whole>>> {
         let is_ultra = matches!(job.range_traffic, Traffic::UltraRange);
         let warm_key = is_ultra.then(|| RouteKey::single_source(&job)).flatten();
         let warm = warm_key
@@ -81,34 +75,47 @@ impl Transfer {
 
         let split_budget = MAX_CHECKPOINT_RANGES
             .saturating_sub(checkpoint.count() + pending.len())
-            .min(64 + MAX_TAIL_SPLITS);
+            .min(64 + MAX_TAIL_SPLITS + MAX_RETIREMENTS);
         let mut tail_splits = 0;
+        let mut retired = 0;
         let mut resized = 0;
         let mut target_size = checkpoint.block_size;
         let mut workers = job.initial_workers;
-        let mut previous_rate = None::<f64>;
-        let mut rate_start = Instant::now();
-        let mut ultra = (is_ultra && origin.is_none()).then(|| UltraTuning::new(rate_start, warm));
-        let rate_limited = || {
-            job.sources
-                .iter()
-                .any(|source| source.stats.rate_limited.load(Ordering::Relaxed))
+        let rate_start = Instant::now();
+        let mut local_tuning = origin.is_none().then(|| LaneTuning::new(rate_start, warm));
+        // Coalesce a burst of status codes, but observe later waves of throttling too.
+        let take_limit = || {
+            let mut limited = false;
+            for source in &job.sources {
+                limited |= source.stats.rate_limited.swap(false, Ordering::Relaxed);
+            }
+            limited
         };
-        let mut handled_limit = false;
-        let mut last_measured = complete;
+        let mut limit_until = None;
+        let mut meter = Meter::new(rate_start, complete);
         let mut uncommitted = 0;
         let child_cancel = cancel.child_token();
         let mut tasks = JoinSet::new();
         let mut active = HashMap::<u64, Arc<RangeWork>>::new();
         let mut failure = None;
+        let mut whole = None;
         let mut clock = tokio::time::interval(Duration::from_millis(140));
+        // Let the first actual range validate If-Range before fanning out.
+        // A slow first response must never hold back the other lanes for long.
+        let headers = CancellationToken::new();
+        let mut warming = job.sources.len() == 1 && pending.len() > 1;
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(30);
         loop {
-            let worker_limit = origin.as_ref().map_or(workers, |_| job.max_workers);
+            let worker_limit = if warming {
+                1
+            } else {
+                origin.as_ref().map_or(workers, |_| job.max_workers)
+            };
             if let Some(origin) = &origin {
                 let now = Instant::now();
                 let can_split = pending.is_empty()
                     && tail_splits < MAX_TAIL_SPLITS
-                    && resized + tail_splits < split_budget
+                    && resized + retired + tail_splits < split_budget
                     && active.values().any(|work| work.tail(now).is_some());
                 origin.demand(tasks.len() + pending.len() + usize::from(can_split));
             }
@@ -122,7 +129,7 @@ impl Transfer {
                 };
                 let (bounds, spare) = if let Some(mut bounds) = pending.pop_front() {
                     if resized < 64
-                        && resized + tail_splits < split_budget
+                        && resized + retired + tail_splits < split_budget
                         && bounds.len() >= target_size + MIN_TAIL_BYTES
                         && complete != 0
                     {
@@ -136,7 +143,9 @@ impl Transfer {
                     }
                     (bounds, None)
                 } else {
-                    if tail_splits == MAX_TAIL_SPLITS || resized + tail_splits == split_budget {
+                    if tail_splits == MAX_TAIL_SPLITS
+                        || resized + retired + tail_splits == split_budget
+                    {
                         break;
                     }
                     let now = Instant::now();
@@ -165,7 +174,7 @@ impl Transfer {
                     tail_splits += 1;
                     (bounds, Some(spare))
                 };
-                let work = Arc::new(RangeWork::new(bounds));
+                let work = Arc::new(RangeWork::new(bounds, warming.then(|| headers.clone())));
                 active.insert(bounds.start, work.clone());
                 let worker = self.clone();
                 let job = Arc::clone(&job);
@@ -182,21 +191,34 @@ impl Transfer {
                 break;
             }
             tokio::select! {
+                _ = headers.cancelled(), if warming => warming = false,
+                _ = tokio::time::sleep_until(deadline), if warming => warming = false,
                 _ = child_cancel.cancelled(), if tasks.is_empty() => break,
                 result = tasks.join_next(), if !tasks.is_empty() => if let Some(result) = result {
-                    match result {
-                        Ok((start, result)) => {
-                            active.remove(&start);
-                            if let Ok((bounds, sha256)) = result {
-                                checkpoint.record(bounds, sha256);
-                                complete += bounds.len();
-                                uncommitted += 1;
-                            } else if let Err(error) = result {
-                                failure.get_or_insert(error);
-                                child_cancel.cancel();
-                            }
-                        },
-                        Err(error) => { failure.get_or_insert(error.into()); child_cancel.cancel(); }
+                    for result in std::iter::once(result).chain(std::iter::from_fn(|| tasks.try_join_next())) {
+                        match result {
+                            Ok((start, result)) => {
+                                active.remove(&start);
+                                match result {
+                                    Ok(BlockResult::Verified(bounds, sha256)) => {
+                                        checkpoint.record(bounds, sha256);
+                                        complete += bounds.len();
+                                        uncommitted += 1;
+                                    }
+                                    Ok(BlockResult::Whole(response)) if whole.is_none() => {
+                                        // Drain all other writers before truncating the staging file.
+                                        whole = Some(response);
+                                        child_cancel.cancel();
+                                    }
+                                    Err(error) if whole.is_none() => {
+                                        failure.get_or_insert(error);
+                                        child_cancel.cancel();
+                                    }
+                                    _ => (),
+                                }
+                            },
+                            Err(error) => { failure.get_or_insert(error.into()); child_cancel.cancel(); }
+                        }
                     }
                     if uncommitted >= 2 {
                         let result = match source.sync_all().await {
@@ -215,25 +237,26 @@ impl Transfer {
                     });
                     let bytes = (complete + current).min(job.total);
                     report(bytes, Some(job.total));
-                    if is_ultra && !handled_limit && rate_limited() {
+                    if take_limit() {
                         if let Some(origin) = &origin {
                             origin.rate_limited(now);
-                        } else if let Some(tuning) = &mut ultra {
+                        } else if let Some(tuning) = &mut local_tuning {
+                            if limit_until.is_none_or(|until| now >= until) {
+                                workers = workers.saturating_sub(1).max(1);
+                            }
                             tuning.rate_limited(now);
-                            workers = workers.min(job.initial_workers);
                         }
                         if let Some(key) = &warm_key {
                             self.warm_starts.lock().unwrap().rate_limited(key.clone(), now);
                         }
-                        handled_limit = true;
+                        limit_until = Some(now + Duration::from_secs(8));
                     }
                     if let Some(origin) = &origin {
                         origin.observe(bytes, receiving, now);
                     }
-                    let elapsed = rate_start.elapsed();
-                    let window = ultra.as_ref().map_or(PROBE_WINDOW, |tuning| tuning.window(workers));
-                    if elapsed >= window {
-                        let rate = bytes.saturating_sub(last_measured) as f64 / elapsed.as_secs_f64();
+                    let window = local_tuning.as_ref().map_or(PROBE_WINDOW, |tuning| tuning.window(workers));
+                    let ready = local_tuning.is_none() || (tasks.len() == workers && receiving == workers);
+                    if let Some(rate) = meter.measure(now, bytes, window, ready) {
                         if rate > 0.0 && window == PROBE_WINDOW {
                             // Aim for a short committed unit on slow links while
                             // keeping the profile's larger ranges on fast links.
@@ -241,20 +264,28 @@ impl Transfer {
                             target_size = (target_size * 3 / 4 + measured / 4)
                                 .clamp(MIN_TAIL_BYTES, checkpoint.block_size.max(MIN_TAIL_BYTES));
                         }
-                        if let Some(tuning) = &mut ultra {
-                            if tasks.len() == workers && receiving == workers && !pending.is_empty() {
-                                workers = tuning.sample(workers, job.max_workers, rate, now);
-                            }
-                        } else if !is_ultra {
-                            if previous_rate.is_some_and(|last| rate < last * 0.75) {
-                                workers = workers.saturating_sub(1).max(1);
-                            } else if previous_rate.is_none_or(|last| rate > last * 0.98) {
-                                workers = (workers + 2).min(job.max_workers);
-                            }
+                        if let Some(tuning) = &mut local_tuning
+                            && (!pending.is_empty() || active.values().any(|work| {
+                                work.tail(now).is_some_and(|tail| tail.seconds >= LONG_TAIL_SECONDS)
+                            }))
+                        {
+                            let next = tuning.sample(workers, 1, job.max_workers, rate, now);
+                            meter.settling = next < workers;
+                            workers = next;
                         }
-                        previous_rate = Some(rate);
-                        last_measured = bytes;
-                        rate_start = Instant::now();
+                    }
+                    // Shrinking the launch budget alone can leave slow, long-lived
+                    // requests active for many seconds. Commit their prefix and
+                    // put only the unreserved suffix back into the work queue.
+                    if retired < MAX_RETIREMENTS
+                        && resized + retired + tail_splits < split_budget
+                    {
+                        let excess = origin.as_ref().map_or_else(
+                            || tasks.len().saturating_sub(workers), |origin| origin.excess());
+                        if let Some(suffix) = retire_slowest(&active, excess, !pending.is_empty(), now) {
+                            pending.push_front(suffix);
+                            retired += 1;
+                        }
                     }
                 }
             }
@@ -264,28 +295,29 @@ impl Transfer {
             checkpoint.save(&job.checkpoint_path).await?;
         }
         report(complete, Some(job.total));
-        let limited = rate_limited();
-        if !handled_limit
-            && limited
-            && let Some(origin) = &origin
-        {
-            origin.rate_limited(Instant::now());
-        }
-        if !handled_limit
-            && limited
-            && let Some(key) = &warm_key
-        {
-            self.warm_starts
-                .lock()
-                .unwrap()
-                .rate_limited(key.clone(), Instant::now());
+        let limited = take_limit();
+        if limited {
+            let now = Instant::now();
+            if let Some(origin) = &origin {
+                origin.rate_limited(now);
+            }
+            if let Some(key) = &warm_key {
+                self.warm_starts
+                    .lock()
+                    .unwrap()
+                    .rate_limited(key.clone(), now);
+            }
         }
         if let Some(error) = failure {
             return Err(error);
         }
         ensure!(!cancel.is_cancelled(), "download paused");
+        if whole.is_some() {
+            return Ok(whole);
+        }
         ensure!(complete == job.total, "range checkpoint is incomplete");
         if !limited
+            && limit_until.is_none()
             && let Some(key) = warm_key
             && let Some(sample) = origin.as_ref().and_then(|origin| origin.confirmed())
         {
@@ -294,14 +326,14 @@ impl Transfer {
                 .unwrap()
                 .remember(key, sample, Instant::now());
         }
-        Ok(())
+        Ok(None)
     }
 
     fn try_tail_permit(&self, job: &RangeJob) -> Option<TailPermit> {
         let slot = self.slots.clone().try_acquire_owned().ok()?;
         // A suffix must have both permits before it becomes a separate range.
         let mut routes: Vec<_> = (0..job.sources.len()).collect();
-        routes.sort_by_key(|&route| Reverse(job.sources[route].stats.score()));
+        routes.sort_by_cached_key(|&route| Reverse(job.sources[route].stats.score()));
         for route in routes {
             if let Ok(Some(admission)) = self
                 .http
@@ -316,168 +348,25 @@ impl Transfer {
         }
         None
     }
+}
 
-    async fn fetch_block(
-        &self,
-        job: &RangeJob,
-        work: &RangeWork,
-        mut spare: Option<TailPermit>,
-        cancel: &CancellationToken,
-    ) -> Result<(Bounds, String)> {
-        let mut last_error = None;
-        let mut used = Vec::new();
-        let route_offset = (work.start / job.block_size) as usize;
-        for attempt in 0..3 {
-            work.restart();
-            if used.len() == job.sources.len() {
-                used.clear();
-            }
-            let route = match &spare {
-                Some(spare) => spare.route,
-                None => (0..job.sources.len())
-                    .map(|offset| (offset + route_offset) % job.sources.len())
-                    .filter(|route| !used.contains(route))
-                    .max_by_key(|route| job.sources[*route].stats.score())
-                    .context("no eligible download source")?,
-            };
-            used.push(route);
-            let source = &job.sources[route];
-            let start = Instant::now();
-            source.stats.active.fetch_add(1, Ordering::Relaxed);
-            let result = self
-                .fetch_range(job, source, work, spare.take(), cancel)
-                .await;
-            source.stats.active.fetch_sub(1, Ordering::Relaxed);
-            match result {
-                Ok((bounds, digest)) => {
-                    source.stats.sample(
-                        (bounds.len() as f64 / start.elapsed().as_secs_f64().max(0.001)) as u64,
-                    );
-                    return Ok((bounds, digest));
-                }
-                Err(error) => {
-                    work.received.store(0, Ordering::Relaxed);
-                    source.stats.failures.fetch_add(1, Ordering::Relaxed);
-                    if cancel.is_cancelled() {
-                        return Err(error);
-                    }
-                    if error
-                        .downcast_ref::<RetryAfter>()
-                        .is_some_and(|retry| retry.0 > 30)
-                    {
-                        return Err(error);
-                    }
-                    let delay = error
-                        .downcast_ref::<RetryAfter>()
-                        .map(|retry| retry.0)
-                        .unwrap_or(1 << attempt)
-                        .max(1);
-                    last_error = Some(error);
-                    if attempt < 2 {
-                        operation(cancel, tokio::time::sleep(Duration::from_secs(delay))).await?;
-                    }
-                }
-            }
-        }
-        work.received.store(0, Ordering::Relaxed);
-        Err(last_error.context("no range attempt was made")?)
+fn retire_slowest(
+    active: &HashMap<u64, Arc<RangeWork>>,
+    excess: usize,
+    queued: bool,
+    now: Instant,
+) -> Option<Bounds> {
+    if excess == 0 || active.values().filter(|work| work.retiring()).count() >= excess {
+        return None;
     }
-
-    async fn fetch_range(
-        &self,
-        job: &RangeJob,
-        source: &Source,
-        work: &RangeWork,
-        spare: Option<TailPermit>,
-        cancel: &CancellationToken,
-    ) -> Result<(Bounds, String)> {
-        let (_slot, admission) = match spare {
-            Some(spare) => (spare.slot, spare.admission),
-            None => {
-                let slot = operation(cancel, self.slots.clone().acquire_owned()).await??;
-                let admission =
-                    operation(cancel, self.http.admit(&source.url, job.range_traffic)).await??;
-                (slot, admission)
-            }
-        };
-        let requested = work.bounds();
-        let client = self
-            .http
-            .route(&source.url, job.allow_private, source.local)?;
-        let builder = identity_request(&client, &source.url)
-            .header(
-                header::RANGE,
-                format!("bytes={}-{}", requested.start, requested.end),
-            )
-            .header(header::IF_RANGE, &source.validator);
-        let connected = Instant::now();
-        let mut response = operation(cancel, send(builder)).await??;
-        let latency = (connected.elapsed().as_millis() as u64).min(30_000);
-        smooth_sample(&source.stats.latency_ms, latency);
-        let retry_after = admission.observe(&response);
-        if matches!(
-            response.status(),
-            StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE
-        ) {
-            source.stats.rate_limited.store(true, Ordering::Relaxed);
-            let delay = retry_after.map_or(4, |duration| duration.as_secs().max(1));
-            return Err(RetryAfter(delay).into());
-        }
-        ensure!(
-            response.status() == StatusCode::PARTIAL_CONTENT,
-            "the server did not honor the selected range (HTTP {})",
-            response.status().as_u16()
-        );
-        require_identity(&response)?;
-        ensure!(
-            response.url() == &source.url
-                && strong_validator(response.headers()).as_deref() == Some(&source.validator),
-            "the remote object changed while downloading"
-        );
-        ensure!(
-            ContentRange::read(&response)
-                == Some(ContentRange {
-                    start: requested.start,
-                    end: requested.end,
-                    total: Some(job.total),
-                }),
-            "server returned the wrong byte range"
-        );
-        ensure!(
-            response
-                .content_length()
-                .is_none_or(|length| length == requested.len()),
-            "unexpected range length"
-        );
-
-        let mut file = OpenOptions::new().write(true).open(&job.path).await?;
-        file.seek(std::io::SeekFrom::Start(requested.start)).await?;
-        let mut digest = Sha256::new();
-        let mut received = 0;
-        let result = async {
-            while let Some(chunk) = next_chunk(cancel, &mut response).await? {
-                ensure!(
-                    chunk.len() as u64 <= requested.len() - received,
-                    "server sent too many bytes for a range"
-                );
-                let (count, assigned) = work.reserve(chunk.len());
-                let data = &chunk[..count];
-                write_chunk(&self.http, &mut file, data, cancel).await?;
-                digest.update(data);
-                received += count as u64;
-                work.received.store(received, Ordering::Relaxed);
-                if assigned.end < requested.end && received == assigned.len() {
-                    break;
-                }
-            }
-            let finished = work.bounds();
-            ensure!(received == finished.len(), "the server truncated a range");
-            Ok::<_, anyhow::Error>(finished)
-        }
-        .await;
-        file.flush().await?;
-        Ok((result?, hex::encode(digest.finalize())))
-    }
+    // Even a fully assigned file can have minutes left after a sudden drop.
+    // Leave a short final drain alone to avoid an extra request at the finish.
+    active
+        .values()
+        .filter_map(|work| work.tail(now).map(|tail| (work, tail.seconds)))
+        .filter(|(_, seconds)| queued || *seconds >= LONG_TAIL_SECONDS)
+        .max_by(|(_, a), (_, b)| a.total_cmp(b))
+        .and_then(|(work, _)| work.retire(now))
 }
 
 #[derive(Clone, Copy)]
@@ -503,6 +392,7 @@ impl Bounds {
 struct RangeState {
     end: u64,
     next: u64,
+    retiring: bool,
     started: Instant,
     sample_at: Instant,
     sample_bytes: u64,
@@ -511,6 +401,7 @@ struct RangeState {
 
 struct RangeWork {
     start: u64,
+    headers: Option<CancellationToken>,
     state: Mutex<RangeState>,
     received: AtomicU64,
 }
@@ -525,7 +416,11 @@ impl RangeState {
     fn tail(&self, now: Instant, received: u64) -> Option<TailEstimate> {
         let remaining = self.end + 1 - self.next;
         let elapsed = now.saturating_duration_since(self.started);
-        if elapsed < TAIL_DELAY || received == 0 || remaining < MIN_TAIL_BYTES + MIN_DONOR_BYTES {
+        if self.retiring
+            || elapsed < TAIL_DELAY
+            || received == 0
+            || remaining < MIN_TAIL_BYTES + MIN_DONOR_BYTES
+        {
             return None;
         }
         let rate = if self.sample_bytes > 0 {
@@ -542,13 +437,15 @@ impl RangeState {
 }
 
 impl RangeWork {
-    fn new(bounds: Bounds) -> Self {
+    fn new(bounds: Bounds, headers: Option<CancellationToken>) -> Self {
         let now = Instant::now();
         Self {
             start: bounds.start,
+            headers,
             state: Mutex::new(RangeState {
                 end: bounds.end,
                 next: bounds.start,
+                retiring: false,
                 started: now,
                 sample_at: now,
                 sample_bytes: 0,
@@ -563,17 +460,6 @@ impl RangeWork {
             start: self.start,
             end: self.state.lock().unwrap().end,
         }
-    }
-
-    fn restart(&self) {
-        let mut state = self.state.lock().unwrap();
-        let now = Instant::now();
-        state.next = self.start;
-        state.started = now;
-        state.sample_at = now;
-        state.sample_bytes = 0;
-        state.rate = 0.0;
-        self.received.store(0, Ordering::Relaxed);
     }
 
     fn sample_rate(&self, now: Instant) -> u64 {
@@ -599,6 +485,24 @@ impl RangeWork {
             .lock()
             .unwrap()
             .tail(now, self.received.load(Ordering::Relaxed))
+    }
+
+    fn retiring(&self) -> bool {
+        self.state.lock().unwrap().retiring
+    }
+
+    fn retire(&self, now: Instant) -> Option<Bounds> {
+        let mut state = self.state.lock().unwrap();
+        state.tail(now, self.received.load(Ordering::Relaxed))?;
+        // Keep the writer's current reservation, plus a short final read.
+        let cut = state.next + 16 * 1024;
+        let suffix = Bounds {
+            start: cut,
+            end: state.end,
+        };
+        state.end = cut - 1;
+        state.retiring = true;
+        Some(suffix)
     }
 
     fn split(&self, now: Instant, helper_rate: f64, setup: f64) -> Option<Bounds> {
@@ -638,17 +542,6 @@ impl RangeWork {
     }
 }
 
-#[derive(Debug)]
-struct RetryAfter(u64);
-
-impl std::fmt::Display for RetryAfter {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "the server asked UFD to slow down (Retry-After)")
-    }
-}
-
-impl std::error::Error for RetryAfter {}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -659,10 +552,13 @@ mod tests {
         const MIB: u64 = 1024 * 1024;
         let now = Instant::now();
         let make = |start, remaining, rate| {
-            let work = RangeWork::new(Bounds {
-                start,
-                end: start + MIB + remaining - 1,
-            });
+            let work = RangeWork::new(
+                Bounds {
+                    start,
+                    end: start + MIB + remaining - 1,
+                },
+                None,
+            );
             work.received.store(MIB, Ordering::Relaxed);
             {
                 let mut state = work.state.lock().unwrap();
@@ -685,27 +581,94 @@ mod tests {
     }
 
     #[test]
+    fn retiring_a_live_lane_never_reassigns_reserved_bytes() {
+        let work = RangeWork::new(
+            Bounds {
+                start: 100,
+                end: 2 * 1024 * 1024,
+            },
+            None,
+        );
+        work.reserve(128 * 1024);
+        work.received.store(64 * 1024, Ordering::Relaxed);
+        let now = Instant::now() + TAIL_DELAY;
+        let suffix = work.retire(now).unwrap();
+        assert!(work.retire(now).is_none());
+        assert!(work.split(now, 5_000_000., 0.1).is_none());
+        let (took, assigned) = work.reserve(64 * 1024);
+        assert_eq!(took, 16 * 1024);
+        assert_eq!(assigned.len(), 128 * 1024 + took as u64);
+        assert_eq!(assigned.end + 1, suffix.start);
+        assert_eq!(suffix.end, 2 * 1024 * 1024);
+    }
+
+    #[test]
+    fn a_full_fanout_can_shrink_to_one_without_gaps_or_overlaps() {
+        const BLOCK: u64 = 8 * 1024 * 1024;
+        let total = ULTRA_RANGE_LIMIT as u64 * BLOCK;
+        let mut active = HashMap::new();
+        for index in 0..ULTRA_RANGE_LIMIT {
+            let work = Arc::new(RangeWork::new(
+                Bounds::new(index as u64, BLOCK, total),
+                None,
+            ));
+            work.reserve(128 * 1024);
+            work.received.store(128 * 1024, Ordering::Relaxed);
+            active.insert(work.start, work);
+        }
+        let now = Instant::now() + Duration::from_secs(2);
+        let mut spans = Vec::new();
+        for retired in 0..MAX_RETIREMENTS {
+            if active.len() == 1 {
+                break;
+            }
+            let suffix = retire_slowest(&active, 1, retired > 0, now).unwrap();
+            assert!(retire_slowest(&active, 1, true, now).is_none());
+            let key = active.values().find(|work| work.retiring()).unwrap().start;
+            let work = active.remove(&key).unwrap();
+            work.reserve(64 * 1024);
+            spans.extend([work.bounds(), suffix]);
+        }
+        assert_eq!(active.len(), 1);
+        spans.push(active.values().next().unwrap().bounds());
+        spans.sort_by_key(|span| span.start);
+        let mut next = 0;
+        for span in spans {
+            assert_eq!(span.start, next);
+            next = span.end + 1;
+        }
+        assert_eq!(next, total);
+    }
+
+    #[test]
     fn ultra_range_tuning_visits_each_count_up_to_the_limit() {
         let now = Instant::now();
-        let mut tuner = UltraTuning::new(now, None);
+        let mut tuner = LaneTuning::new(now, None);
         let initial_workers = Performance::UltraFast.initial_connections();
         let mut workers = initial_workers;
         for current in initial_workers..ULTRA_RANGE_LIMIT {
             assert_eq!(workers, current);
-            workers = tuner.sample(workers, ULTRA_RANGE_LIMIT, current as f64, now);
+            workers = tuner.sample(workers, 1, ULTRA_RANGE_LIMIT, current as f64, now);
         }
         assert_eq!(workers, ULTRA_RANGE_LIMIT);
-        assert_eq!(tuner.sample(workers, ULTRA_RANGE_LIMIT, 64.0, now), workers);
-        assert_eq!(tuner.sample(workers, ULTRA_RANGE_LIMIT, 64.0, now), workers);
+        assert_eq!(
+            tuner.sample(workers, 1, ULTRA_RANGE_LIMIT, 64.0, now),
+            workers
+        );
+        assert_eq!(
+            tuner.sample(workers, 1, ULTRA_RANGE_LIMIT, 64.0, now),
+            workers
+        );
     }
 
     #[test]
     fn ultra_range_tuning_retries_after_a_sustained_plateau() {
         let now = Instant::now();
-        let mut tuner = UltraTuning::new(now, None);
-        let sample = |tuner: &mut UltraTuning, workers, rate, seconds| {
+        let mut tuner = LaneTuning::new(now, None);
+        let sample = |tuner: &mut LaneTuning, workers, rate, seconds| {
             tuner.sample(
                 workers,
+                1,
                 ULTRA_RANGE_LIMIT,
                 rate,
                 now + Duration::from_secs(seconds),

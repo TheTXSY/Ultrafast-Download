@@ -35,6 +35,8 @@ jobs:
           $python = if ($IsWindows) { 'python' } else { 'python3' }
           $env:PYTHONUTF8 = '1'
           & $python -B tools/smoke_security.py --ufd $cli --scratch $env:RUNNER_TEMP
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $python -B tools/smoke_refresh.py $cli --scratch $env:RUNNER_TEMP
       - name: Clippy
         run: cargo clippy --locked --all-features --all-targets -- -D warnings
       - name: Build without optional components

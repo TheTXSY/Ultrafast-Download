@@ -3,10 +3,11 @@ use crate::{
     DownloadRequest,
     cancel::operation,
     net::{
-        ContentRange, Http, TRANSFER_CHUNK, Traffic, checked, identity_encoded, next_chunk, send,
-        strong_etag,
+        ContentRange, Http, MAX_ATTEMPTS, TRANSFER_CHUNK, Traffic, backoff, checked,
+        identity_encoded, next_chunk, retryable, send, strong_etag,
     },
     storage::{hash_span, read_json, sha256, write_json},
+    transfer::LaneTuning,
 };
 use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
@@ -56,6 +57,63 @@ impl TrackBudget<'_> {
             received[*index] = bytes;
         }
         Ok(())
+    }
+}
+
+// Segment sizes and completion order vary. Compare complete, ordered
+// bytes over at least one queue of pieces, ignoring the restored prefix
+// and discarded attempts. Shrink by draining, never by cancelling a body.
+struct Prefetch {
+    tuning: LaneTuning,
+    limit: usize,
+    maximum: usize,
+    start: Instant,
+    bytes: u64,
+    pieces: usize,
+    cooldown: Instant,
+}
+
+impl Prefetch {
+    fn new(maximum: usize, now: Instant) -> Self {
+        Self {
+            tuning: LaneTuning::for_segments(now),
+            limit: maximum,
+            maximum,
+            start: now,
+            bytes: 0,
+            pieces: 0,
+            cooldown: now,
+        }
+    }
+
+    fn reset(&mut self, now: Instant) {
+        self.start = now;
+        self.bytes = 0;
+        self.pieces = 0;
+    }
+
+    fn throttled(&mut self, now: Instant) {
+        if now >= self.cooldown {
+            self.limit = self.limit.saturating_sub(1).max(1);
+        }
+        self.tuning.rate_limited(now);
+        self.cooldown = now + Duration::from_secs(8);
+        self.reset(now);
+    }
+
+    fn committed(&mut self, n: u64, depth: usize, now: Instant) {
+        if now < self.cooldown || depth != self.limit {
+            self.reset(now);
+            return;
+        }
+        self.pieces += 1;
+        self.bytes += n;
+        let elapsed = now.duration_since(self.start);
+        if self.pieces >= self.limit && elapsed >= self.tuning.window(self.limit) {
+            let rate = self.bytes as f64 / elapsed.as_secs_f64();
+            self.limit = self.tuning.sample(self.limit, 1, self.maximum, rate, now);
+            self.reset(now);
+        }
     }
 }
 
@@ -113,24 +171,27 @@ async fn fetch(
     }
     let response = operation(cancel, send(request)).await??;
     permit.observe(&response);
-    if !response.headers().contains_key(header::RETRY_AFTER) {
-        response
-            .error_for_status_ref()
-            .map_err(reqwest::Error::without_url)?;
-    }
     let mut response = checked(response)?;
+    ensure!(
+        !crate::discovery::inline_html(response.headers()),
+        "a web page was returned for a media segment"
+    );
     let validator = Validator::from_response(&response);
     ensure!(
         identity_encoded(response.headers()),
         "unexpected media content encoding"
     );
     let expected = if let Some((start, end)) = part.range {
-        let valid = ContentRange::read(&response)
-            .is_some_and(|range| (range.start, range.end) == (start, end));
-        ensure!(
-            response.status() == StatusCode::PARTIAL_CONTENT && valid,
-            "unexpected media byte range"
-        );
+        let exact = response.status() == StatusCode::PARTIAL_CONTENT
+            && ContentRange::read(&response)
+                .is_some_and(|range| (range.start, range.end) == (start, end));
+        let whole = response.status() == StatusCode::OK
+            && start == 0
+            && !response.headers().contains_key(header::CONTENT_RANGE)
+            && response
+                .content_length()
+                .is_some_and(|n| Some(n) == end.checked_add(1));
+        ensure!(exact || whole, "unexpected media byte range");
         let length = end
             .checked_sub(start)
             .and_then(|v| v.checked_add(1))
@@ -142,7 +203,8 @@ async fn fetch(
         Some(length)
     } else {
         ensure!(
-            response.status() == StatusCode::OK,
+            response.status() == StatusCode::OK
+                && !response.headers().contains_key(header::CONTENT_RANGE),
             "media segment requires a complete response"
         );
         response.content_length()
@@ -168,7 +230,7 @@ async fn fetch(
                 .context("media receiver closed")?;
         }
     }
-    if expected.is_some_and(|n| n != bytes) {
+    if bytes == 0 || expected.is_some_and(|n| n != bytes) {
         return Err(
             std::io::Error::new(ErrorKind::UnexpectedEof, "truncated media segment").into(),
         );
@@ -281,22 +343,6 @@ async fn verified_prefix(
     Ok(end)
 }
 
-fn retryable(error: &anyhow::Error) -> bool {
-    if let Some(e) = error.downcast_ref::<reqwest::Error>() {
-        return e.is_timeout()
-            || e.is_body()
-            || e.is_decode()
-            || e.is_connect()
-            || matches!(
-                e.status().map(|s| s.as_u16()),
-                Some(408 | 500 | 502 | 503 | 504)
-            );
-    }
-    error
-        .downcast_ref::<std::io::Error>()
-        .is_some_and(|e| e.kind() == ErrorKind::UnexpectedEof)
-}
-
 // Only this future writes to disk. Each prefetch can queue one shared Bytes slice.
 pub(super) async fn write_track(
     http: &Http,
@@ -343,11 +389,12 @@ pub(super) async fn write_track(
     progress(bytes, None);
     let mut segments = segments.into_iter().skip(journal.receipts.len());
     let mut pending = VecDeque::new();
+    let mut prefetch = Prefetch::new(request.performance.initial_connections(), Instant::now());
     let mut notified = Instant::now();
     let mut last_commit = Instant::now();
     let mut uncommitted = 0;
     loop {
-        while pending.len() < request.performance.initial_connections() {
+        while pending.len() < prefetch.limit {
             let Some(part) = segments.next() else { break };
             let incoming =
                 Incoming::start(http, &part, request.allow_private, limit - bytes, cancel);
@@ -385,6 +432,9 @@ pub(super) async fn write_track(
                         sha256: hex::encode(digest.finalize()),
                         validator,
                     });
+                    if segments.len() > 0 {
+                        prefetch.committed(bytes - start, pending.len() + 1, Instant::now());
+                    }
                     uncommitted += 1;
                     if uncommitted >= 4 || last_commit.elapsed() >= Duration::from_secs(2) {
                         output.sync_data().await?;
@@ -394,7 +444,7 @@ pub(super) async fn write_track(
                     }
                     break;
                 }
-                Err(e) if retries < 2 && retryable(&e) => {
+                Err(e) if retries + 1 < MAX_ATTEMPTS && retryable(&e) => {
                     // Discard this attempt, including bytes already flushed by Tokio.
                     if bytes != start {
                         output.flush().await?;
@@ -404,12 +454,15 @@ pub(super) async fn write_track(
                         budget.update(bytes - prior, limit)?;
                         progress(bytes, None);
                     }
+                    if matches!(
+                        e.downcast_ref::<reqwest::Error>()
+                            .and_then(reqwest::Error::status),
+                        Some(StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE)
+                    ) {
+                        prefetch.throttled(Instant::now());
+                    }
+                    backoff(cancel, retries).await?;
                     retries += 1;
-                    operation(
-                        cancel,
-                        tokio::time::sleep(Duration::from_millis(150 * retries)),
-                    )
-                    .await?;
                     incoming =
                         Incoming::start(http, &part, request.allow_private, limit - bytes, cancel);
                 }
@@ -429,4 +482,69 @@ async fn save_journal(path: &Path, journal: Journal) -> Result<Journal> {
         Ok(journal)
     })
     .await?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tiny_ordered_segments_and_large_segments_find_the_same_peak() {
+        let now = Instant::now();
+        for scale in [1, 1024] {
+            let mut prefetch = Prefetch::new(6, now);
+            for (second, (size, expected)) in [
+                (1000, 6),
+                (400, 6),
+                (400, 5),
+                (550, 4),
+                (800, 3),
+                (1200, 2),
+                (1350, 3),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let depth = prefetch.limit;
+                let at = now + Duration::from_secs(second as u64 + 1);
+                for _ in 0..depth {
+                    prefetch.committed(size * scale, depth, at);
+                }
+                assert_eq!(prefetch.limit, expected);
+                if second == 2 {
+                    assert_eq!(prefetch.tuning.window(expected), Duration::from_millis(380));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn segment_prefetch_uses_ordered_goodput_and_drains_throttled_requests() {
+        let now = Instant::now();
+        let mut prefetch = Prefetch::new(4, now);
+        let tick = |p: &mut Prefetch, bytes, second| {
+            let depth = p.limit;
+            for _ in 0..depth {
+                p.committed(bytes, depth, now + Duration::from_secs(second));
+            }
+        };
+        tick(&mut prefetch, 1000, 1);
+        tick(&mut prefetch, 400, 2);
+        assert_eq!(prefetch.limit, 4);
+        tick(&mut prefetch, 400, 3);
+        assert_eq!(prefetch.limit, 3);
+        tick(&mut prefetch, 900, 4);
+        assert_eq!(prefetch.limit, 2);
+        tick(&mut prefetch, 900, 5);
+        assert_eq!(prefetch.limit, 3);
+        prefetch.throttled(now + Duration::from_secs(6));
+        prefetch.throttled(now + Duration::from_secs(7));
+        assert_eq!(prefetch.limit, 2, "coalesce a burst of 429 responses");
+        tick(&mut prefetch, 3000, 8);
+        assert_eq!(prefetch.limit, 2);
+        tick(&mut prefetch, 3000, 16);
+        assert_eq!(prefetch.limit, 3);
+        tick(&mut prefetch, 3000, 17);
+        assert_eq!(prefetch.limit, 4);
+    }
 }

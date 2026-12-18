@@ -9,12 +9,18 @@ pub(crate) const POLICY: &str = "default-src 'none'; script-src 'none'; style-sr
 type CssReferences = Vec<(Range<usize>, String)>;
 
 fn css_references(css: &str) -> Option<CssReferences> {
+    parse_references(css, true)
+}
+
+// Discovery can list a typeface without ever copying an active @font-face
+// declaration into a saved page. Keep the rewrite allowlist independent.
+fn parse_references(css: &str, rewriting: bool) -> Option<CssReferences> {
     if css.len() > 256 * 1024 || css.contains('<') {
         return None;
     }
     let mut input = ParserInput::new(css);
     let mut urls = Vec::new();
-    scan_css(&mut Parser::new(&mut input), 0, &mut urls).ok()?;
+    scan_css(&mut Parser::new(&mut input), 0, &mut urls, rewriting).ok()?;
     Some(urls)
 }
 
@@ -22,6 +28,7 @@ fn scan_css<'a>(
     parser: &mut Parser<'a, '_>,
     depth: u8,
     urls: &mut CssReferences,
+    rewriting: bool,
 ) -> Result<(), ParseError<'a, ()>> {
     if depth == 32 {
         return Err(parser.new_custom_error(()));
@@ -36,16 +43,18 @@ fn scan_css<'a>(
                     .parse_nested_block(|nested| Ok(nested.expect_string_cloned()?.to_string()))?,
             ),
             Token::Function(name)
-                if ["image-set", "-webkit-image-set", "src", "image", "paint"]
-                    .iter()
-                    .any(|keyword| name.eq_ignore_ascii_case(keyword)) =>
+                if rewriting
+                    && ["image-set", "-webkit-image-set", "src", "image", "paint"]
+                        .iter()
+                        .any(|keyword| name.eq_ignore_ascii_case(keyword)) =>
             {
                 return Err(parser.new_custom_error(()));
             }
             Token::AtKeyword(name)
-                if ["import", "namespace", "font-face"]
-                    .iter()
-                    .any(|keyword| name.eq_ignore_ascii_case(keyword)) =>
+                if rewriting
+                    && ["import", "namespace", "font-face"]
+                        .iter()
+                        .any(|keyword| name.eq_ignore_ascii_case(keyword)) =>
             {
                 return Err(parser.new_custom_error(()));
             }
@@ -53,7 +62,7 @@ fn scan_css<'a>(
             | Token::ParenthesisBlock
             | Token::SquareBracketBlock
             | Token::CurlyBracketBlock => {
-                parser.parse_nested_block(|nested| scan_css(nested, depth + 1, urls))?;
+                parser.parse_nested_block(|nested| scan_css(nested, depth + 1, urls, rewriting))?;
                 None
             }
             token if token.is_parse_error() => return Err(parser.new_custom_error(())),
@@ -81,20 +90,22 @@ fn image_reference(base: &Url, raw: &str) -> Option<Url> {
     .then_some(url)
 }
 
-pub(crate) fn inline_images(doc: &Document, base: &Url) -> Vec<Url> {
+pub(crate) fn inline_assets(doc: &Document, base: &Url) -> Vec<Url> {
     doc.select("style, [style]")
         .nodes()
         .iter()
         .take(128)
         .filter_map(|node| {
-            css_references(
+            parse_references(
                 &node
                     .attr("style")
                     .map_or_else(|| node.text().to_string(), |css| css.to_string()),
+                false,
             )
         })
         .flatten()
-        .filter_map(|(_, raw)| image_reference(base, &raw))
+        .filter_map(|(_, raw)| crate::discovery::page_link(base, &raw))
+        .filter(|url| crate::discovery::is_visual_style(url.path()))
         .take(128)
         .collect()
 }

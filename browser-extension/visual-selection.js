@@ -109,6 +109,7 @@
 
   const get = id => root.getElementById(id);
   const selected = new Map();
+  let located;
   const formats = new Map();
   const formatIds = ["original", "original-audio", "clip"];
   const lifetime = new AbortController();
@@ -180,7 +181,7 @@
     const page = collectPageAssets((element, asset) => {
       const boxes = boxesFor(element);
       if (asset) for (const rect of boxes) {
-        const group = selected.has(asset.url) || focus?.(rect) || pending?.element === element ? priority : others;
+        const group = located === asset.url || selected.has(asset.url) || focus?.(rect) || pending?.element === element ? priority : others;
         if (group.length < regionLimit) group.push({element, asset, url:asset.url, ...rect});
       }
       return boxes.length > 0;
@@ -271,9 +272,9 @@
       pendingBox.dataset.kind = target.kind;
       place(pendingBox, target);
     } else delete pendingBox.dataset.kind;
-    const outlines = scan.regions.filter(r => selected.has(r.url)).map(rect => {
+    const outlines = scan.regions.filter(r => selected.has(r.url) || located === r.url).map(rect => {
       const node = document.createElement("div");
-      node.className = confirmed?.has(rect.url) ? "outline confirmed" : "outline";
+      node.className = located === rect.url || confirmed?.has(rect.url) ? "outline confirmed" : "outline";
       place(node, rect);
       return node;
     });
@@ -423,6 +424,7 @@
     const affected = new Set(hits.map(r => r.url).filter(Boolean));
     let full = false;
     for (const url of affected) {
+      located = undefined;
       if (selected.has(url)) {
         if (click) {
           selected.delete(url);
@@ -487,7 +489,22 @@
   if (embedded) {
     globalThis.ufdLivePicker = {
       read,
+      locate(url) {
+        let match;
+        collectPageAssets((element, asset) => {
+          if (!match && asset?.url === url && element.getClientRects().length) match = element;
+          return !!match;
+        }, nativeMedia);
+        if (!match) return false;
+        located = url;
+        match.scrollIntoView({block:"center", inline:"nearest",
+          behavior:host.hasAttribute("data-ufd-still") ? "instant" : "smooth"});
+        mode(false);
+        refresh();
+        return true;
+      },
       sync(items, fallback) {
+        located = undefined;
         nativeMedia = fallback;
         selected.clear();
         formats.clear();
@@ -512,7 +529,7 @@
   mode(embedded);
   for (const [id, action] of Object.entries({
     browse: () => mode(true), select: () => mode(false), quit: close,
-    clear: () => { waitForSource(); selected.clear(); formats.clear(); area = undefined; mediaFocus = undefined; refresh(); report(); },
+    clear: () => { located = undefined; waitForSource(); selected.clear(); formats.clear(); area = undefined; mediaFocus = undefined; refresh(); report(); },
     send: async () => {
       sending = true;
       cancelDrag();

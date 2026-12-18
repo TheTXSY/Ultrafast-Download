@@ -93,7 +93,7 @@ impl InputGuard {
         Self::from_file(path, file)
     }
 
-    pub(super) fn reader(&self) -> Result<File> {
+    pub(crate) fn reader(&self) -> Result<File> {
         use std::io::Seek;
         let mut reader = self.file.try_clone()?;
         reader.rewind()?;

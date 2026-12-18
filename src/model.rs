@@ -78,6 +78,35 @@ impl ScanPolicy {
     }
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, clap::ValueEnum)]
+#[serde(rename_all = "kebab-case")]
+pub enum FocusFormat {
+    Video,
+    Audio,
+    Frame,
+    Gif,
+    Subtitles,
+}
+
+/// Rectangle coordinates refer to the oriented, full-resolution image.
+/// Text offsets are UTF-16 code units in the exact plain text shown by the GUI.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(tag = "as", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum Excerpt {
+    Picture {
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+    },
+    Text {
+        #[serde(default)]
+        page: u32,
+        start: u32,
+        end: u32,
+    },
+}
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum MediaAction {
@@ -100,18 +129,69 @@ pub enum MediaAction {
         end: f64,
         audio: bool,
     },
+    Focus {
+        start: f64,
+        end: f64,
+        format: FocusFormat,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        companion: Option<Url>,
+    },
+    Excerpt {
+        part: u32,
+        selection: Excerpt,
+    },
     Merge {
         audio: Url,
     },
 }
 
 impl MediaAction {
+    pub(crate) fn companion(&self) -> Option<&Url> {
+        match self {
+            Self::Merge { audio }
+            | Self::Focus {
+                companion: Some(audio),
+                ..
+            } => Some(audio),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn selection(&self) -> Option<(f64, f64, FocusFormat)> {
+        match *self {
+            Self::Clip { start, end, audio } => Some((
+                start,
+                end,
+                if audio {
+                    FocusFormat::Audio
+                } else {
+                    FocusFormat::Video
+                },
+            )),
+            Self::Focus {
+                start, end, format, ..
+            } => Some((start, end, format)),
+            _ => None,
+        }
+    }
+
     pub(crate) fn extension(&self) -> Option<&'static str> {
         match self {
             Self::Original => None,
             Self::OriginalAudio => Some("m4a"),
             Self::Audio | Self::Clip { audio: true, .. } => Some("mp3"),
             Self::NvidiaVsr { .. } => Some("mkv"),
+            Self::Excerpt { selection, .. } => Some(match selection {
+                Excerpt::Picture { .. } => "png",
+                Excerpt::Text { .. } => "txt",
+            }),
+            Self::Focus { format, .. } => Some(match format {
+                FocusFormat::Audio => "mp3",
+                FocusFormat::Video => "mp4",
+                FocusFormat::Frame => "png",
+                FocusFormat::Gif => "gif",
+                FocusFormat::Subtitles => "srt",
+            }),
             Self::Merge { .. } | Self::Clip { audio: false, .. } => Some("mp4"),
         }
     }
@@ -173,6 +253,9 @@ pub struct ResumeAccess {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct DownloadRequest {
     pub source: Url,
+    /// The page the user selected this asset from. Never persist page URLs or tokens.
+    #[serde(skip)]
+    pub referring_page: Option<Url>,
     pub destination: PathBuf,
     #[serde(default)]
     pub mirrors: Vec<Url>,
@@ -205,6 +288,7 @@ impl DownloadRequest {
     pub fn new(source: Url, destination: PathBuf) -> Self {
         Self {
             source,
+            referring_page: None,
             destination,
             mirrors: Vec::new(),
             expected_sha256: None,
@@ -293,6 +377,35 @@ pub enum AssetKind {
     File,
 }
 
+/// Presentation hints, never used as authority for a URL, filename, or merge.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AssetRole {
+    Main,
+    Audio,
+    Subtitles,
+    Cover,
+    Collection,
+    Related,
+    Documents,
+    Fonts,
+    Graphics,
+    Models,
+    Data,
+    Archives,
+    Software,
+    Source,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct AssetContext {
+    pub role: AssetRole,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub player: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Asset {
     pub title: String,
@@ -303,6 +416,8 @@ pub struct Asset {
     /// An accompanying audio stream for a video whose tracks are served separately.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub companion_audio: Option<Url>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<Box<AssetContext>>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

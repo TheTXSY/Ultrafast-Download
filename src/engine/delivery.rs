@@ -94,7 +94,7 @@ impl Engine {
             );
         }
         progress.phase(record, Phase::Complete, &message, &self.store)?;
-        finish_staging(directory);
+        finish_staging(directory).await;
         Ok(())
     }
 
@@ -195,6 +195,11 @@ impl Engine {
             ensure_portable_output(relative)?;
         }
         fs::create_dir_all(parent).context("creating the output directory")?;
+        // The collection may have changed since it was queued. A configured
+        // output root can be a user's link, but its category must be a directory.
+        if parent.parent() == Some(self.store.output_directory()?.as_path()) {
+            ensure_directory(parent)?;
+        }
         let parent = fs::canonicalize(parent)?;
         if let Ok(relative) = parent.strip_prefix(self.store.root()) {
             ensure_portable_output(relative)?;
@@ -377,8 +382,45 @@ async fn publish(
     .await?
 }
 
-pub(super) fn finish_staging(directory: &Path) {
-    if ensure_directory(directory).is_ok() {
-        let _ = fs::remove_dir_all(directory);
+pub(super) async fn finish_staging(directory: &Path) {
+    // The durable receipt is committed first. Keep the job lock through cleanup:
+    // a delayed cleanup must never remove a subsequent attempt's working files.
+    for wait in [0, 20, 60, 160, 360, 600] {
+        if wait != 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
+        }
+        if ensure_directory(directory).is_err() {
+            return;
+        }
+        match fs::remove_dir_all(directory) {
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::DirectoryNotEmpty
+                ) || cfg!(windows) && matches!(e.raw_os_error(), Some(32 | 33)) =>
+            {
+                continue;
+            }
+            _ => return,
+        }
     }
+}
+
+#[cfg(all(windows, test))]
+#[tokio::test]
+async fn released_media_waits_for_a_transient_read_handle() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let dir = temp.path().join("completed");
+    fs::create_dir(&dir)?;
+    let path = dir.join("source.part");
+    fs::write(&path, b"fixture")?;
+    let reader = security::InputGuard::open(&path)?;
+    let release = tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        drop(reader);
+    });
+    finish_staging(&dir).await;
+    release.await?;
+    assert!(!dir.exists());
+    Ok(())
 }

@@ -19,8 +19,18 @@ use tokio::task::JoinSet;
 use url::Url;
 
 mod external;
+mod extras;
+mod formats;
+use formats::mime_kind;
+pub(crate) use formats::{
+    direct_extension, is_caption, is_visual_style, path_kind, suggested_extension,
+};
+mod grouping;
 mod metadata;
+mod names;
 mod players;
+mod repository;
+pub(crate) use repository::file_url as repository_file;
 mod structured;
 
 const PAGE_LIMIT: usize = 2 * 1024 * 1024;
@@ -79,15 +89,19 @@ pub(crate) async fn discover(
     if let Some(result) = platform(http, url).await? {
         return Ok(LinkResolution::Page(result));
     }
-    let admission = http.admit(url, Traffic::Interactive).await?;
-    let request = http
-        .client(url, allow_private)?
-        .get(url.clone())
-        .header(header::ACCEPT_ENCODING, "gzip, identity");
-    let response = match send(request).await.and_then(|response| {
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let result = crate::net::retry_read(&cancel, || async {
+        let admission = http.admit(url, Traffic::Interactive).await?;
+        let request = http
+            .client(url, allow_private)?
+            .get(url.clone())
+            .header(header::ACCEPT_ENCODING, crate::net::DOCUMENT_ENCODINGS);
+        let response = send(request).await?;
         admission.observe(&response);
-        checked(response)
-    }) {
+        Ok((checked(response)?, admission))
+    })
+    .await;
+    let (response, admission) = match result {
         Ok(response) => response,
         Err(error) => return fallback.map(LinkResolution::Page).ok_or(error),
     };
@@ -102,11 +116,7 @@ pub(crate) async fn discover(
         .unwrap_or("")
         .trim()
         .to_ascii_lowercase();
-    let disposition = response
-        .headers()
-        .get(header::CONTENT_DISPOSITION)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or("");
+    let disposition = disposition_header(response.headers());
     let attachment = disposition
         .split(';')
         .next()
@@ -164,30 +174,18 @@ pub(crate) async fn discover(
     if !attachment && let Some(page) = fallback {
         return Ok(LinkResolution::Page(page));
     }
-    let name = disposition.split(';').skip(1).find_map(|part| {
-        let (key, name) = part.trim().split_once('=')?;
-        key.eq_ignore_ascii_case("filename")
-            .then_some(name.trim().trim_matches('"'))
-            .filter(|name| !name.is_empty())
-    });
-    let mut asset = asset(effective_url, name);
-    asset.bytes = response.content_length();
-    asset.kind = mime_kind(&content_type).unwrap_or(asset.kind);
+    let name = names::attachment_name(disposition);
+    let mut asset = asset(effective_url, name.as_deref());
+    if crate::net::identity_encoded(response.headers()) {
+        asset.bytes = response.content_length();
+    }
+    if let Some(kind) = mime_kind(&content_type)
+        && (asset.kind == AssetKind::File || kind != AssetKind::File)
+    {
+        asset.kind = kind;
+    }
     if std::path::Path::new(&asset.title).extension().is_none()
-        && let Some(extension) = match content_type.as_str() {
-            "video/mp4" => Some("mp4"),
-            "video/webm" => Some("webm"),
-            "audio/mpeg" => Some("mp3"),
-            "audio/mp4" => Some("m4a"),
-            "audio/ogg" => Some("ogg"),
-            "audio/wav" | "audio/x-wav" => Some("wav"),
-            "image/jpeg" => Some("jpg"),
-            "image/png" => Some("png"),
-            "image/webp" => Some("webp"),
-            "application/pdf" => Some("pdf"),
-            "application/zip" => Some("zip"),
-            _ => None,
-        }
+        && let Some(extension) = formats::mime_extension(&content_type)
     {
         asset.title = format!(
             "{}.{}",
@@ -195,6 +193,7 @@ pub(crate) async fn discover(
             extension
         );
     }
+    formats::classify_file(&mut asset);
     if !attachment
         && (matches!(
             content_type.as_str(),
@@ -227,7 +226,39 @@ pub(crate) async fn discover(
             }));
         }
     }
+    // A query-free download URL may redirect to a short-lived signed CDN
+    // object. Reopen the original entry point for later downloads and previews.
+    // Keep the effective URL for manifests whose relative paths depend on it.
+    if url.query().is_none()
+        && asset.url.query().is_some()
+        && asset.kind != AssetKind::Playlist
+        && (attachment || direct_extension(url.path()))
+    {
+        asset.url = url.clone();
+    }
     Ok(LinkResolution::File(asset))
+}
+
+fn disposition_header(headers: &header::HeaderMap) -> &str {
+    headers
+        .get(header::CONTENT_DISPOSITION)
+        .and_then(|value| std::str::from_utf8(value.as_bytes()).ok())
+        .unwrap_or("")
+}
+
+pub(crate) fn inline_html(headers: &header::HeaderMap) -> bool {
+    let content_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .unwrap_or("")
+        .trim();
+    (content_type.eq_ignore_ascii_case("text/html")
+        || content_type.eq_ignore_ascii_case("application/xhtml+xml"))
+        && !disposition_header(headers)
+            .split(';')
+            .next()
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("attachment"))
 }
 
 fn effective_feed_path(url: &Url) -> bool {
@@ -323,10 +354,10 @@ fn parse_snapshot(url: Url, raw: Vec<u8>) -> ParsedPage {
         .iter()
         .take(32)
         .filter_map(|node| node.attr("href").and_then(|value| page_link(&base, &value)));
-    for url in crate::mirror::inline_images(&doc, &base)
-        .into_iter()
-        .chain(locations)
-    {
+    for url in locations {
+        if assets.iter().any(|a| a.url == url) {
+            continue;
+        }
         page.assets.push(url.clone());
         assets.push(asset(url, None));
     }
@@ -401,7 +432,7 @@ async fn crawl_pages(
                 let response = send(
                     client
                         .get(url)
-                        .header(header::ACCEPT_ENCODING, "gzip, identity"),
+                        .header(header::ACCEPT_ENCODING, crate::net::DOCUMENT_ENCODINGS),
                 )
                 .await?;
                 let final_url = response.url().clone();
@@ -421,7 +452,7 @@ async fn crawl_pages(
                         .and_then(|v| v.to_str().ok())
                         .is_some_and(html_type)
                 {
-                    let raw = decoded_body(response, PAGE_LIMIT).await?;
+                    let raw = names::html_body(response, PAGE_LIMIT).await?;
                     tokio::task::spawn_blocking(move || parse_snapshot(final_url, raw)).await?
                 } else {
                     read_document(response, final_url).await?
@@ -542,7 +573,7 @@ async fn related_media(
                     let response = send(
                         client
                             .get(url)
-                            .header(header::ACCEPT_ENCODING, "gzip, identity"),
+                            .header(header::ACCEPT_ENCODING, crate::net::DOCUMENT_ENCODINGS),
                     )
                     .await?;
                     permit.observe(&response);
@@ -658,7 +689,7 @@ async fn read_document(
 }
 
 async fn read_page(response: Response, url: Url) -> Result<(CrawledPage, Vec<Asset>, Vec<Url>)> {
-    let body = decoded_body(response, PAGE_LIMIT).await?;
+    let body = names::html_body(response, PAGE_LIMIT).await?;
     Ok(tokio::task::spawn_blocking(move || parse_page(url, &body)).await?)
 }
 
@@ -671,7 +702,7 @@ async fn read_entry_page(
     url: Url,
     scan_scripts: bool,
 ) -> Result<(ParsedPage, Option<external::PlayerScripts>)> {
-    let body = decoded_body(response, PAGE_LIMIT).await?;
+    let body = names::html_body(response, PAGE_LIMIT).await?;
     Ok(tokio::task::spawn_blocking(move || {
         let mut scripts = scan_scripts.then(|| external::PlayerScripts::new(url.clone()));
         let page = parse_html(url, &body, false, scripts.as_mut());
@@ -731,7 +762,7 @@ fn parse_html(
             Some(AssetKind::Image),
         );
     }
-    for node in doc.select("a[href]").nodes().iter().take(3000) {
+    for node in doc.select("a[href],area[href]").nodes().iter().take(3000) {
         let Some(href) = node.attr("href") else {
             continue;
         };
@@ -748,6 +779,8 @@ fn parse_html(
                 || node.attr("download").is_some()
                 || kind.is_some()
                 || direct_extension(link.path())
+                || formats::query_filename(&link).is_some()
+                || extras::download_link(node)
             {
                 let name = node
                     .attr("download")
@@ -773,12 +806,14 @@ fn parse_html(
             Some("audio") => AssetKind::Audio,
             Some("video") => AssetKind::Video,
             Some("image") => AssetKind::Image,
+            Some("font" | "document") => AssetKind::File,
             _ => continue,
         };
         if let Some(url) = node.attr("href") {
             push(
                 &url,
-                None,
+                node.attr("type")
+                    .and_then(|mime| structured::media_name(&url, Some(&mime), None, None)),
                 node.attr("type")
                     .as_deref()
                     .and_then(mime_kind)
@@ -786,12 +821,24 @@ fn parse_html(
             );
         }
     }
-    for (selector, current) in [("object[type][data]", "data"), ("embed[type][src]", "src")] {
+    for (selector, current) in [
+        ("object[data]", "data"),
+        ("embed[src]", "src"),
+        ("iframe[src]", "src"),
+    ] {
         for node in doc.select(selector).nodes().iter().take(150) {
-            if let (Some(content_type), Some(url)) = (node.attr("type"), node.attr(current))
-                && let Some(kind) = mime_kind(&content_type)
-            {
-                push(&url, None, Some(kind));
+            if let Some(raw) = node.attr(current) {
+                let mime = node.attr("type");
+                let kind = mime.as_deref().and_then(mime_kind);
+                if kind.is_some()
+                    || page_link(&base, &raw).is_some_and(|u| direct_extension(u.path()))
+                {
+                    push(
+                        &raw,
+                        structured::media_name(&raw, mime.as_deref(), None, None),
+                        kind,
+                    );
+                }
             }
         }
     }
@@ -838,20 +885,7 @@ fn parse_html(
             }
         }
     }
-    for node in doc
-        .select("img[srcset], picture source[srcset]")
-        .nodes()
-        .iter()
-        .take(300)
-    {
-        if let Some(srcset) = node.attr("srcset") {
-            for entry in srcset.split(',').take(10) {
-                if let Some(value) = entry.split_whitespace().next() {
-                    push(value, None, Some(AssetKind::Image));
-                }
-            }
-        }
-    }
+    extras::extract(&doc, &base, &mut push);
     metadata::extract(&doc, &mut push);
     if official_only(&url).is_none() {
         players::scripts(&doc, &mut push);
@@ -973,6 +1007,7 @@ fn parse_html(
     {
         scripts.collect(&doc, &base);
     }
+    grouping::annotate(&doc, &base, &mut assets);
     let asset_urls = assets.iter().map(|asset| asset.url.clone()).collect();
     (
         CrawledPage {
@@ -1044,7 +1079,7 @@ pub(crate) fn document_base(doc: &Document, url: &Url) -> Url {
         .unwrap_or_else(|| url.clone())
 }
 
-fn page_link(base: &Url, raw: &str) -> Option<Url> {
+pub(crate) fn page_link(base: &Url, raw: &str) -> Option<Url> {
     let raw = raw.trim();
     if raw.is_empty() || raw.starts_with('#') || raw.len() > 8192 {
         return None;
@@ -1059,96 +1094,41 @@ fn without_fragment(mut url: Url) -> Url {
     url
 }
 
+pub(crate) fn decoded_filename(value: &str) -> std::borrow::Cow<'_, str> {
+    percent_encoding::percent_decode_str(value)
+        .decode_utf8()
+        .unwrap_or(value.into())
+}
+
 pub(crate) fn asset(url: Url, name: Option<&str>) -> Asset {
     let tail = url
         .path_segments()
         .and_then(|mut parts| parts.next_back())
-        .filter(|part| !part.is_empty());
+        .filter(|part| !part.is_empty())
+        .map(decoded_filename);
+    let hint = (name.is_none() && !tail.as_deref().is_some_and(direct_extension))
+        .then(|| formats::query_filename(&url))
+        .flatten();
     let title = safe_filename(
-        name.or(tail)
+        name.or(hint.as_deref())
+            .or(tail.as_deref())
             .unwrap_or_else(|| url.host_str().unwrap_or("download")),
     );
     let mut kind = path_kind(url.path());
     if kind == AssetKind::File {
         kind = path_kind(&title);
     }
-    Asset {
+    let mut found = Asset {
         title,
         url,
         kind,
         sha256: None,
         bytes: None,
         companion_audio: None,
-    }
-}
-
-pub(crate) fn path_kind(path: &str) -> AssetKind {
-    let lower = path.to_ascii_lowercase();
-    match lower.rsplit_once('.').map(|(_, extension)| extension) {
-        Some("m3u8" | "mpd") => AssetKind::Playlist,
-        Some(
-            "mp4" | "m4v" | "webm" | "avi" | "mov" | "mkv" | "ts" | "ogv" | "mpg" | "mpeg" | "m2ts"
-            | "3gp",
-        ) => AssetKind::Video,
-        Some(
-            "mp3" | "m4a" | "wav" | "flac" | "opus" | "ogg" | "aac" | "oga" | "weba" | "aif"
-            | "aiff",
-        ) => AssetKind::Audio,
-        Some("png" | "jpg" | "jpeg" | "bmp" | "gif" | "webp" | "avif" | "svg") => AssetKind::Image,
-        _ => AssetKind::File,
-    }
-}
-
-fn mime_kind(value: &str) -> Option<AssetKind> {
-    let value = value.split(';').next()?.trim().to_ascii_lowercase();
-    if value.contains("mpegurl")
-        || value.ends_with("dash+xml")
-        || value == "video/vnd.mpeg.dash.mpd"
-    {
-        Some(AssetKind::Playlist)
-    } else if value.starts_with("video/") {
-        Some(AssetKind::Video)
-    } else if value.starts_with("audio/") {
-        Some(AssetKind::Audio)
-    } else if value.starts_with("image/") {
-        Some(AssetKind::Image)
-    } else if value == "application/pdf" {
-        Some(AssetKind::File)
-    } else {
-        None
-    }
-}
-
-pub(crate) fn direct_extension(path: &str) -> bool {
-    path_kind(path) != AssetKind::File
-        || path.rsplit_once('.').is_some_and(|(_, extension)| {
-            matches!(
-                extension.to_ascii_lowercase().as_str(),
-                "pdf"
-                    | "zip"
-                    | "tar"
-                    | "gz"
-                    | "7z"
-                    | "txt"
-                    | "csv"
-                    | "json"
-                    | "xml"
-                    | "epub"
-                    | "rar"
-                    | "exe"
-                    | "msi"
-                    | "dmg"
-                    | "deb"
-                    | "iso"
-                    | "torrent"
-                    | "safetensors"
-                    | "pptx"
-                    | "docx"
-                    | "xlsx"
-                    | "srt"
-                    | "vtt"
-            )
-        })
+        context: None,
+    };
+    formats::classify_file(&mut found);
+    found
 }
 
 async fn platform(http: &Http, url: &Url) -> Result<Option<Discovery>> {
@@ -1162,35 +1142,8 @@ async fn platform(http: &Http, url: &Url) -> Result<Option<Discovery>> {
         .flatten()
         .filter(|part| !part.is_empty())
         .collect();
-    if host == "github.com"
-        && parts.len() >= 3
-        && parts[2] == "releases"
-        && parts.get(3) != Some(&"download")
-    {
-        return Ok(Some(github(http, &parts).await?));
-    }
-    if host == "huggingface.co"
-        && parts.len() >= 2
-        && !matches!(parts[0], "spaces" | "datasets" | "organizations" | "docs")
-    {
-        if parts.get(2) == Some(&"blob") && parts.len() > 4 {
-            let mut resolved = url.clone();
-            resolved.set_path(&format!(
-                "/{}/{}/resolve/{}/{}",
-                parts[0],
-                parts[1],
-                parts[3],
-                parts[4..].join("/")
-            ));
-            return Ok(Some(Discovery {
-                title: format!("{}/{}", parts[0], parts[1]),
-                assets: vec![asset(resolved, None)],
-                note: None,
-            }));
-        }
-        if parts.len() == 2 || (parts.len() == 4 && parts[2] == "tree") {
-            return Ok(Some(hugging_face(http, &parts).await?));
-        }
+    if let Some(repository) = repository::discover(http, url, &parts).await? {
+        return Ok(Some(repository));
     }
     if host == "drive.google.com"
         && let Some(id) = drive_file_id(url, &parts)
@@ -1381,111 +1334,6 @@ fn official_only(url: &Url) -> Option<&'static str> {
         }
     }
     None
-}
-
-#[derive(Deserialize)]
-struct Release {
-    name: Option<String>,
-    tag_name: String,
-    assets: Vec<ReleaseAsset>,
-}
-
-#[derive(Deserialize)]
-struct ReleaseAsset {
-    name: String,
-    browser_download_url: Url,
-    digest: Option<String>,
-    size: u64,
-}
-
-async fn github(http: &Http, parts: &[&str]) -> Result<Discovery> {
-    let mut api = Url::parse("https://api.github.com/")?;
-    {
-        let mut path = api
-            .path_segments_mut()
-            .map_err(|_| anyhow::anyhow!("invalid GitHub API"))?;
-        path.clear()
-            .extend(["repos", parts[0], parts[1], "releases"]);
-        if parts.get(3) == Some(&"tag")
-            && let Some(tag) = parts.get(4)
-        {
-            path.extend(["tags", *tag]);
-        } else {
-            path.push("latest");
-        }
-    }
-    let response = checked(http.get(&api, false).await?)?;
-    let release: Release = serde_json::from_slice(&bounded_body(response, PAGE_LIMIT).await?)?;
-    let assets = release
-        .assets
-        .into_iter()
-        .take(ASSETS_LIMIT)
-        .filter_map(|item| {
-            validate_url(&item.browser_download_url, false).ok()?;
-            let mut result = asset(item.browser_download_url, Some(&item.name));
-            result.bytes = Some(item.size);
-            result.sha256 = item
-                .digest
-                .as_deref()
-                .and_then(|digest| digest.strip_prefix("sha256:"))
-                .map(str::to_owned);
-            Some(result)
-        })
-        .collect();
-    Ok(Discovery {
-        title: release.name.unwrap_or(release.tag_name),
-        assets,
-        note: None,
-    })
-}
-
-#[derive(Deserialize)]
-struct HubItem {
-    #[serde(rename = "type")]
-    kind: String,
-    path: String,
-    size: Option<u64>,
-    lfs: Option<HubLfs>,
-}
-#[derive(Deserialize)]
-struct HubLfs {
-    oid: String,
-}
-
-async fn hugging_face(http: &Http, parts: &[&str]) -> Result<Discovery> {
-    let revision = parts.get(3).copied().unwrap_or("main");
-    let mut api = Url::parse("https://huggingface.co/")?;
-    api.path_segments_mut()
-        .map_err(|_| anyhow::anyhow!("invalid Hub API"))?
-        .clear()
-        .extend(["api", "models", parts[0], parts[1], "tree", revision]);
-    let response = checked(http.get(&api, false).await?)?;
-    let items: Vec<HubItem> = serde_json::from_slice(&bounded_body(response, PAGE_LIMIT).await?)?;
-    let mut assets = Vec::new();
-    for item in items
-        .into_iter()
-        .filter(|item| item.kind == "file")
-        .take(ASSETS_LIMIT)
-    {
-        let mut url = Url::parse("https://huggingface.co/")?;
-        url.path_segments_mut()
-            .map_err(|_| anyhow::anyhow!("invalid Hub URL"))?
-            .clear()
-            .extend([parts[0], parts[1], "resolve", revision])
-            .extend(item.path.split('/'));
-        let mut asset = asset(url, item.path.rsplit('/').next());
-        asset.sha256 = item
-            .lfs
-            .map(|lfs| lfs.oid)
-            .filter(|oid| oid.len() == 64 && oid.bytes().all(|byte| byte.is_ascii_hexdigit()));
-        asset.bytes = item.size;
-        assets.push(asset);
-    }
-    Ok(Discovery {
-        title: format!("{}/{}", parts[0], parts[1]),
-        assets,
-        note: None,
-    })
 }
 
 fn drive_file_id(url: &Url, parts: &[&str]) -> Option<String> {

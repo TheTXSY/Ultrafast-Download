@@ -250,6 +250,7 @@ struct CapturedAsset {
     url: Url,
     kind: AssetKind,
     name: Option<String>,
+    context: Option<crate::AssetContext>,
 }
 
 fn capture_page(mut page: CapturedPage) -> Result<(Url, Discovery, Vec<Option<usize>>)> {
@@ -266,6 +267,12 @@ fn capture_page(mut page: CapturedPage) -> Result<(Url, Discovery, Vec<Option<us
         let index = *seen.entry(item.url.clone()).or_insert_with(|| {
             let name = item.name.as_deref().filter(|name| !name.trim().is_empty());
             let mut asset = asset(item.url, name);
+            if let Some(mut ctx) = item.context {
+                ctx.detail = ctx
+                    .detail
+                    .map(|s| s.chars().filter(|c| !c.is_control()).take(48).collect());
+                asset.context = Some(Box::new(ctx));
+            }
             if asset.kind == AssetKind::File
                 || item.kind == AssetKind::Playlist
                 || (item.kind == AssetKind::Audio && asset.kind == AssetKind::Video)

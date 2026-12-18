@@ -353,24 +353,52 @@ public partial class MainWindow
     {
         var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
         {
-            Title = torrent ? T("选择种子文件") : T("导入本地音视频"),
-            AllowMultiple = false,
-            FileTypeFilter = [new FilePickerFileType(torrent?"BitTorrent":T("音视频")){
-                Patterns=torrent?["*.torrent"]:["*.mp4","*.mkv","*.mov","*.webm","*.mp3","*.wav","*.m4a","*.ogg","*.flac"]}]
+            Title = torrent ? T("选择种子文件") : T("导入本地素材"),
+            AllowMultiple = !torrent,
+            FileTypeFilter = [new FilePickerFileType(torrent ? "BitTorrent" : T("所有支持的素材")){
+                Patterns = torrent ? ["*.torrent"] : MaterialTypes.ImportPatterns }]
         });
         if (files.FirstOrDefault()?.TryGetLocalPath() is not { } path)
             return;
-        var audio = new[] { ".mp3", ".m4a", ".wav", ".ogg", ".flac" }.Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase);
-        var asset = new JsonObject { ["url"] = LocalFileUri(path).AbsoluteUri, ["title"] = Path.GetFileName(path), ["kind"] = torrent ? "file" : audio ? "audio" : "video" };
         if (torrent)
-            await Download(asset);
-        else
-            SetDiscovery(new JsonObject { ["title"] = T("本地素材"), ["assets"] = new JsonArray(asset) }, null);
+        {
+            await Download(new JsonObject { ["url"] = LocalFileUri(path).AbsoluteUri, ["title"] = Path.GetFileName(path), ["kind"] = "file" });
+            return;
+        }
+        var imports = new JsonArray();
+        foreach (var file in files)
+        {
+            if (file.TryGetLocalPath() is { } localPath && LocalAsset(localPath) is { } asset)
+                imports.Add(asset);
+        }
+        if (imports.Count != 0)
+            SetDiscovery(new JsonObject { ["title"] = T("本地素材"), ["assets"] = imports }, null);
     }
-    private Task<JsonNode?> Download(JsonNode asset, object? action = null) =>
+    internal static JsonObject? LocalAsset(string path)
+    {
+        if (MaterialTypes.LocalKind(path) is not { } kind) return null;
+        string role = MaterialTypes.StaticKind(path) switch
+        {
+            "font" => "fonts",
+            "graphics" => "graphics",
+            "pdf" or "book" => Path.GetExtension(path).Equals(".zip", StringComparison.OrdinalIgnoreCase) ? "archives" : "documents",
+            "text" => Path.GetExtension(path).ToLowerInvariant() switch
+            {
+                ".txt" or ".md" or ".markdown" or ".rst" or ".tex" => "documents",
+                ".csv" or ".json" or ".tsv" or ".xml" or ".yaml" or ".yml" or ".jsonl" => "data",
+                _ => "source"
+            },
+            _ => ""
+        };
+        var asset = new JsonObject { ["url"] = LocalFileUri(path).AbsoluteUri, ["title"] = Path.GetFileName(path), ["kind"] = kind };
+        if (role.Length > 0) asset["context"] = new JsonObject { ["role"] = role, ["detail"] = Path.GetExtension(path).TrimStart('.').ToUpperInvariant() };
+        return asset;
+    }
+    private Task<JsonNode?> Download(JsonNode asset, object? action = null, string? origin = null, string? basename = null, string? collection = null) =>
         core.Call("download", new
         {
-            asset,
+            asset, basename, collection,
+            page = origin ?? (asset.Parent?.Parent == discovery && discovery != null ? WebAddress(source)?.AbsoluteUri : null),
             action = action ?? new
             {
                 kind = "original"
@@ -443,6 +471,14 @@ public partial class MainWindow
                     await SuperResolve(row);
                     break;
                 case "preview-job":
+                    if (MaterialTypes.StaticKind(row.File) != null && LocalAsset(row.File) is { } file)
+                    {
+                        if (row.Phase != "complete" || !jobs.TryGetValue(row.Id, out var visible) || visible != row)
+                            throw new IOException(T("文件无法打开"));
+                        Navigate(1, false);
+                        OpenEditor(new MaterialSet(file, null, []) { SourceJob = row.Id }, null, null);
+                        break;
+                    }
                     await ShowMediaPreview(Path.GetFileName(row.File),
                         seconds => core.Call(action, new { task = row.Id, start = seconds }), "release-job-preview");
                     break;
@@ -750,13 +786,11 @@ internal sealed class JobRow
             ToolTip.SetTip(title, File);
             if (fileIcon.Child == null || previousFile != File)
             {
-                var kind = Path.GetExtension(File).ToLowerInvariant() switch
+                var kind = MaterialTypes.LocalKind(File) ?? (Path.GetExtension(File).ToLowerInvariant() switch
                 {
-                    ".mp4" or ".webm" or ".mkv" or ".mov" or ".avi" or ".ts" or ".m4v" => "video",
-                    ".mp3" or ".m4a" or ".flac" or ".ogg" or ".wav" or ".opus" => "audio",
                     ".png" or ".jpg" or ".jpeg" or ".webp" or ".gif" or ".avif" => "image",
                     _ => "file"
-                };
+                });
                 fileIcon.Child = Icon(kind, Teal, 20);
             }
         }
@@ -799,8 +833,10 @@ internal sealed class JobRow
             folderAction.IsVisible = Phase == "complete";
             removeAction.IsVisible = !Active;
             upscaleAction.IsVisible = Phase == "complete" && MainWindow.SupportsSuperResolution(File);
-            previewAction.IsVisible = Phase == "complete" && new[] { ".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v", ".ts", ".mpeg", ".mpg" }
-                .Contains(Path.GetExtension(File), StringComparer.OrdinalIgnoreCase);
+            bool document = MaterialTypes.StaticKind(File) != null;
+            previewAction.IsVisible = Phase == "complete" && (document || MaterialTypes.LocalKind(File) == "video");
+            if (previewAction.IsVisible)
+                SetGlyph(previewAction, document ? "focusStill" : "preview", document ? "In Focus" : T("预览"));
             if (key != actionKey || label != actionLabel)
             {
                 ++actionGeneration;

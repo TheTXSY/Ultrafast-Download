@@ -35,6 +35,14 @@ class Scenario:
         self.before = self.after = 0
         self.settled_peak = 0
         self.changed_at = None
+        self.changes = []
+
+    def lanes(self, start, end):
+        # Time-weighted occupancy excludes millisecond overlaps and the final drain.
+        intervals = self.changes + [(end, 0)]
+        occupied = sum(max(0., min(t1, end) - max(t0, start)) * lanes
+                       for (t0, lanes), (t1, _) in zip(intervals, intervals[1:]))
+        return round(occupied / (end - start), 2)
 
     def reserve(self, length):
         with self.lock:
@@ -81,6 +89,7 @@ class Fixture(BaseHTTPRequestHandler):
             return
         with scenario.lock:
             scenario.active += 1
+            scenario.changes.append((monotonic(), scenario.active))
             scenario.peak = max(scenario.peak, scenario.active)
         try:
             due = monotonic()
@@ -106,6 +115,7 @@ class Fixture(BaseHTTPRequestHandler):
         finally:
             with scenario.lock:
                 scenario.active -= 1
+                scenario.changes.append((monotonic(), scenario.active))
 
 
 def run(exe, case):
@@ -148,6 +158,9 @@ def run(exe, case):
                     report["changed_at"] = round(scenario.changed_at - scenario.start, 3)
                     report["post_change_mib_s"] = round(scenario.after / MIB / (end - scenario.changed_at), 3)
                     report["settled_peak"] = scenario.settled_peak
+                    change = scenario.changed_at
+                    report["before_lanes"] = scenario.lanes(change - 2, change)
+                    report["settled_lanes"] = scenario.lanes(change + 6, change + 12)
                 return report
         finally:
             server.shutdown()

@@ -85,8 +85,9 @@ def build():
         root = Path(tmp) / archive.stem
         verify(root)
         (root / "WebView2Loader.dll").unlink(missing_ok=True)
-        # Older release tags only document the Windows archive.
-        (root / "README.md").write_bytes(Path("README.md").read_bytes())
+        # Keep the tag's own README when it ships an older set of policy files.
+        if (root / "USAGE-POLICY.en.md").is_file():
+            (root / "README.md").write_bytes(Path("README.md").read_bytes())
         for name in ("UFD", CLI):
             (root / name).chmod(0o755)
         if MAC:

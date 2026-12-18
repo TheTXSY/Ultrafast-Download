@@ -335,6 +335,79 @@
       <Setter Property="BorderBrush" Value="#488274"/>
     </Style>
     <Style Selector="ComboBox"><Setter Property="Cursor" Value="Hand"/></Style>
+    <Style Selector="TextBox.reader /template/ Border#PART_BorderElement">
+      <Setter Property="BorderBrush" Value="#D4E4DC"/>
+      <Setter Property="Background" Value="#F7FAF7"/>
+    </Style>
+    <Style Selector="TextBox.reader:focus-within /template/ Border#PART_BorderElement">
+      <Setter Property="BorderBrush" Value="#74A598"/>
+      <Setter Property="Background" Value="#FBFEFB"/>
+    </Style>
+    <Style Selector="Button.flat.glyph:disabled /template/ ContentPresenter">
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="BorderBrush" Value="Transparent"/>
+      <Setter Property="Opacity" Value=".4"/>
+    </Style>
+    <Style Selector="Slider.timelineScale">
+      <Setter Property="Cursor" Value="SizeWestEast"/>
+      <Setter Property="Template">
+        <ControlTemplate>
+          <Grid Background="Transparent">
+            <Border Margin="7,0" Height="4" CornerRadius="2" Background="#D8E6E0" BoxShadow="inset 0 1 1 0 #271F4A40"/>
+            <Track Name="PART_Track" Minimum="{TemplateBinding Minimum}" Maximum="{TemplateBinding Maximum}"
+                   Value="{TemplateBinding Value, Mode=TwoWay}" Orientation="Horizontal">
+              <Track.DecreaseButton>
+                <RepeatButton Name="PART_DecreaseButton" Focusable="False" Background="#397F72"/>
+              </Track.DecreaseButton>
+              <Track.IncreaseButton>
+                <RepeatButton Name="PART_IncreaseButton" Focusable="False" Background="Transparent"/>
+              </Track.IncreaseButton>
+              <Track.Thumb>
+                <Thumb Width="26" Cursor="SizeWestEast">
+                  <Thumb.Template>
+                    <ControlTemplate>
+                      <Grid Background="Transparent">
+                        <Border Name="Grip" Width="16" Height="16" CornerRadius="8" BorderBrush="#87B6AB"
+                                BorderThickness="1" Background="{StaticResource Porcelain}" BoxShadow="0 1 4 0 #4420433D">
+                          <Ellipse Width="8" Height="8" Fill="{StaticResource Accent}"/>
+                        </Border>
+                      </Grid>
+                    </ControlTemplate>
+                  </Thumb.Template>
+                </Thumb>
+              </Track.Thumb>
+            </Track>
+          </Grid>
+        </ControlTemplate>
+      </Setter>
+    </Style>
+    <Style Selector="Slider.timelineScale /template/ RepeatButton">
+      <Setter Property="Cursor" Value="SizeWestEast"/>
+      <Setter Property="HorizontalAlignment" Value="Stretch"/>
+      <Setter Property="VerticalAlignment" Value="Stretch"/>
+      <Setter Property="Template">
+        <ControlTemplate>
+          <Grid Background="Transparent">
+            <Border Background="{TemplateBinding Background}" Height="4" Margin="7,0,-13,0" CornerRadius="2" IsHitTestVisible="False"/>
+          </Grid>
+        </ControlTemplate>
+      </Setter>
+    </Style>
+    <Style Selector="Slider.timelineScale:pointerover /template/ Thumb /template/ Border#Grip, Slider.timelineScale:focus-visible /template/ Thumb /template/ Border#Grip">
+      <Setter Property="BorderBrush" Value="{StaticResource Accent}"/>
+      <Setter Property="BoxShadow" Value="0 0 0 4 #28418475"/>
+    </Style>
+    <Style Selector="Window.motion Slider.timelineScale /template/ Thumb /template/ Border#Grip">
+      <Setter Property="Transitions"><Transitions>
+        <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.13" Easing="CubicEaseOut"/>
+      </Transitions></Setter>
+    </Style>
+    <Style Selector="Window.motion Slider.timelineScale:pointerover /template/ Thumb /template/ Border#Grip">
+      <Setter Property="RenderTransform" Value="scale(1.1)"/>
+    </Style>
+    <Style Selector="Slider.timelineScale /template/ Thumb:pressed /template/ Border#Grip">
+      <Setter Property="Background" Value="#B7E5D9"/>
+    </Style>
     <Style Selector="Slider.comparison">
       <Setter Property="Cursor" Value="SizeWestEast"/>
       <Setter Property="Template">

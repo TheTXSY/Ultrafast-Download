@@ -98,6 +98,8 @@ pub(super) fn extract(doc: &Document, push: Emit<'_>) {
             {
                 "VideoObject" => Some(AssetKind::Video),
                 "AudioObject" | "MusicRecording" => Some(AssetKind::Audio),
+                "ImageObject" | "Photograph" => Some(AssetKind::Image),
+                "DataDownload" | "DigitalDocument" | "3DModel" => Some(AssetKind::File),
                 _ => None,
             }
         });

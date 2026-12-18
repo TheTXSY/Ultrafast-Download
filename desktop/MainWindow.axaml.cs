@@ -43,7 +43,8 @@ public partial class MainWindow : Window
     private readonly Button[] queueTabs = new Button[3];
     private Button? inspectButton, selectedButton;
     private Control? dashboard, collectPage;
-    private Control? clipPanel;
+    private IFocusEditor? editor;
+    private long nextVisit;
     private bool resolving, crawling;
     private readonly DispatcherTimer meter = new() { Interval = TimeSpan.FromMilliseconds(240) };
     private int depth = 2, pages = 24;
@@ -131,7 +132,6 @@ public partial class MainWindow : Window
                 BeginMoveDrag(e);
         };
         Dismiss.Click += (_, _) => DismissNotice();
-        CancelSetup.Click += (_, _) => Do(() => core.Call("cancel-media-install"));
         ShowQueue.Click += (_, _) =>
         {
             queueFilter = "all";
@@ -155,6 +155,7 @@ public partial class MainWindow : Window
             if (closing)
                 return;
             closing = true;
+            ReleaseClip();
             Motion.SetReduced(true);
             meter.Stop();
             CloseLivePage();
@@ -215,6 +216,7 @@ public partial class MainWindow : Window
         SelectionTray.Margin = new Thickness(inset, CompactHeight ? 6 : 8);
         LiveHost.Margin = new Thickness(inset, 2, inset, 12);
         Notice.Margin = new Thickness(inset, 0, inset, 6);
+        SetupHost.Margin = Notice.Margin;
         PageHost.Margin = new Thickness(inset, 6 + extra, inset, shortWindow ? 6 : small ? 12 : 18);
         batchText.Height = CompactHeight ? Math.Clamp(Bounds.Height - 300, 120, 180)
             : Math.Clamp(Bounds.Height - (windowWidth - 2 * inset >= 900 ? 460 : 520), 136, 360);
@@ -259,7 +261,6 @@ public partial class MainWindow : Window
         siteUrl.PlaceholderText = T("站点入口链接");
         heroStatus.Text = T("准备就绪");
         ShowQueue.Content = T("查看队列");
-        CancelSetup.Content = T("取消安装");
         SetGlyph(Dismiss, "close", T("关闭"));
         ToolTip.SetTip(Dismiss, T("关闭提示 (Esc)"));
         EngineLabel.Text = T("正在连接");
@@ -285,78 +286,17 @@ public partial class MainWindow : Window
                 PutJob(record);
         ready = true;
         accepted = init["accepted"]?.GetValue<bool>() == true;
+        policyText = Str(init, "policy");
+        policyVersion = Str(init, "version");
+        policyHash = Str(init, "policyHash");
+        policyChanged = init["policyChanged"]?.GetValue<bool>() == true;
         ShowStatus();
         if (accepted)
             Navigate(0, false);
         else
-            ShowPolicy(Str(init, "policy"), Str(init, "version"));
+            ShowPolicy();
         if (init["warnings"] is JsonArray w && w.Count > 0)
             Alert(w[0]?.ToString() ?? T("部分任务无法读取"));
-    }
-    private void ShowPolicy(string policy, string version)
-    {
-        var sections = Stack(15, SectionTitle(T("使用政策 v{0}", version), "shield"));
-        int number = 0;
-        foreach (var line in policy.Split('\n').Select(s => s.Trim()).Where(s => s.Length > 0 && !s.StartsWith('#')))
-        {
-            if (line.StartsWith("**") && line.IndexOf("**", 2, StringComparison.Ordinal) is var end && end > 2)
-            {
-                var index = Text((++number).ToString("00"), 14, Teal, true);
-                index.VerticalAlignment = VerticalAlignment.Top;
-                index.Margin = new Thickness(0, 1, 0, 0);
-                var body = Text(T(line[(end + 2)..].Trim()), 14, Muted);
-                body.LineHeight = 22;
-                sections.Children.Add(Columns("Auto,*", index, Stack(3, Text(T(line[2..end].TrimEnd('。')), 15, Ink, true), body)));
-            }
-            else
-            {
-                var paragraph = Text(T(line), 15);
-                paragraph.LineHeight = 24;
-                sections.Children.Add(paragraph);
-            }
-        }
-        var automatic = new CheckBox
-        {
-            Content = Text(AutoSupportLabel, 14, Muted), IsChecked = false, Classes = { "surface" },
-            IsVisible = Capability("installable") && !Capability("portable_resolver")
-        };
-        Avalonia.Automation.AutomationProperties.SetName(automatic, AutoSupportLabel);
-        var agree = BusyButton(T("我同意，开始使用"), T("正在打开…"), async () =>
-        {
-            PageHost.IsEnabled = false;
-            try
-            {
-                await core.Call("accept", new { version });
-                accepted = true;
-                if (automatic.IsVisible && (automatic.IsChecked == true) != (settings?["auto_site_support"]?.GetValue<bool>() == true))
-                    await Save(new { auto_site_support = automatic.IsChecked == true });
-                ShowStatus();
-                Navigate(0, false);
-            }
-            finally { PageHost.IsEnabled = ready; }
-        }, "primary");
-        var languages = LanguageChooser(Language, async code =>
-        {
-            PageHost.IsEnabled = false;
-            try
-            {
-                await core.Call("language", new { interface_language = code });
-                settings!["interface_language"] = code;
-                SetLanguage(code);
-                RefreshLanguage();
-                network = new NetworkDashboard();
-                SetNotice(false, animate: false);
-                ShowStatus();
-                ShowPolicy(policy, version);
-            }
-            finally { PageHost.IsEnabled = ready; }
-        });
-        agree.HorizontalAlignment = HorizontalAlignment.Right;
-        var policyView = Stack(16, Header(T("欢迎使用 UFD"), T("使用前，请阅读本机下载与素材处理的使用政策。")),
-            Card(Stack(19, languages, Divider(), sections, Divider(), automatic, agree), 24));
-        policyView.MaxWidth = 900;
-        Scroll.Offset = default;
-        PageHost.Content = policyView;
     }
     private void Navigate(int next, bool animate = true)
     {
@@ -531,6 +471,7 @@ public partial class MainWindow : Window
             foreach (int i in chosen.Where(i => (uint)i < (uint)oldAssets.Count))
                 previous.TryAdd(MaterialIdentity(oldAssets[i]), visualFormats.GetValueOrDefault(i));
         ReleaseClip();
+        viewingBasket = false;
         discovery = result;
         source = url;
         category = "all";
@@ -557,14 +498,9 @@ public partial class MainWindow : Window
     }
     private void ReleaseClip()
     {
-        if (clipPanel == null)
-            return;
-        clipPanel = null;
-        clipSlot?.Children.Clear();
-        if (clipSlot != null)
-            clipSlot.IsVisible = false;
-        ResetPreview();
-        Do(async () => { await core.Call("release_preview"); });
+        var previous = editor;
+        editor = null;
+        previous?.Dispose();
     }
     private void Alert(string message, bool error = true, bool queue = false)
     {
@@ -572,7 +508,6 @@ public partial class MainWindow : Window
             return;
         NoticeText.Text = EngineMessage(message);
         ShowQueue.IsVisible = queue;
-        CancelSetup.IsVisible = false;
         Notice.Background = Brush.Parse(error ? "#F7EAE0" : "#E2EFEB");
         NoticeIcon.Content = Icon(error ? "alert" : "check", error ? Brush.Parse("#895631") : Teal, 18);
         SetNotice(true);

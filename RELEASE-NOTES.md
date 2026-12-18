@@ -1,1 +1,15 @@
-Fixed known issues that could occur during box selection.
+# UFD 0.6.0 · In Focus
+
+Clip a video, crop a picture, or take a passage from a document. Collect selections in the basket and save them together.
+
+- **In Focus** adds a zoomable filmstrip, waveform, loop preview, frame stepping, caption search, and multiple selections. Export MP4 video, MP3 audio, a PNG still, a GIF, or retimed SRT subtitles.
+- **Images and documents** open from the asset list, local imports and completed downloads. Crop pictures, static SVG shapes, font specimens and, on Windows, PDF pages. Search and extract plain text or select embedded images in supported Office documents, OpenDocument files, EPUB, CBZ and ZIP.
+- **Design files and web formats** include embedded images in Krita, OpenRaster, Sketch and KMZ files. Windows can unpack WOFF and WOFF2 fonts in memory. AVIF and HEIC can fall back to an existing FFmpeg installation when the system decoder is unavailable.
+- **Component setup** shows download speed, elapsed time, extraction progress and file checks while you use other pages.
+- **Usage policy v4** opens with five key points. Read or copy the full text in English, French or Simplified Chinese, jump to regional terms, or revisit it in Settings. Previous versions require fresh acceptance before downloads resume.
+- **Basket** keeps selections from different pages together until you quit. Name files, choose subfolders, and queue the items you want.
+- **Asset discovery** groups related media, covers, captions, and files. Search the results or locate an item on the live page. Selecting one video clip in the Windows picker opens the editor directly.
+- **Transfers** adjust concurrency one request at a time. A stalled range can give up unfinished work. After a temporary disconnect, UFD can retry and look for a matching refreshed link on the source page.
+- **Selective fetching** uses compatible MP4 indexes and timed HLS or DASH segments where possible. Some clips still require the full input. Integrity checks and the selected HyperShield policy apply before delivery.
+
+The live in-app webpage uses WebView2 on Windows. Audio and video previews and encoding use optional FFmpeg tools. The picture and document editor accepts sources up to 32 MiB. PDF pages are rendered as images. Office text extraction does not reproduce the original layout. Access restrictions and unsupported formats can limit what the editor offers.

@@ -25,6 +25,8 @@ def main():
     parser.add_argument("--stream-video", type=Path, help="fragmented H.264 MP4 for the embedded HLS fixture")
     parser.add_argument("--node", default="node")
     parser.add_argument("--languages", action="store_true", help="exercise both translations and language persistence")
+    parser.add_argument("--install-processing", action="store_true",
+                        help="Windows x64 only: download the pinned FFmpeg package into the disposable test store")
     args = parser.parse_args()
     if args.rtx_components and args.preview_tools:
         parser.error("--rtx-components already includes the preview tools")
@@ -252,6 +254,13 @@ def main():
         inspector = cli.with_name("ufd-inspect.exe")
         if cli.suffix == ".exe" and inspector.is_file():
             shutil.copy2(inspector, output / inspector.name)
+        if args.install_processing:
+            from fixture_policy import accept_fixture_policy
+            accept_fixture_policy([str(cli), "--data-dir", str(root / "data")])
+            subprocess.run([args.dotnet, str(output / "Ufd.Desktop.Headless.dll"), "--data-dir",
+                            str(root / "data"), "--check-install"], check=True, timeout=300)
+            assert not any((root / "data/staging").iterdir())
+            return
         with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
@@ -271,9 +280,18 @@ def main():
                         assert (root / "data" / "Downloads" / "Nested live stream.mp4").read_bytes() == fragmented
                     return
                 if args.languages:
+                    declined = root / "declined"
+                    subprocess.run([args.dotnet, str(output / "Ufd.Desktop.Headless.dll"), "--data-dir",
+                                    str(declined), "--check-policy-decline"], check=True, timeout=55)
+                    assert not (declined / "consent.json").exists(), "Declining created a consent receipt"
+                    receipt = root / "data" / "consent.json"
+                    receipt.parent.mkdir(parents=True, exist_ok=True)
+                    receipt.write_text(json.dumps({"version": "3", "sha256": "a" * 64, "accepted_at": 1}))
                     localized = [*command, "--check-languages"]
                     subprocess.run(localized, check=True, timeout=85)
+                    accepted = receipt.read_bytes()
                     subprocess.run([*localized, "--check-language-restart"], check=True, timeout=30)
+                    assert accepted == receipt.read_bytes(), "Reading settings changed the policy receipt"
                     assert (root / "data" / "Downloads" / "theme.wav").read_bytes() == wave
                     return
                 if args.video:

@@ -15,6 +15,9 @@ use tokio_util::sync::CancellationToken;
 use ufd_core::*;
 use url::Url;
 
+#[path = "focus.rs"]
+mod focus;
+
 struct Entry {
     path: PathBuf,
     request: Option<DownloadRequest>,
@@ -26,10 +29,11 @@ struct Session {
     jobs: Mutex<HashMap<String, Entry>>,
     shutdown: CancellationToken,
     bridge: tokio::sync::Mutex<Option<BrowserBridge>>,
+    focus: Mutex<focus::FocusSession>,
     preview: tokio::sync::Mutex<Option<(String, Arc<MediaPreview>)>>,
     job_preview: tokio::sync::Mutex<Option<(String, MediaPreview, Option<MediaPreview>)>>,
     audition: Mutex<Option<CancellationToken>>,
-    media_install: Mutex<Option<CancellationToken>>,
+    media_install: Mutex<Option<(Option<u64>, CancellationToken)>>,
 }
 
 fn send(packet: Value) {
@@ -44,6 +48,13 @@ fn arg<T: DeserializeOwned>(packet: &Value, name: &str) -> Result<T> {
 }
 fn flag(packet: &Value, name: &str) -> bool {
     packet[name].as_bool().unwrap_or(false)
+}
+fn referring_page(p: &Value) -> Result<Option<Url>> {
+    let Some(origin) = p["page"].as_str().filter(|s| !s.trim().is_empty()) else {
+        return Ok(None);
+    };
+    let page = Url::parse(origin)?;
+    Ok(matches!(page.scheme(), "http" | "https").then_some(page))
 }
 fn progress() -> ProgressHandler {
     let last = Mutex::new(None::<(Phase, Instant)>);
@@ -115,6 +126,7 @@ pub async fn serve(store: Store) -> Result<()> {
         jobs: Mutex::new(jobs),
         shutdown: CancellationToken::new(),
         bridge: Default::default(),
+        focus: Default::default(),
         preview: Default::default(),
         job_preview: Default::default(),
         audition: Default::default(),
@@ -141,9 +153,12 @@ pub async fn serve(store: Store) -> Result<()> {
         };
         let id = p["id"].as_u64();
         if p["op"] == "init" {
+            let settings = store.settings()?;
+            let accepted = store.accepted();
             send(
-                json!({"id":id,"value":{"accepted":store.accepted(),"policy":POLICY,"version":POLICY_VERSION,
-                "settings":store.settings()?, "scannerSupport":scanner_support(), "mediaSupport":media_support(&store), "folder":store.output_directory()?, "root":store.root(), "warnings":warnings,
+                json!({"id":id,"value":{"accepted":accepted,"policy":settings.interface_language.usage_policy(),"version":POLICY_VERSION,
+                "policyHash":policy_digest(), "policyChanged":!accepted && store.root().join("consent.json").is_file(),
+                "settings":settings, "scannerSupport":scanner_support(), "mediaSupport":media_support(&store), "folder":store.output_directory()?, "root":store.root(), "warnings":warnings,
                 "jobs":visible_jobs}}),
             );
             continue;
@@ -178,6 +193,10 @@ impl Session {
         let op = p["op"].as_str().context("missing operation")?;
         let store = self.engine.store();
         if op == "accept" {
+            ensure!(
+                p["policyHash"].as_str() == Some(policy_digest()),
+                "使用政策已更新，请重新打开 UFD 后确认。"
+            );
             store.accept(&arg::<String>(p, "version")?)?;
             return Ok(Value::Null);
         }
@@ -186,7 +205,7 @@ impl Session {
                 settings.interface_language = arg(p, "interface_language")?;
                 Ok(())
             })?;
-            return Ok(json!(settings.interface_language));
+            return Ok(json!({"policy":settings.interface_language.usage_policy()}));
         }
         store.require_consent()?;
         let private = flag(p, "local");
@@ -298,13 +317,21 @@ impl Session {
                     Some(v) => serde_json::from_value(v.clone())?,
                     None => ufd_core::MediaPack::Resolver,
                 };
+                let run = p["run"].as_u64();
                 let token = self.shutdown.child_token();
                 {
                     let mut slot = self.media_install.lock().unwrap();
                     ensure!(slot.is_none(), "媒体支持正在安装");
-                    *slot = Some(token.clone());
+                    *slot = Some((run, token.clone()));
                 }
-                let result=self.engine.install_media_pack(pack,&token,&|label,done,total|send(json!({"event":"media-install","value":{"label":label,"done":done,"total":total}}))).await;
+                let result = self
+                    .engine
+                    .install_media_pack_with_progress(pack, &token, &|label, done, total, step| {
+                        send(json!({"event":"media-install","value":{
+                            "run":run,"label":label,"done":done,"total":total,"step":step
+                        }}))
+                    })
+                    .await;
                 self.media_install.lock().unwrap().take();
                 if result.is_err() && token.is_cancelled() {
                     anyhow::bail!("安装已取消");
@@ -313,7 +340,9 @@ impl Session {
                 Ok(json!(media_support(store)))
             }
             "cancel-media-install" => {
-                if let Some(token) = self.media_install.lock().unwrap().as_ref() {
+                if let Some((run, token)) = self.media_install.lock().unwrap().as_ref()
+                    && *run == p["run"].as_u64()
+                {
                     token.cancel();
                 }
                 Ok(Value::Null)
@@ -408,22 +437,87 @@ impl Session {
                     "请先识别网页并选择素材"
                 );
                 let action: MediaAction = arg(p, "action")?;
+                let mut engine = self.engine.clone();
+                if matches!(action, MediaAction::Excerpt { .. }) {
+                    ensure!(
+                        asset.sha256.is_some()
+                            && matches!(asset.kind, AssetKind::Image | AssetKind::File),
+                        "请重新载入素材后选择内容"
+                    );
+                    engine =
+                        engine.with_focus_document(self.focus.lock().unwrap().document.clone());
+                }
+                ensure!(
+                    asset.url.scheme() == "file"
+                        || !asset
+                            .companion_audio
+                            .as_ref()
+                            .is_some_and(|u| u.scheme() == "file"),
+                    "远程素材不能引用本地文件"
+                );
+                let mut manifest = asset.kind == AssetKind::Playlist;
                 let (source, action, digest) = match (asset.companion_audio, action) {
                     (Some(audio), MediaAction::Original) => {
                         (asset.url, MediaAction::Merge { audio }, asset.sha256)
                     }
-                    (Some(audio), action @ (MediaAction::Audio | MediaAction::OriginalAudio)) => {
+                    (
+                        Some(audio),
+                        MediaAction::Focus {
+                            start,
+                            end,
+                            format: FocusFormat::Video,
+                            ..
+                        },
+                    ) => (
+                        asset.url,
+                        MediaAction::Focus {
+                            start,
+                            end,
+                            format: FocusFormat::Video,
+                            companion: Some(audio),
+                        },
+                        asset.sha256,
+                    ),
+                    (
+                        Some(audio),
+                        action @ (MediaAction::Audio
+                        | MediaAction::OriginalAudio
+                        | MediaAction::Focus {
+                            format: FocusFormat::Audio,
+                            ..
+                        }),
+                    ) => {
+                        manifest = false; // Infer the companion format from its own URL.
                         (audio, action, None)
                     }
                     (_, action) => (asset.url, action, asset.sha256),
                 };
                 let mut dest = destination_for(store, &source, &asset.title, &action)?;
-                let manifest = asset.kind == AssetKind::Playlist;
                 if manifest && action == MediaAction::Original {
                     dest.set_extension("mp4");
                 }
+                if let Some(name) = p["basename"].as_str().filter(|s| !s.is_empty()) {
+                    ensure!(
+                        name == safe_filename(name) && name.chars().count() <= 110,
+                        "文件名含有无效字符或过长"
+                    );
+                    let ext = dest.extension().and_then(|s| s.to_str()).unwrap_or("");
+                    let label = if ext.is_empty() {
+                        name.to_owned()
+                    } else {
+                        format!("{name}.{ext}")
+                    };
+                    ensure!(safe_filename(&label) == label, "文件名含有无效字符或过长");
+                    dest.set_file_name(label);
+                }
+                if let Some(folder) = p["collection"].as_str().filter(|s| !s.is_empty()) {
+                    dest = store.collection_destination(&dest, folder)?;
+                }
                 let settings = store.settings()?;
                 let mut req = DownloadRequest::new(source, dest.clone());
+                if matches!(req.source.scheme(), "http" | "https") {
+                    req.referring_page = referring_page(p)?.filter(|page| *page != req.source);
+                }
                 req.manifest = manifest;
                 req.media = action;
                 req.performance = settings.performance;
@@ -483,7 +577,7 @@ impl Session {
                     json!({"event":"job","value":{"id":id,"path":req.destination,"phase":"queued","received":0,"total":asset.bytes}}),
                 );
                 send(json!({"id":reply.take(), "value":{"queued":id}}));
-                let result = self.engine.download(req, token, progress()).await;
+                let result = engine.download(req, token, progress()).await;
                 self.finish(&id, result)
             }
             "resume" => {
@@ -542,6 +636,7 @@ impl Session {
                 ensure!(!store.desktop_job_hidden(&id)?, "任务已从列表移除");
                 Ok(json!(self.engine.verify_open(&id, &self.shutdown).await?))
             }
+            op if op.starts_with("focus-") => self.focus_request(p, op, private).await,
             "preview-job" => {
                 let id: String = arg(p, "task")?;
                 let start: f64 = arg(p, "start")?;

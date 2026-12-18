@@ -469,6 +469,65 @@ fn distribution_notices_and_policy_version_match() {
         ufd_core::POLICY.lines().next().unwrap(),
         format!("# UFD 使用政策 v{}", ufd_core::POLICY_VERSION)
     );
+    use ufd_core::InterfaceLanguage::{Chinese, English, French};
+    for language in [Chinese, English, French] {
+        let text = language.usage_policy();
+        let summary = language.policy_summary();
+        assert!(text.starts_with(summary));
+        assert!(
+            summary
+                .lines()
+                .next()
+                .unwrap()
+                .ends_with(&format!(" v{}", ufd_core::POLICY_VERSION))
+        );
+        assert_eq!(
+            summary
+                .lines()
+                .filter(|line| line.starts_with("**"))
+                .count(),
+            5
+        );
+        assert!(!summary.contains("### "));
+        let headings: Vec<_> = text
+            .lines()
+            .filter(|line| line.starts_with("### "))
+            .collect();
+        assert_eq!(headings.len(), 15);
+        for (index, line) in headings.iter().enumerate() {
+            assert!(line.starts_with(&format!("### {:02}. ", index + 1)));
+        }
+    }
+}
+
+#[test]
+fn policy_receipt_is_bound_to_the_current_texts_in_all_languages() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let store = Store::open(root.path())?;
+    let path = root.path().join("consent.json");
+    store.accept(ufd_core::POLICY_VERSION)?;
+    let receipt: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+    assert_eq!(receipt["sha256"], ufd_core::policy_digest());
+    assert!(receipt["accepted_at"].as_u64().unwrap() > 0);
+    store.update_settings(|settings| {
+        settings.interface_language = ufd_core::InterfaceLanguage::French;
+        Ok(())
+    })?;
+    assert!(store.accepted());
+    for (field, value) in [
+        ("version", serde_json::json!("3")),
+        ("sha256", serde_json::json!("0".repeat(64))),
+        ("accepted_at", serde_json::json!(0)),
+    ] {
+        let mut invalid = receipt.clone();
+        invalid[field] = value;
+        let bytes = serde_json::to_vec(&invalid)?;
+        std::fs::write(&path, &bytes)?;
+        assert!(store.require_consent().is_err());
+        assert!(store.accept("3").is_err());
+        assert_eq!(std::fs::read(&path)?, bytes);
+    }
+    Ok(())
 }
 
 #[tokio::test]
@@ -489,6 +548,7 @@ async fn whole_download_policy_and_scope() -> Result<()> {
     assert!(store.accept("0").is_err());
     assert!(store.accept("1").is_err());
     assert!(store.accept("2").is_err());
+    assert!(store.accept("3").is_err());
     assert!(!store.accepted());
     store.accept(ufd_core::POLICY_VERSION)?;
     assert!(

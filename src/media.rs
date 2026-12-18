@@ -1,8 +1,8 @@
 use crate::{
-    DownloadRequest, MediaAction, Performance, Store,
+    DownloadRequest, FocusFormat, MediaAction, Performance, Store,
     cancel::operation,
     components::{capture, executable, quiet},
-    net::{Http, Traffic, checked, decoded_body, send},
+    net::{DOCUMENT_ENCODINGS, Http, Traffic, checked, decoded_body, retry_read, send},
     security::command,
     storage::ensure_regular_file,
 };
@@ -22,19 +22,35 @@ use tokio_util::sync::CancellationToken;
 mod nvidia;
 use url::Url;
 
+mod captions;
+mod focus;
 mod segments;
+mod window;
+pub use captions::Caption;
+pub(crate) use captions::read_sidecar;
+pub(crate) use window::Window;
 
 const MAX_SEGMENTS: usize = 12_000;
 const MANIFEST_LIMIT: usize = 2 * 1024 * 1024;
 pub(crate) const OPENING_FRAME_UNAVAILABLE: &str =
     "开头的数据暂时无法生成预览，可在下载完成后从队列预览";
-const MEDIA_FORMATS: &str =
-    "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,mpegts,mpeg,mp3,aac,flac,ogg,wav,avi,m4v";
+// Self-contained demuxers only. Playlists are resolved by the network layer.
+const MEDIA_FORMATS: &str = concat!(
+    "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,mpegts,mpeg,mp3,aac,flac,ogg,wav,avi,m4v,",
+    "asf,flv,aiff,au,caf,amr,ape,tta,wv,mpc,mpc8,ac3,eac3,dts,dsf,oma,tak,voc,",
+    "rm,mxf,dv,ivf,nut,yuv4mpegpipe,mpegvideo,h264,hevc"
+);
 
 #[derive(Clone, serde::Serialize)]
 struct Segment {
     url: Url,
     range: Option<(u64, u64)>,
+    // Keep the legacy segment checkpoint identity for whole-track transfers.
+    #[serde(skip)]
+    time: Option<(f64, f64)>,
+    // Only a DASH timeline initialization carries the origin for its track.
+    #[serde(skip)]
+    dash_origin: Option<f64>,
 }
 
 pub(crate) fn is_manifest(url: &Url) -> bool {
@@ -48,12 +64,27 @@ pub(crate) async fn collect_manifest(
     path: &Path,
     cancel: &CancellationToken,
     mut progress: impl FnMut(u64, Option<u64>) + Send,
-) -> Result<Vec<PathBuf>> {
+) -> Result<(Vec<PathBuf>, Window)> {
     ensure!(
         request.expected_sha256.is_none(),
         "a manifest contains several files; verify the final media separately"
     );
-    let tracks = manifest_tracks(http, request, false, cancel).await?;
+    let selection = match request.media {
+        MediaAction::OriginalAudio
+        | MediaAction::Audio
+        | MediaAction::Clip { audio: true, .. }
+        | MediaAction::Focus {
+            format: FocusFormat::Audio,
+            ..
+        } => TrackSelection::Audio,
+        MediaAction::Focus {
+            format: FocusFormat::Gif | FocusFormat::Frame,
+            ..
+        } => TrackSelection::Opening,
+        _ => TrackSelection::All,
+    };
+    let mut tracks = manifest_tracks(http, request, selection, cancel).await?;
+    let window = window::select(&mut tracks, &request.media)?;
     let mut bytes = 0_u64;
     let mut paths = Vec::new();
     if request.performance == Performance::UltraFast && tracks.len() == 2 {
@@ -102,7 +133,7 @@ pub(crate) async fn collect_manifest(
         return match (video, audio) {
             (Ok((video, v)), Ok((audio, a))) => {
                 progress(v + a, Some(v + a));
-                Ok(vec![video, audio])
+                Ok((vec![video, audio], window))
             }
             (Err(_), Err(audio)) if first_failure.load(Ordering::Relaxed) == 2 => Err(audio),
             (Err(error), _) | (_, Err(error)) => Err(error),
@@ -126,20 +157,27 @@ pub(crate) async fn collect_manifest(
         paths.push(track);
     }
     progress(bytes, Some(bytes));
-    Ok(paths)
+    Ok((paths, window))
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum TrackSelection {
+    All,
+    Audio,
+    Opening,
 }
 
 async fn manifest_tracks(
     http: &Http,
     request: &DownloadRequest,
-    video_only: bool,
+    selection: TrackSelection,
     cancel: &CancellationToken,
 ) -> Result<Vec<Vec<Segment>>> {
     let (base, text) = manifest_text(http, &request.source, request.allow_private, cancel).await?;
     let tracks = if text.trim_start().starts_with("#EXTM3U") {
-        hls(http, base, text, request, video_only, cancel).await?
+        hls(http, base, text, request, selection, cancel).await?
     } else {
-        dash(&base, &text, request.performance.connections())?
+        dash(&base, &text, request.performance.connections(), selection)?
     };
     let count = tracks.iter().map(Vec::len).sum::<usize>();
     ensure!(
@@ -155,7 +193,7 @@ pub(crate) async fn preview_manifest(
     path: &Path,
     cancel: &CancellationToken,
 ) -> Result<()> {
-    let mut track = manifest_tracks(http, request, true, cancel)
+    let mut track = manifest_tracks(http, request, TrackSelection::Opening, cancel)
         .await?
         .into_iter()
         .next()
@@ -179,6 +217,7 @@ pub(crate) async fn mux_manifest(
     store: &Store,
     inputs: Vec<crate::security::InputGuard>,
     path: &Path,
+    window: Window,
     cancel: &CancellationToken,
 ) -> Result<()> {
     let mut paths = Vec::with_capacity(inputs.len());
@@ -199,7 +238,9 @@ pub(crate) async fn mux_manifest(
         tokio::fs::rename(track, path).await?;
         return Ok(());
     }
-    if crate::native_mp4::try_mux(&paths, path, false, cancel).await? {
+    if window.dash_origins.is_none()
+        && crate::native_mp4::try_mux(&paths, path, false, cancel).await?
+    {
         for input in &inputs {
             input.check()?;
         }
@@ -209,8 +250,25 @@ pub(crate) async fn mux_manifest(
         .await
         .context("这种流媒体封装需要在设置中启用「转码与剪辑」")?;
     let mut args = media_args();
-    for input in &paths {
+    // Separate DASH cuts can start in different fragments. Keep their original
+    // decode clocks until both tracks have been mapped onto the same interval.
+    if window.dash_origins.is_some() {
+        ensure!(paths.len() == 2, "missing DASH track");
+        args.push("-copyts".into());
+    }
+    for (i, input) in paths.iter().enumerate() {
+        if let Some(origins) = window.dash_origins
+            && origins[i] != 0.
+        {
+            args.extend(["-itsoffset".into(), format!("{:.9}", -origins[i]).into()]);
+        }
         add_input(&mut args, input);
+    }
+    if window.dash_origins.is_some() {
+        args.extend([
+            "-output_ts_offset".into(),
+            format!("{:.9}", -window.offset).into(),
+        ]);
     }
     if paths.len() == 2 {
         push(&mut args, ["-map", "0:v:0", "-map", "1:a:0"]);
@@ -229,14 +287,22 @@ pub(crate) async fn mux_manifest(
 
 pub(crate) async fn process_local(
     store: &Store,
-    input: &Path,
-    audio: Option<&Path>,
+    guard: &crate::security::InputGuard,
+    audio: Option<(&Path, f64)>,
     output: &Path,
     action: &MediaAction,
     progress: &mut (dyn FnMut(f64, Option<u64>) + Send),
     cancel: &CancellationToken,
 ) -> Result<()> {
+    if let MediaAction::Excerpt { part, selection } = action {
+        return crate::asset_focus::export(store, guard, output, *part, *selection, cancel).await;
+    }
+    let input = guard.path();
     ensure_regular_file(input)?;
+    if let Some((start, end, format)) = action.selection() {
+        return focus::export(store, input, audio, output, (start, end, format), cancel).await;
+    }
+    let audio = audio.map(|(path, _)| path);
     if let MediaAction::NvidiaVsr {
         size,
         mode,
@@ -296,62 +362,8 @@ pub(crate) async fn process_local(
                 "mp3",
             ],
         ),
-        MediaAction::Clip { start, end, audio } => {
-            ensure!(
-                start.is_finite()
-                    && end.is_finite()
-                    && *start >= 0.0
-                    && start < end
-                    && *end <= 24.0 * 3600.0,
-                "invalid clip start/end time"
-            );
-            args.extend([
-                "-ss".into(),
-                format!("{start:.3}").into(),
-                "-t".into(),
-                format!("{:.3}", end - start).into(),
-            ]);
-            if *audio {
-                push(
-                    &mut args,
-                    [
-                        "-map",
-                        "0:a:0",
-                        "-c:a",
-                        "libmp3lame",
-                        "-q:a",
-                        "2",
-                        "-f",
-                        "mp3",
-                    ],
-                );
-            } else {
-                push(
-                    &mut args,
-                    [
-                        "-map",
-                        "0:v:0",
-                        "-map",
-                        "0:a:0?",
-                        "-c:v",
-                        "libx264",
-                        "-crf",
-                        "19",
-                        "-preset",
-                        "fast",
-                        "-vf",
-                        "scale=trunc(iw/2)*2:trunc(ih/2)*2",
-                        "-pix_fmt",
-                        "yuv420p",
-                        "-c:a",
-                        "aac",
-                        "-movflags",
-                        "+faststart",
-                        "-f",
-                        "mp4",
-                    ],
-                );
-            }
+        MediaAction::Clip { .. } | MediaAction::Focus { .. } | MediaAction::Excerpt { .. } => {
+            unreachable!()
         }
         MediaAction::Merge { .. } => {
             let audio = audio.context("secondary audio is missing")?;
@@ -428,16 +440,20 @@ async fn manifest_text(
     allow_private: bool,
     cancel: &CancellationToken,
 ) -> Result<(Url, String)> {
-    let permit = operation(cancel, http.admit(url, Traffic::Interactive)).await??;
-    let request = http
-        .client(url, allow_private)?
-        .get(url.clone())
-        .header(header::ACCEPT_ENCODING, "gzip, identity");
-    let response = operation(cancel, send(request)).await??;
-    permit.observe(&response);
-    let response = checked(response)?;
-    let base = response.url().clone();
-    let body = operation(cancel, decoded_body(response, MANIFEST_LIMIT)).await??;
+    let (base, body) = retry_read(cancel, || async {
+        let permit = http.admit(url, Traffic::Interactive).await?;
+        let request = http
+            .client(url, allow_private)?
+            .get(url.clone())
+            .header(header::ACCEPT_ENCODING, DOCUMENT_ENCODINGS);
+        let response = send(request).await?;
+        permit.observe(&response);
+        let response = checked(response)?;
+        let base = response.url().clone();
+        let body = decoded_body(response, MANIFEST_LIMIT).await?;
+        Ok((base, body))
+    })
+    .await?;
     let mut text = String::from_utf8(body)?;
     if text.starts_with('\u{feff}') {
         text.drain(..3);
@@ -450,14 +466,19 @@ async fn hls(
     base: Url,
     text: String,
     request: &DownloadRequest,
-    video_only: bool,
+    selection: TrackSelection,
     cancel: &CancellationToken,
 ) -> Result<Vec<Vec<Segment>>> {
     let mut variants = Vec::new();
     let mut audio_groups = Vec::new();
     let mut next_variant = None;
     for line in text.lines().map(str::trim) {
-        if let Some(data) = line.strip_prefix("#EXT-X-STREAM-INF:") {
+        if let Some(data) = line.strip_prefix("#EXT-X-SESSION-KEY:") {
+            ensure!(
+                attribute(data, "METHOD") == Some("NONE"),
+                "encrypted HLS requires an authorized unencrypted export"
+            );
+        } else if let Some(data) = line.strip_prefix("#EXT-X-STREAM-INF:") {
             next_variant = Some((
                 attribute(data, "BANDWIDTH")
                     .and_then(|value| value.parse::<u64>().ok())
@@ -491,19 +512,25 @@ async fn hls(
     } else {
         variants.last().unwrap()
     };
-    let (video_url, video) = manifest_text(http, url, request.allow_private, cancel).await?;
-    let mut tracks = vec![hls_segments(&video_url, &video)?];
-    if !video_only
-        && let Some(group) = group
-        && let Some((_, audio, _)) = audio_groups
+    let audio = group.as_ref().and_then(|group| {
+        audio_groups
             .iter()
             .filter(|(id, _, _)| id == group)
             .max_by_key(|(_, _, default)| *default)
-    {
-        let (audio_url, audio) = manifest_text(http, audio, request.allow_private, cancel).await?;
-        tracks.push(hls_segments(&audio_url, &audio)?);
+            .map(|(_, url, _)| url)
+    });
+    let load = async |url: &Url| {
+        let (base, text) = manifest_text(http, url, request.allow_private, cancel).await?;
+        hls_segments(&base, &text)
+    };
+    match (selection, audio) {
+        (TrackSelection::Audio, Some(audio)) => Ok(vec![load(audio).await?]),
+        (TrackSelection::All, Some(audio)) => {
+            let (video, audio) = tokio::try_join!(load(url), load(audio))?;
+            Ok(vec![video, audio])
+        }
+        _ => Ok(vec![load(url).await?]),
     }
-    Ok(tracks)
 }
 
 fn hls_segments(base: &Url, text: &str) -> Result<Vec<Segment>> {
@@ -514,6 +541,8 @@ fn hls_segments(base: &Url, text: &str) -> Result<Vec<Segment>> {
     );
     let mut segments = Vec::new();
     let mut pending_range = None;
+    let mut clock = Some(0.0);
+    let mut next_duration = None;
     let mut previous = None::<(Url, u64)>;
     for line in text.lines().map(str::trim) {
         if let Some(data) = line
@@ -529,7 +558,20 @@ fn hls_segments(base: &Url, text: &str) -> Result<Vec<Segment>> {
             let range = attribute(data, "BYTERANGE")
                 .map(|range| hls_range(range, Some(0)))
                 .transpose()?;
-            segments.push(Segment { url, range });
+            segments.push(Segment {
+                url,
+                range,
+                dash_origin: None,
+                time: Some((0., 0.)),
+            });
+        } else if let Some(data) = line.strip_prefix("#EXTINF:") {
+            next_duration = data
+                .split(',')
+                .next()
+                .and_then(|s| s.trim().parse::<f64>().ok())
+                .filter(|d| d.is_finite() && *d > 0.);
+        } else if line == "#EXT-X-DISCONTINUITY" || line == "#EXT-X-GAP" {
+            clock = None;
         } else if let Some(data) = line.strip_prefix("#EXT-X-BYTERANGE:") {
             pending_range = Some(data);
         } else if !line.is_empty() && !line.starts_with('#') {
@@ -543,7 +585,16 @@ fn hls_segments(base: &Url, text: &str) -> Result<Vec<Segment>> {
                 .map(|range| hls_range(range, offset))
                 .transpose()?;
             previous = range.and_then(|(_, end)| Some((url.clone(), end.checked_add(1)?)));
-            segments.push(Segment { url, range });
+            let time = clock
+                .zip(next_duration.take())
+                .map(|(start, span)| (start, start + span));
+            clock = time.map(|(_, end)| end);
+            segments.push(Segment {
+                url,
+                range,
+                time,
+                dash_origin: None,
+            });
         }
         ensure!(segments.len() <= MAX_SEGMENTS, "too many HLS segments");
     }
@@ -585,7 +636,12 @@ fn attribute<'a>(input: &'a str, key: &str) -> Option<&'a str> {
     None
 }
 
-fn dash(base: &Url, text: &str, connections: usize) -> Result<Vec<Vec<Segment>>> {
+fn dash(
+    base: &Url,
+    text: &str,
+    connections: usize,
+    selection: TrackSelection,
+) -> Result<Vec<Vec<Segment>>> {
     let doc = roxmltree::Document::parse(text)?;
     let mpd = doc.root_element();
     ensure!(
@@ -635,16 +691,26 @@ fn dash(base: &Url, text: &str, connections: usize) -> Result<Vec<Vec<Segment>>>
         };
         let kind = adaptation
             .attribute("contentType")
+            .or_else(|| representation.attribute("contentType"))
             .or_else(|| representation.attribute("mimeType"))
             .or_else(|| adaptation.attribute("mimeType"))
             .unwrap_or_default();
         if kind.starts_with("audio") && audio.is_none() {
-            audio = Some(dash_track(base, representation, duration)?);
+            audio = Some(representation);
         } else if (kind.starts_with("video") || kind.is_empty()) && video.is_none() {
-            video = Some(dash_track(base, representation, duration)?);
+            video = Some(representation);
         }
     }
-    let tracks = video.into_iter().chain(audio).collect::<Vec<_>>();
+    match selection {
+        TrackSelection::Audio if audio.is_some() => video = None,
+        TrackSelection::Opening if video.is_some() => audio = None,
+        _ => (),
+    }
+    let tracks = video
+        .into_iter()
+        .chain(audio)
+        .map(|track| dash_track(base, track, duration))
+        .collect::<Result<Vec<_>>>()?;
     ensure!(
         !tracks.is_empty(),
         "DASH manifest contains no supported media representation"
@@ -681,6 +747,19 @@ fn dash_track(
     };
     let mut segments = Vec::new();
     if let Some(list) = find("SegmentList") {
+        let span = list
+            .attribute("duration")
+            .and_then(|s| s.parse::<u64>().ok())
+            .filter(|d| *d > 0)
+            .zip(
+                list.attribute("timescale")
+                    .unwrap_or("1")
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|s| *s > 0),
+            )
+            .map(|(d, s)| d as f64 / s as f64);
+        let mut index = 0;
         for segment in list
             .children()
             .filter(|node| node.has_tag_name("Initialization") || node.has_tag_name("SegmentURL"))
@@ -697,6 +776,13 @@ fn dash_track(
             segments.push(Segment {
                 url: url.join(location)?,
                 range,
+                dash_origin: None,
+                time: if segment.has_tag_name("Initialization") {
+                    Some((0., 0.))
+                } else {
+                    index += 1;
+                    span.map(|d| ((index - 1) as f64 * d, index as f64 * d))
+                },
             });
         }
     } else if let Some(template) = find("SegmentTemplate") {
@@ -715,17 +801,28 @@ fn dash_track(
         let id = representation.attribute("id").unwrap_or_default();
         let bandwidth = representation.attribute("bandwidth").unwrap_or_default();
         let timescale = attr("timescale")
-            .and_then(|value| value.parse::<u64>().ok())
+            .map(str::parse::<u64>)
+            .transpose()?
             .unwrap_or(1);
+        ensure!(timescale > 0, "invalid DASH timescale");
         let mut number = attr("startNumber")
-            .and_then(|value| value.parse::<u64>().ok())
+            .map(str::parse::<u64>)
+            .transpose()?
             .unwrap_or(1);
+        let end_number = attr("endNumber").map(str::parse::<u64>).transpose()?;
+        let presentation_offset = attr("presentationTimeOffset")
+            .map(str::parse::<u64>)
+            .transpose()?
+            .unwrap_or(0);
         if let Some(init) = attr("initialization") {
             segments.push(Segment {
                 url: url.join(&expand_template(init, id, bandwidth, number, 0)?)?,
                 range: None,
+                dash_origin: Some(presentation_offset as f64 / timescale as f64),
+                time: Some((0., 0.)),
             });
         }
+        let init_count = segments.len();
         if let Some(timeline) = template
             .children()
             .find(|node| node.has_tag_name("SegmentTimeline"))
@@ -767,6 +864,7 @@ fn dash_track(
                     .map(str::parse::<i64>)
                     .transpose()?
                     .unwrap_or(0);
+                ensure!(repeat >= -1, "invalid DASH repeat count");
                 let count = if repeat >= 0 {
                     repeat as u64 + 1
                 } else {
@@ -775,19 +873,29 @@ fn dash_track(
                         .and_then(|next| next.attribute("t"))
                         .and_then(|value| value.parse::<u64>().ok())
                         .or_else(|| {
-                            duration.map(|duration| (duration * timescale as f64).ceil() as u64)
+                            duration.and_then(|seconds| {
+                                presentation_offset
+                                    .checked_add((seconds * timescale as f64).ceil() as u64)
+                            })
                         })
                         .context("unbounded DASH timeline")?;
                     end.saturating_sub(time).div_ceil(step)
                 };
                 ensure!(
-                    count <= (MAX_SEGMENTS - segments.len()) as u64,
+                    count > 0 && count <= (MAX_SEGMENTS - segments.len()) as u64,
                     "DASH has too many segments"
                 );
                 for _ in 0..count {
                     segments.push(Segment {
                         url: url.join(&expand_template(media, id, bandwidth, number, time)?)?,
                         range: None,
+                        dash_origin: None,
+                        time: time.checked_sub(presentation_offset).map(|t| {
+                            (
+                                t as f64 / timescale as f64,
+                                (t as f64 + step as f64) / timescale as f64,
+                            )
+                        }),
                     });
                     time = time.checked_add(step).context("DASH timeline overflow")?;
                     number = number.checked_add(1).context("DASH numbering overflow")?;
@@ -798,14 +906,21 @@ fn dash_track(
                 .context("DASH requires a timeline or duration")?
                 .parse::<u64>()?;
             ensure!(step > 0, "empty DASH segment");
-            let duration = duration.context("DASH presentation duration is missing")?;
-            let count = (duration * timescale as f64 / step as f64).ceil() as u64;
+            let count = if let Some(end) = end_number {
+                end.checked_sub(number)
+                    .and_then(|n| n.checked_add(1))
+                    .context("invalid DASH end number")?
+            } else {
+                let seconds = duration.context("DASH presentation duration is missing")?;
+                (seconds * timescale as f64 / step as f64).ceil() as u64
+            };
             ensure!(
                 count <= (MAX_SEGMENTS - segments.len()) as u64,
                 "DASH has too many segments"
             );
             for index in 0..count {
                 segments.push(Segment {
+                    dash_origin: None,
                     url: url.join(&expand_template(
                         media,
                         id,
@@ -816,11 +931,24 @@ fn dash_track(
                         index.checked_mul(step).context("DASH duration overflow")?,
                     )?)?,
                     range: None,
+                    time: Some((
+                        index as f64 * step as f64 / timescale as f64,
+                        (index + 1) as f64 * step as f64 / timescale as f64,
+                    )),
                 });
             }
         }
+        ensure!(
+            segments.len() > init_count,
+            "DASH template contains no media"
+        );
     } else if url != *base {
-        segments.push(Segment { url, range: None });
+        segments.push(Segment {
+            url,
+            range: None,
+            dash_origin: None,
+            time: None,
+        });
     }
     ensure!(
         !segments.is_empty() && segments.len() <= MAX_SEGMENTS,
@@ -907,9 +1035,20 @@ pub fn destination_for(
     title: &str,
     action: &MediaAction,
 ) -> Result<PathBuf> {
-    let mut filename = PathBuf::from(crate::safe_filename(title));
-    if let MediaAction::Clip { start, end, .. } = action {
-        let stem = filename.file_stem().unwrap_or_default().to_string_lossy();
+    let title = if source.path_segments().and_then(|mut s| s.next_back()) == Some(title) {
+        crate::discovery::decoded_filename(title)
+    } else {
+        title.into()
+    };
+    let clean = crate::safe_filename(&title);
+    let filename = Path::new(&clean);
+    let output_ext = action.extension().or_else(|| default_extension(source));
+    let inferred = if output_ext.is_none() && filename.extension().is_none() {
+        crate::discovery::suggested_extension(source.path())
+    } else {
+        None
+    };
+    let suffix = if let Some((start, end, _)) = action.selection() {
         let stamp = |seconds: f64| {
             let millis = (seconds * 1000.0).round() as u64;
             format!(
@@ -919,22 +1058,90 @@ pub fn destination_for(
                 millis % 1000
             )
         };
-        filename = PathBuf::from(crate::safe_filename(&format!(
-            "{stem}-{}-{}",
-            stamp(*start),
-            stamp(*end)
-        )));
+        format!("-{}-{}", stamp(start), stamp(end))
+    } else if let MediaAction::Excerpt { part, selection } = action {
+        let mut suffix = format!("-focus-{:02}", u64::from(*part) + 1);
+        if let crate::Excerpt::Text { page, .. } = selection
+            && *page > 0
+        {
+            suffix.push_str(&format!("-{:02}", u64::from(*page) + 1));
+        }
+        suffix
     } else if matches!(action, MediaAction::Merge { .. }) {
-        let stem = filename.file_stem().unwrap_or_default().to_string_lossy();
-        filename = PathBuf::from(crate::safe_filename(&format!("{stem}-合并")));
+        "-合并".to_owned()
     } else if matches!(action, MediaAction::NvidiaVsr { .. }) {
-        let stem = filename.file_stem().unwrap_or_default().to_string_lossy();
-        filename = PathBuf::from(crate::safe_filename(&format!("{stem}-NVIDIA超分")));
+        "-NVIDIA超分".to_owned()
+    } else {
+        String::new()
+    };
+    if output_ext.is_none() && inferred.is_none() && clean.len() <= 255 {
+        return Ok(store.output_directory()?.join(clean));
     }
-    if let Some(extension) = action.extension().or_else(|| default_extension(source)) {
-        filename.set_extension(extension);
+    let original_ext = filename.extension().and_then(|s| s.to_str());
+    let extension = output_ext.or(inferred.as_deref()).or(original_ext);
+    let stem = filename
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(&clean);
+    let name = output_name(stem, &suffix, extension);
+    Ok(store.output_directory()?.join(name))
+}
+
+// Reserve space for both timestamps and the extension. Trimming the finished
+// string can silently give several cuts the same name or lose the file type.
+fn output_name(stem: &str, suffix: &str, extension: Option<&str>) -> String {
+    let mut tail = suffix.to_owned();
+    if let Some(ext) = extension.filter(|e| !e.is_empty() && e.len() <= 64) {
+        tail.push('.');
+        tail.push_str(ext);
     }
-    Ok(store.output_directory()?.join(filename))
+    let mut stem: String = stem.chars().take(150 - tail.chars().count()).collect();
+    while stem.len() + tail.len() > 255 {
+        stem.pop();
+    }
+    crate::safe_filename(&format!("{stem}{tail}"))
+}
+
+#[cfg(test)]
+#[test]
+fn titled_assets_and_multiple_long_cuts_keep_their_extensions() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    let asset = |path: &str, title: &str, action: MediaAction| {
+        destination_for(
+            &store,
+            &Url::parse(&format!("https://example.org/{path}"))?,
+            title,
+            &action,
+        )
+    };
+    for (path, title, expected) in [
+        ("movie.MP4?x=7", "片段", "片段.mp4"),
+        ("a.jpeg", "海报", "海报.jpeg"),
+        ("app.exe", "Setup", "Setup"),
+        ("poster.jpg", "poster.jpg", "poster.jpg"),
+        ("preview.webp", "poster.png", "poster.png"),
+        ("a.mp4", "film.mp4", "film.mp4"),
+    ] {
+        assert!(asset(path, title, MediaAction::Original)?.ends_with(expected));
+    }
+    let clip = |end| {
+        asset(
+            "film.mp4",
+            &"演示".repeat(130),
+            MediaAction::Clip {
+                start: 1.,
+                end,
+                audio: false,
+            },
+        )
+    };
+    let one = clip(12.)?;
+    let two = clip(14.)?;
+    assert_ne!(one, two);
+    let file = one.file_name().unwrap().to_str().unwrap();
+    assert!(file.len() <= 255 && file.ends_with("-0m01s000-0m12s000.mp4"));
+    Ok(())
 }
 
 /// Local preview data is discarded when the last preview handle is dropped.
@@ -946,6 +1153,11 @@ pub struct MediaPreview {
     _directory: Option<tempfile::TempDir>,
     pub duration: f64,
     pub partial: bool,
+    pub fps: Option<f64>,
+    pub has_video: bool,
+    pub has_audio: bool,
+    pub has_captions: bool,
+    pub(crate) window: Window,
 }
 
 // Two permits preserve side-by-side comparisons while bounding concurrent
@@ -974,21 +1186,42 @@ impl MediaPreview {
                 "-format_whitelist",
                 MEDIA_FORMATS,
                 "-show_entries",
-                "format=duration",
+                "format=duration,start_time:stream=codec_type,avg_frame_rate:stream_disposition=attached_pic",
                 "-of",
-                "default=nw=1:nk=1",
+                "json",
             ])
             .arg(input.path());
         let output =
-            tokio::time::timeout(Duration::from_secs(15), capture(&mut process, 4096)).await??;
+            tokio::time::timeout(Duration::from_secs(15), capture(&mut process, 128 * 1024))
+                .await??;
         input.check()?;
         crate::security::check_policy(&store, scan_policy)?;
         ensure!(
             output.status.success(),
             "FFprobe did not recognize this media file"
         );
-        let duration = std::str::from_utf8(&output.stdout)?.trim().parse::<f64>();
-        let duration = if partial { 0.0 } else { duration? };
+        let data: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+        let streams = data["streams"]
+            .as_array()
+            .context("missing stream metadata")?;
+        let video = streams
+            .iter()
+            .find(|s| s["codec_type"] == "video" && s["disposition"]["attached_pic"] != 1);
+        let has_audio = streams.iter().any(|s| s["codec_type"] == "audio");
+        let has_captions = streams.iter().any(|s| s["codec_type"] == "subtitle");
+        let fps = video
+            .and_then(|s| s["avg_frame_rate"].as_str())
+            .and_then(|r| r.split_once('/'))
+            .and_then(|(n, d)| Some(n.parse::<f64>().ok()? / d.parse::<f64>().ok()?))
+            .filter(|n| (0.1..=480.).contains(n));
+        let duration = if partial {
+            0.
+        } else {
+            data["format"]["duration"]
+                .as_str()
+                .context("media has no known duration")?
+                .parse::<f64>()?
+        };
         ensure!(
             duration.is_finite() && (partial || duration > 0.0),
             "media has no known duration"
@@ -1000,6 +1233,11 @@ impl MediaPreview {
             input,
             duration,
             partial,
+            fps,
+            has_audio,
+            has_video: video.is_some(),
+            has_captions,
+            window: Window::default(),
         })
     }
 
@@ -1120,6 +1358,44 @@ mod tests {
     }
 
     #[test]
+    fn dash_selects_only_requested_tracks_and_resolves_finite_templates() -> Result<()> {
+        let base = Url::parse("https://example.com/v/main.mpd")?;
+        let xml = r#"<MPD mediaPresentationDuration="PT4S"><Period>
+          <AdaptationSet contentType="video"><Representation id="v">
+            <SegmentTemplate timescale="10" presentationTimeOffset="500" media="v-$Time$.m4s">
+              <SegmentTimeline><S t="500" d="10" r="-1"/></SegmentTimeline>
+            </SegmentTemplate>
+          </Representation></AdaptationSet>
+          <AdaptationSet contentType="audio"><Representation id="a">
+            <SegmentTemplate media="a-$Number%03d$.m4s" duration="2" startNumber="7" endNumber="8"/>
+          </Representation></AdaptationSet>
+        </Period></MPD>"#;
+        let tracks = dash(&base, xml, 8, TrackSelection::All)?;
+        assert_eq!(tracks.len(), 2);
+        assert_eq!(tracks[0].len(), 4);
+        assert_eq!(tracks[0][3].url.path(), "/v/v-530.m4s");
+        let audio = dash(
+            &base,
+            &xml.replace(" mediaPresentationDuration=\"PT4S\"", ""),
+            8,
+            TrackSelection::Audio,
+        )?;
+        assert_eq!(audio.len(), 1);
+        assert_eq!(audio[0].len(), 2);
+        assert_eq!(audio[0][1].url.path(), "/v/a-008.m4s");
+        assert_eq!(dash(&base, xml, 8, TrackSelection::Opening)?.len(), 1);
+        for invalid in [
+            xml.replace("timescale=\"10\"", "timescale=\"0\""),
+            xml.replace("endNumber=\"8\"", "endNumber=\"5\""),
+            xml.replace("r=\"-1\"", "r=\"-2\""),
+            xml.replace("<Period>", "<Period><ContentProtection/>"),
+        ] {
+            assert!(dash(&base, &invalid, 8, TrackSelection::All).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn malformed_manifest_corpus() -> Result<()> {
         let base = Url::parse("https://example.com/manifest")?;
         let mut state = 42_u64;
@@ -1136,7 +1412,7 @@ mod tests {
                 "<MPD><Period><AdaptationSet contentType='video'><Representation><SegmentList><SegmentURL media='file.mp4' mediaRange='{input}'/></SegmentList></Representation></AdaptationSet></Period></MPD>"
             );
             let _ = hls_segments(&base, &playlist);
-            let _ = dash(&base, &mpd, 8);
+            let _ = dash(&base, &mpd, 8, TrackSelection::All);
             let _ = expand_template(&input, "v", "8", 0, 0);
         }
         Ok(())

@@ -133,7 +133,8 @@ impl Permit {
             .get(RETRY_AFTER)
             .and_then(|v| v.to_str().ok());
         if response.status() != StatusCode::TOO_MANY_REQUESTS
-            && (response.status() != StatusCode::SERVICE_UNAVAILABLE || explicit.is_none())
+            && (explicit.is_none()
+                || !matches!(response.status().as_u16(), 408 | 500 | 502 | 503 | 504))
         {
             return None;
         }

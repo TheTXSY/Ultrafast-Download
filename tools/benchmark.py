@@ -17,6 +17,7 @@ import time
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("exe", type=pathlib.Path)
+    parser.add_argument("--baseline", type=pathlib.Path, help="alternate both executables on the same server")
     parser.add_argument("--mib", type=int, default=32)
     parser.add_argument("--response-kib", type=int, default=5200,
                         help="limit each response to this many KiB/s (0 is unlimited)")
@@ -99,31 +100,42 @@ def main():
         thread.start()
         base = f"http://127.0.0.1:{server.server_address[1]}"
         folder = pathlib.Path(folder)
-        cmd = [str(exe), "--data-dir", str(folder / "data"), "--quiet"]
-        accept_fixture_policy(cmd)
+        binaries = [("current", exe)]
+        if args.baseline:
+            binaries.insert(0, ("baseline", args.baseline.resolve(strict=True)))
+        commands = {label: [str(binary), "--data-dir", str(folder / label), "--quiet"]
+                    for label, binary in binaries}
+        for cmd in commands.values():
+            accept_fixture_policy(cmd)
         results = []
         for repeat in range(args.repeats):
             for route, mode in [("single", "ultra-fast"), ("ranges", "lite"), ("ranges", "balanced"), ("ranges", "ultra-fast")]:
                 if args.origin not in ("both", route) or (args.mode and args.mode != mode):
                     continue
-                target = folder / f"{route}-{mode}-{repeat}.bin"
-                with lock:
-                    peak = active
-                start = time.monotonic()
-                process = subprocess.run(
-                    [*cmd, "get", f"{base}/{route}/{mode}", "--allow-private", "--mode", mode,
-                     "--sha256", digest, "--output", str(target)],
-                    capture_output=True, encoding="utf-8", errors="replace", timeout=180)
-                elapsed = time.monotonic() - start
-                if process.returncode != 0:
-                    raise RuntimeError(process.stdout + process.stderr)
-                with target.open("rb") as finished:
-                    assert hashlib.file_digest(finished, "sha256").hexdigest() == digest
-                with lock:
-                    observed = peak
-                results.append({"transport": route, "mode": mode, "run": repeat + 1, "mib": args.mib,
-                                "elapsed_seconds": round(elapsed, 3), "mib_per_second": round(args.mib / elapsed, 2),
-                                "peak_http_responses": observed})
+                for label in (list(commands) if repeat % 2 == 0 else reversed(commands)):
+                    cmd = commands[label]
+                    target = folder / f"{label}-{route}-{mode}-{repeat}.bin"
+                    with lock:
+                        peak = active
+                    start = time.monotonic()
+                    process = subprocess.run(
+                        [*cmd, "get", f"{base}/{route}/{mode}", "--allow-private", "--mode", mode,
+                         "--sha256", digest, "--output", str(target)],
+                        capture_output=True, encoding="utf-8", errors="replace", timeout=180)
+                    elapsed = time.monotonic() - start
+                    if process.returncode != 0:
+                        raise RuntimeError(process.stdout + process.stderr)
+                    record = json.loads(process.stdout)[0]
+                    assert record["phase"] == "complete" and record["sha256"] == digest
+                    with target.open("rb") as finished:
+                        assert hashlib.file_digest(finished, "sha256").hexdigest() == digest
+                    with lock:
+                        observed = peak
+                    results.append({"binary": label, "transport": route, "mode": mode, "run": repeat + 1, "mib": args.mib,
+                                    "elapsed_seconds": round(elapsed, 3), "mib_per_second": round(args.mib / elapsed, 2),
+                                    "elapsed_ms": record.get("elapsed_ms", {}),
+                                    "peak_http_responses": observed})
+                    target.unlink()
         print(json.dumps({"fixture": "loopback, wall time through safe publish", "response_kib": args.response_kib,
                           "shared_kib": args.shared_kib, "results": results}, indent=2))
         server.shutdown()

@@ -1,4 +1,4 @@
-use super::tuning::{Sample, UltraTuning};
+use super::tuning::{LaneTuning, Meter, Sample};
 use std::{
     collections::{BTreeMap, HashMap},
     sync::{Arc, Mutex, Weak},
@@ -43,8 +43,7 @@ impl OriginJob {
         let mut origin = self.origin.lock().unwrap();
         origin.jobs.get_mut(&self.id).unwrap().seen = restored;
         if origin.jobs.len() == 1 && origin.held == 0 {
-            origin.measured_at = now;
-            origin.measured_bytes = origin.bytes;
+            origin.meter = Meter::new(now, origin.bytes);
         }
     }
 
@@ -78,6 +77,16 @@ impl OriginJob {
 
     pub(super) fn rate_limited(&self, now: Instant) {
         self.origin.lock().unwrap().rate_limited(now);
+    }
+
+    pub(super) fn excess(&self) -> usize {
+        let origin = self.origin.lock().unwrap();
+        let excess = origin.held.saturating_sub(origin.budget);
+        if excess == 0 {
+            return 0;
+        }
+        let held = origin.jobs[&self.id].held;
+        excess.min(held.saturating_sub(origin.share(self.id)))
     }
 
     pub(super) fn confirmed(&self) -> Option<Sample> {
@@ -123,37 +132,28 @@ struct Origin {
     jobs: BTreeMap<u64, Job>,
     next_id: u64,
     maximum: usize,
-    initial: usize,
     budget: usize,
     held: usize,
     bytes: u64,
-    measured_bytes: u64,
-    measured_at: Instant,
-    tuning: UltraTuning,
+    meter: Meter,
+    tuning: LaneTuning,
     shared: bool,
-    reference: f64,
-    low_windows: u8,
-    down_probe: Option<f64>,
     cooldown_until: Instant,
 }
 
 impl Origin {
     fn new(initial: usize, maximum: usize, warm: Option<Sample>, now: Instant) -> Self {
+        let tuning = LaneTuning::new(now, warm);
         Self {
             jobs: BTreeMap::new(),
             next_id: 0,
             maximum,
-            initial,
-            budget: initial,
+            budget: tuning.initial(initial),
             held: 0,
             bytes: 0,
-            measured_bytes: 0,
-            measured_at: now,
-            tuning: UltraTuning::new(now, warm),
+            meter: Meter::new(now, 0),
+            tuning,
             shared: false,
-            reference: 0.0,
-            low_windows: 0,
-            down_probe: None,
             cooldown_until: now,
         }
     }
@@ -172,13 +172,29 @@ impl Origin {
 
     fn reset_shared(&mut self, now: Instant) {
         if self.shared {
-            self.reference = 0.0;
-            self.low_windows = 0;
-            self.down_probe = None;
-            self.tuning = UltraTuning::new(now.max(self.cooldown_until), None);
-            self.measured_at = now;
-            self.measured_bytes = self.bytes;
+            self.tuning = LaneTuning::new(now.max(self.cooldown_until), None);
+            self.meter = Meter::new(now, self.bytes);
         }
+    }
+
+    fn share(&self, id: u64) -> usize {
+        if self.jobs.len() == 1 {
+            return self.budget.min(self.jobs[&id].demand);
+        }
+        let mut available = self.budget;
+        let mut share = 0;
+        for level in 1..=self.budget {
+            for (other, job) in &self.jobs {
+                if job.demand >= level {
+                    share += usize::from(*other == id);
+                    available -= 1;
+                    if available == 0 {
+                        return share;
+                    }
+                }
+            }
+        }
+        share
     }
 
     fn take(&mut self, id: u64) -> bool {
@@ -186,23 +202,9 @@ impl Origin {
         if job.demand <= job.held {
             return false;
         }
-        let cap = self.budget.max(self.jobs.len()).min(self.maximum);
         // Let a newly queued job start while older leases drain into their new shares.
-        if self.held < cap {
-            let mut available = cap;
-            let mut share = 0;
-            'fill: for level in 1..=cap {
-                for (other, job) in &self.jobs {
-                    if job.demand >= level {
-                        share += usize::from(*other == id);
-                        available -= 1;
-                        if available == 0 {
-                            break 'fill;
-                        }
-                    }
-                }
-            }
-            if job.held >= share {
+        if self.held < self.budget {
+            if job.held >= self.share(id) {
                 return false;
             }
         } else if !self.shared || job.held != 0 || self.held >= self.maximum {
@@ -218,67 +220,37 @@ impl Origin {
         job.receiving = receiving.min(job.held);
         self.bytes += bytes.saturating_sub(job.seen);
         job.seen = job.seen.max(bytes);
-        let elapsed = now.duration_since(self.measured_at);
-        if elapsed < self.tuning.window(self.budget) {
-            return;
-        }
-        let rate = (self.bytes - self.measured_bytes) as f64 / elapsed.as_secs_f64();
-        self.measured_bytes = self.bytes;
-        self.measured_at = now;
         let demand: usize = self.jobs.values().map(|job| job.demand).sum();
         let receiving: usize = self
             .jobs
             .values()
             .map(|job| job.receiving.min(job.held))
             .sum();
-        if now < self.cooldown_until
-            || self.held != self.budget
-            || receiving != self.budget
-            || demand <= self.budget
-        {
+        let ready = now >= self.cooldown_until
+            && self.held == self.budget
+            && receiving == self.budget
+            && demand > self.budget;
+        let Some(rate) =
+            self.meter
+                .measure(now, self.bytes, self.tuning.window(self.budget), ready)
+        else {
             return;
-        }
-        if self.shared && self.observe_decrease(rate, now) {
-            return;
-        }
-        self.budget = self
+        };
+        let floor = self.jobs.len().clamp(1, self.maximum);
+        let next = self
             .tuning
-            .sample(self.budget, self.maximum, rate, now)
-            .max(self.jobs.len().min(self.maximum));
-    }
-
-    fn observe_decrease(&mut self, rate: f64, now: Instant) -> bool {
-        let floor = self.jobs.len().max(1).min(self.maximum);
-        if let Some(baseline) = self.down_probe {
-            if rate < baseline * 0.92 {
-                self.budget = (self.budget + 1).min(self.maximum);
-            } else if self.budget > floor {
-                self.budget -= 1;
-                return true;
-            }
-            self.reset_shared(now);
-            self.reference = baseline;
-            self.cooldown_until = now + Duration::from_secs(3);
-            return true;
-        }
-        if rate > 0.0 && rate < self.reference * 0.72 && self.budget > floor {
-            self.low_windows += 1;
-            if self.low_windows >= 2 {
-                self.down_probe = Some(rate);
-                self.budget -= 1;
-            }
-            return true;
-        }
-        self.low_windows = 0;
-        self.reference = self.reference.max(rate);
-        false
+            .sample(self.budget, floor, self.maximum, rate, now);
+        self.meter.settling = next < self.budget;
+        self.budget = next;
     }
 
     fn rate_limited(&mut self, now: Instant) {
-        self.budget = self
-            .initial
-            .min(self.budget)
-            .max(self.jobs.len().min(self.maximum));
+        if now >= self.cooldown_until {
+            self.budget = self
+                .budget
+                .saturating_sub(1)
+                .max(self.jobs.len().clamp(1, self.maximum));
+        }
         self.cooldown_until = now + Duration::from_secs(8);
         self.reset_shared(now);
         self.tuning.rate_limited(now);
@@ -324,6 +296,8 @@ mod tests {
         let new = b.try_lane().unwrap();
         assert!(b.try_lane().is_none());
         assert!(a.try_lane().is_none());
+        assert_eq!(a.excess(), 1);
+        assert_eq!(b.excess(), 0);
         drop((old, new));
         assert!(b.try_lane().is_some());
     }
@@ -362,13 +336,16 @@ mod tests {
         tick(&mut origin, 8000, 8000, 2);
         assert_eq!(origin.budget, 7, "one origin-wide increase");
         assert!(origin.take(a));
-        origin.reference = 8000.0;
-        assert!(origin.observe_decrease(4000.0, now));
-        assert!(origin.observe_decrease(3900.0, now));
+        origin.observe(a, 9000, 4, now + Duration::from_secs(3));
+        origin.observe(a, 13000, 4, now + Duration::from_secs(4));
         assert_eq!(origin.budget, 6);
-        assert!(origin.observe_decrease(3900.0, now));
+        origin.jobs.get_mut(&a).unwrap().held -= 1;
+        origin.held -= 1;
+        origin.observe(a, 17200, 3, now + Duration::from_secs(5));
         assert_eq!(origin.budget, 5);
-        assert!(origin.observe_decrease(2700.0, now));
+        origin.jobs.get_mut(&b).unwrap().held -= 1;
+        origin.held -= 1;
+        origin.observe(a, 19900, 3, now + Duration::from_secs(6));
         assert_eq!(
             origin.budget, 6,
             "restore a lane if the downward probe lost throughput"

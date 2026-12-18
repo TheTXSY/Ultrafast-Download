@@ -14,6 +14,7 @@ namespace Ufd.Desktop;
 public partial class MainWindow
 {
     private LiveWebControl? liveWeb;
+    private (Uri Page, Uri Target)? locate;
     private Uri? liveMaterialSource;
     private JsonNode? seededDiscovery;
     private Dictionary<string, int> seededMaterials = new(StringComparer.Ordinal);
@@ -23,6 +24,13 @@ public partial class MainWindow
         Uri.TryCreate(address, UriKind.Absolute, out var uri) &&
         uri.Scheme is "http" or "https" && uri.UserInfo.Length == 0 ? uri : null;
 
+    private async Task LocateLive(Uri pageAddress, Uri asset)
+    {
+        locate = (pageAddress, asset);
+        try { await OpenLivePage(pageAddress); }
+        catch { locate = null; throw; }
+    }
+
     private async Task OpenLivePage(Uri address)
     {
         if (!OperatingSystem.IsWindows())
@@ -31,9 +39,9 @@ public partial class MainWindow
         bool samePage = address.Equals(WebAddress(browser.Web?.Source));
         try
         {
+            SetLiveVisible(true);
             if (samePage && browser.PickerReady)
                 await SeedLivePicker(browser);
-            SetLiveVisible(true);
             if (!samePage)
                 await browser.NavigateAsync(address);
         }
@@ -129,6 +137,7 @@ public partial class MainWindow
 
     private void CloseLivePage()
     {
+        locate = null;
         SetLiveVisible(false);
         PositionChanged -= LiveParentMoved;
         liveWeb?.CloseBrowser();
@@ -161,6 +170,13 @@ public partial class MainWindow
         {
             seededDiscovery = result;
             seededMaterials = indexed;
+            if (locate is { } point && point.Page.Equals(WebAddress(browser.Web?.Source)))
+            {
+                locate = null;
+                var located = await browser.PickerAsync($"locate({JsonSerializer.Serialize(point.Target.AbsoluteUri)})");
+                if (located?.GetValue<bool>() != true && browser == liveWeb)
+                    Alert(T("页面当前没有显示这项素材，仍可从列表下载。"), false);
+            }
         }
     }
 
@@ -221,8 +237,17 @@ public partial class MainWindow
                 && Str(entry, "kind") is "original-audio" or "clip")
                 visualFormats[i] = Str(entry, "kind");
         visualMode = false;
-        clipSlot?.Children.Clear();
+        ReleaseClip();
+        viewingBasket = false;
         Navigate(1, false);
+        if (chosen.Count > 0)
+        {
+            int first = chosen.Min();
+            if (chosen.Count == 1 && unmatched == 0 && visualFormats.GetValueOrDefault(first) == "clip")
+                OpenClip(current[first]!, first);
+            else
+                FocusRow(first);
+        }
         if (unmatched > 0)
             Alert(T("有 {0} 项框选素材没有可用的下载地址。", unmatched));
     }

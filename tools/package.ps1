@@ -53,7 +53,7 @@ try {
             throw 'Packaged worker differs from the pinned inspection worker'
         }
     }
-    $documents = @('README.md', 'RELEASE-NOTES.md', 'LICENSE', 'USAGE-POLICY.md')
+    $documents = @('README.md', 'RELEASE-NOTES.md', 'LICENSE', 'USAGE-POLICY.md', 'USAGE-POLICY.en.md', 'USAGE-POLICY.fr.md')
     foreach ($name in $documents) { Copy-Item -LiteralPath $name -Destination $package -Force }
     $extension = Join-Path $package 'browser-extension'
     New-Item -ItemType Directory -Path $extension -Force | Out-Null
