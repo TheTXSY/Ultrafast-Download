@@ -35,6 +35,9 @@ jobs:
           ref: ${{ inputs.candidate && github.sha || format('refs/tags/{0}', inputs.tag) }}
           path: release-src
           persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
+        with:
+          global-json-file: global.json
       - name: Verify source and tools
         working-directory: release-src
         run: |

@@ -138,7 +138,7 @@ cargo clippy --locked --all-features --all-targets -- -D warnings
 cargo check --locked --no-default-features --all-targets
 ```
 
-On Windows x64 with the .NET 10 SDK, build the portable archive and its checksums from the repository root.
+Use the exact .NET SDK version in [global.json](../global.json) for desktop builds. The SDK selects the ILLink package recorded in the NuGet lock file. Update both together. On Windows x64, build the portable archive and its checksums from the repository root.
 
 ```powershell
 dotnet restore desktop/Ufd.Desktop.csproj --locked-mode -r win-x64 -p:SelfContained=true
