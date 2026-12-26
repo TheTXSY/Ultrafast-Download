@@ -85,7 +85,14 @@ pub(crate) async fn resolve(
     );
     let origin = url.origin();
     let client = scoped_client(allow_private, move |target| target.origin() == origin)?;
-    let response = checked(send(client.get(url.clone())).await?)?;
+    let response = checked(
+        send(
+            client
+                .get(url.clone())
+                .timeout(std::time::Duration::from_secs(12)),
+        )
+        .await?,
+    )?;
     let final_url = response.url().clone();
     ensure!(
         final_url.origin() == url.origin(),
@@ -105,15 +112,41 @@ pub(crate) async fn resolve(
         result.assets.len() <= 128,
         "plugin returned too many assets"
     );
-    result.assets.retain(|asset| {
-        validate_url(&asset.url, allow_private).is_ok()
-            && asset.url.origin() == final_url.origin()
-            && asset.url.as_str().len() <= 8192
-            && asset.companion_audio.as_ref().is_none_or(|audio| {
-                validate_url(audio, allow_private).is_ok()
-                    && audio.origin() == final_url.origin()
-                    && audio.as_str().len() <= 8192
-            })
+    let allowed = |url: &Url| {
+        url.origin() == final_url.origin()
+            && validate_url(url, allow_private).is_ok()
+            && crate::discovery::extensions::allowed(&final_url, url.as_str()).is_some()
+            && crate::discovery::official_page_handoff(url).is_none()
+    };
+    let mut seen = std::collections::HashSet::new();
+    result.title = result
+        .title
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(180)
+        .collect();
+    result.note = result
+        .note
+        .map(|s| s.chars().filter(|c| !c.is_control()).take(512).collect());
+    result.assets.retain_mut(|asset| {
+        asset.url.set_fragment(None);
+        if let Some(audio) = &mut asset.companion_audio {
+            audio.set_fragment(None);
+        }
+        asset.title = crate::safe_filename(&asset.title);
+        if let Some(ctx) = &mut asset.context {
+            ctx.detail = ctx
+                .detail
+                .take()
+                .map(|s| s.chars().filter(|c| !c.is_control()).take(160).collect());
+        }
+        allowed(&asset.url)
+            && asset.companion_audio.as_ref().is_none_or(allowed)
+            && asset
+                .sha256
+                .as_ref()
+                .is_none_or(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()))
+            && seen.insert((asset.url.clone(), asset.companion_audio.clone()))
     });
     Ok(result)
 }

@@ -13,6 +13,7 @@ pub(super) struct Tracker {
     pub(super) total: Option<u64>,
     samples: VecDeque<(Instant, u64)>,
     handler: ProgressHandler,
+    pub(super) insights: std::sync::Arc<std::sync::Mutex<Option<crate::TransferInsights>>>,
 }
 
 impl Tracker {
@@ -25,6 +26,7 @@ impl Tracker {
             total: None,
             samples: VecDeque::new(),
             handler,
+            insights: Default::default(),
         }
     }
 
@@ -71,6 +73,7 @@ impl Tracker {
         self.phase_since = now;
         self.phase = phase;
         record.phase = phase;
+        record.insights = *self.insights.lock().unwrap();
         record.received = self.received;
         record.total = self.total;
         record.detail = detail.to_owned();
@@ -99,6 +102,7 @@ impl Tracker {
     ) {
         (self.handler)(Progress {
             id: self.id.clone(),
+            insights: *self.insights.lock().unwrap(),
             phase: self.phase,
             received: self.received,
             total: self.total,

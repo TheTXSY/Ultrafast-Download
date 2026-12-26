@@ -484,6 +484,8 @@ public partial class MainWindow : Window
                 previous.TryAdd(MaterialIdentity(oldAssets[i]), visualFormats.GetValueOrDefault(i));
         ReleaseClip();
         viewingBasket = false;
+        if (visual != null || visualCapture != null || WebAddress(url)?.Equals(WebAddress(source)) != true)
+            ResetCollection(result);
         discovery = result;
         source = url;
         category = "all";

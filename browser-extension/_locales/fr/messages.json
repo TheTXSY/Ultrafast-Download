@@ -1,4 +1,6 @@
 {
+  "selectAlbum": {"message":"Même galerie +{0}"},
+  "selectSidecars": {"message":"Sous-titres / affiche +{0}"},
   "uiLocale": {"message":"fr"},
   "extensionName": {"message":"Téléchargement rapide UFD"},
   "extensionDescription": {"message":"Sélectionnez des médias sur la page ou envoyez des liens et des médias à UFD depuis le menu contextuel."},

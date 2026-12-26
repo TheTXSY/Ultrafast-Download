@@ -320,8 +320,27 @@ pub enum Phase {
     Failed,
 }
 
+/// Observations from the most recent HTTP transfer in a job. No addresses,
+/// request headers or signed query strings are recorded here.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+pub struct TransferInsights {
+    pub range_mode: bool,
+    pub whole_fallback: bool,
+    pub warm_start: bool,
+    pub sources: usize,
+    pub resumed_bytes: u64,
+    pub peak_tasks: usize,
+    pub target_bytes: u64,
+    pub handovers: usize,
+    pub limit_events: usize,
+    pub best_rate: u64,
+    pub sampled_tasks: usize,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Progress {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub insights: Option<TransferInsights>,
     pub id: String,
     pub phase: Phase,
     pub received: u64,
@@ -348,6 +367,8 @@ pub struct ArchiveInspection {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct JobRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub insights: Option<TransferInsights>,
     pub id: String,
     pub source_label: String,
     pub destination: PathBuf,

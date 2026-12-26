@@ -1,5 +1,5 @@
 // Chrome runs this function in the active tab's isolated world.
-function collectPageAssets(visual, nativeMedia, target, prioritize) {
+function collectPageAssets(visual, nativeMedia, target, prioritize, attach) {
   const assets = new Map();
   // Keep the picker and Rust discovery suffixes in sync (checked in formats.rs).
   const kinds = {
@@ -44,7 +44,7 @@ function collectPageAssets(visual, nativeMedia, target, prioritize) {
       if (url.search) {
         const keys = new Set(Array.from(url.searchParams.keys(), key => key.toLowerCase()));
         if ((keys.has("code") && keys.has("state")) || ["access_token", "id_token", "refresh_token",
-            "oauth_verifier", "samlresponse"].some(key => keys.has(key))) return null;
+            "oauth_verifier", "samlresponse", "password", "authorization"].some(key => keys.has(key))) return null;
       }
       url.hash = "";
       return url;
@@ -60,7 +60,9 @@ function collectPageAssets(visual, nativeMedia, target, prioritize) {
     if (/^(?:font\/|model\/|application\/(?:pdf|zip|gzip|x-tar|x-7z-compressed|msword|x-subrip|ttml\+xml|epub\+zip|vnd\.(?:ms-|openxmlformats-|oasis\.opendocument|apache\.parquet))|text\/(?:csv|vtt|markdown|tab-separated-values|calendar))/.test(mime)) return "file";
   }
   function add(raw, hint, name, element, mark = true) {
-    if (visual && (!element || !mark)) return false;
+    const sidecar = visual && !mark && attach && (element?.localName === "track" ||
+      (element?.localName === "video" && hint === "image"));
+    if (visual && (!element || !mark && !sidecar)) return false;
     const url = address(raw, element?.baseURI || document.baseURI);
     if (!url) return false;
     const identify = path => Object.keys(kinds).find(kind => kinds[kind].test(path));
@@ -85,6 +87,7 @@ function collectPageAssets(visual, nativeMedia, target, prioritize) {
     if (role) item.context = {role, player, detail: element?.getAttribute?.("srclang")?.slice(0, 32)};
     // Hit testing has a separate rectangle budget. The picker applies the
     // transfer limits only after it knows what the user actually selected.
+    if (sidecar) { if (owner) attach(owner, item); return false; }
     if (visual) return visual(element, item);
     if (element && prioritize) prioritize(element, item);
     if (assets.has(url.href)) return true;
@@ -97,15 +100,70 @@ function collectPageAssets(visual, nativeMedia, target, prioritize) {
     return true;
   }
 
+  const players = [...elements("video, audio", 200)];
+  const playerIds = new Map(players.map((p, i) => [p, i + 1]));
+  const primary = players.find(p => p.localName === "video" &&
+    !p.closest?.("[class*=recommend i], [class*=related i], [class*=episode i], [class*=collection i]"));
   // Only the trusted host sets these in WebView2's isolated world.
-  for (const {host, attribute, kind} of globalThis.ufdSiteRules ?? []) {
-    if (!/^data-[a-z0-9-]{1,43}$/.test(attribute)) continue;
-    for (const element of elements("[" + attribute + "]", 128)) {
-      const hostname = element.ownerDocument.location.hostname;
-      if (host !== "*" && host !== hostname && !hostname.endsWith("." + host)) continue;
-      const value = element.getAttribute(attribute);
-      if (!/[/.]/.test(value || "") || /^[#?]/.test(value)) continue;
-      add(value, kind, element.getAttribute("aria-label") || undefined, element);
+  const packs = globalThis.ufdSiteRules ?? [];
+  if (packs.length) {
+    const data = new Map(), fields = new Map();
+    const matches = (rule, node) => {
+      const hostname = node.ownerDocument.location.hostname;
+      return rule.host === "*" || rule.host === hostname || hostname.endsWith("." + rule.host);
+    };
+    for (const rule of packs) {
+      if (/^data-[a-z0-9-]{1,43}$/.test(rule.attribute)) data.set(rule.attribute, rule);
+      else if (/^(json|meta|link):[a-zA-Z0-9_.:-]{1,64}$/.test(rule.attribute)) fields.set(rule.attribute, rule);
+    }
+    function offer(element, rule, raw) {
+      if (!rule || !matches(rule, element) || typeof raw !== "string" || raw.length > 8192) return;
+      const value = raw.trim();
+      if (!/[/.]/.test(value) || /^[#?]/.test(value) || /[\\{}\x00-\x1f]/.test(value)) return;
+      const url = address(value, element.baseURI);
+      if (!url || Array.from(url.searchParams.keys()).some(k => /^(code|password|authorization)$/i.test(k))) return;
+      add(url.href, rule.kind, element.getAttribute("aria-label") || undefined, element);
+    }
+    if (data.size) {
+      const selector = [...data.keys()].map(key => "[" + key + "]").join(",");
+      for (const element of elements(selector, 1024))
+        for (const attr of element.getAttributeNames())
+          if (data.has(attr)) offer(element, data.get(attr), element.getAttribute(attr));
+    }
+    // Invisible metadata belongs in Live assets, not in the geometric hit test.
+    if (!visual && fields.size) {
+      for (const node of elements("meta[content],link[rel][href]", 512)) {
+        const link = node.localName === "link";
+        const value = link ? node.getAttribute("rel") : node.getAttribute("name") || node.getAttribute("property");
+        if (!value || value.length > 256) continue;
+        for (const k of value.toLowerCase().split(/\s+/))
+          offer(node, fields.get((link ? "link:" : "meta:") + k), node.getAttribute(link ? "href" : "content"));
+      }
+      let budget = 32768, bytes = 1024 * 1024;
+      function scan(node, obj, depth) {
+        if (depth > 48 || !obj || typeof obj !== "object") return;
+        if (["drm","drmInfo","licenseUrl","keySystem","keySystems","keySystemOptions","protection","protectionData","contentProtection","isPrivate","requiresAuth"]
+            .some(k => obj[k] != null && obj[k] !== false)) return;
+        for (const key of Object.keys(obj)) {
+          if (--budget < 0) return;
+          const rule = fields.get("json:" + key);
+          if (rule && Array.isArray(obj[key])) {
+            for (const value of obj[key].slice(0, 64)) offer(node, rule, value);
+          } else offer(node, rule, obj[key]);
+          scan(node, obj[key], depth + 1);
+        }
+      }
+      const attrs = ["data-setup","data-jwplayer","data-sources","data-player-config","data-plyr-config"];
+      const selector = ['script[type^="application/json" i]', 'script[type^="application/ld+json" i]', ...attrs.map(a => "["+a+"]")].join(",");
+      for (const node of elements(selector, 48)) {
+        if (budget <= 0 || bytes <= 0) break;
+        const attr = attrs.find(a => node.hasAttribute(a));
+        if (!attr && !/^application\/(ld\+)?json\s*(;|$)/i.test(node.type)) continue;
+        const text = attr ? node.getAttribute(attr) : node.textContent;
+        if (!text || text.length > 512 * 1024 || text.length > bytes) continue;
+        bytes -= text.length;
+        try { scan(node, JSON.parse(text), 0); } catch { /* not JSON */ }
+      }
     }
   }
   const observed = new Map();
@@ -144,10 +202,6 @@ function collectPageAssets(visual, nativeMedia, target, prioritize) {
     return found;
   }
   const unresolved = new Map();
-  const players = [...elements("video, audio", 200)];
-  const playerIds = new Map(players.map((p, i) => [p, i + 1]));
-  const primary = players.find(p => p.localName === "video" &&
-    !p.closest?.("[class*=recommend i], [class*=related i], [class*=episode i], [class*=collection i]"));
   const counts = new Map();
   for (const element of players) {
     const doc = element.ownerDocument;

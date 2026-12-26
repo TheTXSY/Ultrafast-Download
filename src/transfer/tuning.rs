@@ -37,8 +37,8 @@ impl RouteKey {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Sample {
-    workers: usize,
-    rate: f64,
+    pub(super) workers: usize,
+    pub(super) rate: f64,
 }
 
 struct Entry {
@@ -57,6 +57,12 @@ impl WarmStarts {
             .get(key)
             .filter(|entry| now < entry.expires)?
             .sample
+    }
+
+    pub(super) fn cooling(&self, key: &RouteKey, now: Instant) -> bool {
+        self.entries
+            .get(key)
+            .is_some_and(|e| e.sample.is_none() && now < e.expires)
     }
 
     pub(super) fn remember(&mut self, key: RouteKey, sample: Sample, now: Instant) {

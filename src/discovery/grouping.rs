@@ -28,11 +28,32 @@ fn region(node: &NodeRef<'_>) -> Option<AssetRole> {
     None
 }
 
-pub(super) fn annotate(doc: &Document, base: &Url, assets: &mut [Asset]) {
+pub(super) fn annotate(
+    doc: &Document,
+    base: &Url,
+    assets: &mut [Asset],
+    rules: &[super::SiteRule],
+    page: &Url,
+) {
     if assets.is_empty() {
         return;
     }
     let mut lookup: HashMap<_, _> = assets.iter_mut().map(|a| (a.url.clone(), a)).collect();
+    let host = page.host_str().unwrap_or_default();
+    let player_attrs = rules
+        .iter()
+        .filter(|r| {
+            r.attribute.starts_with("data-")
+                && (r.host == "*"
+                    || r.host == host
+                    || host.strip_suffix(&r.host).is_some_and(|s| s.ends_with('.')))
+                && matches!(
+                    r.kind,
+                    AssetKind::Audio | AssetKind::Video | AssetKind::Playlist
+                )
+        })
+        .map(|r| r.attribute.as_str())
+        .collect::<Vec<_>>();
     let mut players = HashMap::new();
     let mut primary = None;
     for (i, el) in doc
@@ -80,7 +101,15 @@ pub(super) fn annotate(doc: &Document, base: &Url, assets: &mut [Asset]) {
             "data-hls",
             "data-dash",
             "data-manifest",
-        ] {
+            "data-video-url",
+            "data-audio-url",
+            "data-hls-url",
+            "data-dash-url",
+            "data-manifest-url",
+        ]
+        .into_iter()
+        .chain(player_attrs.iter().copied().filter(|_| player.is_some()))
+        {
             let Some(raw) = el.attr(key) else { continue };
             let Some(url) = page_link(base, &raw) else {
                 continue;

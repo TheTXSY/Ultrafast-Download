@@ -13,6 +13,8 @@ pub(super) struct PlayerScripts {
     page: Url,
     base: Url,
     urls: Vec<Url>,
+    video: bool,
+    audio: bool,
 }
 
 impl PlayerScripts {
@@ -21,10 +23,30 @@ impl PlayerScripts {
             base: page.clone(),
             page,
             urls: Vec::new(),
+            video: false,
+            audio: false,
         }
     }
 
+    pub fn needed(&self, assets: &[Asset]) -> bool {
+        !self.urls.is_empty()
+            && (!assets.iter().any(super::primary_media)
+                || self.video
+                    && !assets.iter().filter(|a| super::primary_media(a)).any(|a| {
+                        matches!(a.kind, super::AssetKind::Video | super::AssetKind::Playlist)
+                    })
+                || self.audio
+                    && !assets
+                        .iter()
+                        .filter(|a| super::primary_media(a))
+                        .any(|a| a.kind == super::AssetKind::Audio || a.companion_audio.is_some()))
+    }
+
     pub fn collect(&mut self, doc: &Document, base: &Url) {
+        self.video = doc
+            .select("video,[data-video-id],meta[property='og:video']")
+            .exists();
+        self.audio = doc.select("audio,[data-audio-id]").exists();
         self.base = base.clone();
         let mut choices = Vec::new();
         for node in doc.select("script[src]").nodes().iter().take(96) {
@@ -64,6 +86,9 @@ impl PlayerScripts {
             } else {
                 continue;
             };
+            let named = |key: &str| name.split(['.', '-', '_']).any(|s| s == key);
+            self.video |= named("video") || named("player");
+            self.audio |= named("audio") || named("music");
             if !choices.iter().any(|(_, u)| u == &url) {
                 choices.push((priority, url));
             }

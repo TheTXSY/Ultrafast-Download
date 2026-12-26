@@ -1,0 +1,82 @@
+[
+  {
+    "host": "*",
+    "attribute": "data-video-file-url",
+    "kind": "video"
+  },
+  {
+    "host": "*",
+    "attribute": "data-stream-mp4",
+    "kind": "video"
+  },
+  {
+    "host": "*",
+    "attribute": "json:mp4Url",
+    "kind": "video"
+  },
+  {
+    "host": "*",
+    "attribute": "json:videoFileUrl",
+    "kind": "video"
+  },
+  {
+    "host": "*",
+    "attribute": "data-track-src",
+    "kind": "audio"
+  },
+  {
+    "host": "*",
+    "attribute": "data-podcast-url",
+    "kind": "audio"
+  },
+  {
+    "host": "*",
+    "attribute": "json:audioFileUrl",
+    "kind": "audio"
+  },
+  {
+    "host": "*",
+    "attribute": "json:podcastUrl",
+    "kind": "audio"
+  },
+  {
+    "host": "*",
+    "attribute": "data-hls-manifest",
+    "kind": "playlist"
+  },
+  {
+    "host": "*",
+    "attribute": "data-dash-manifest",
+    "kind": "playlist"
+  },
+  {
+    "host": "*",
+    "attribute": "json:hlsManifestUrl",
+    "kind": "playlist"
+  },
+  {
+    "host": "*",
+    "attribute": "json:dashManifestUrl",
+    "kind": "playlist"
+  },
+  {
+    "host": "*",
+    "attribute": "data-captions-url",
+    "kind": "file"
+  },
+  {
+    "host": "*",
+    "attribute": "data-subtitle-file",
+    "kind": "file"
+  },
+  {
+    "host": "*",
+    "attribute": "json:subtitleUrl",
+    "kind": "file"
+  },
+  {
+    "host": "*",
+    "attribute": "json:captionsUrl",
+    "kind": "file"
+  }
+]

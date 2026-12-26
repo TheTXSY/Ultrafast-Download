@@ -49,6 +49,9 @@ public sealed partial class SmokeApp
                 await ClickButton("Français");
             await ClickButton("我同意，开始使用");
             await ClickButton("插件");
+            await ClickButton("识别扩展");
+            await ClickButton("安装");
+            await Find<Button>("停用");
             await ClickButton("网站适配");
             await ClickButton("安装");
             await Find<Button>("停用");
@@ -213,6 +216,13 @@ public sealed partial class SmokeApp
             """);
         await Find<CheckBox>("original-from-patch");
         Console.WriteLine("PASS installed gallery rule discovered a late extensionless image on a long page.");
+        await Eval("""
+            const nestedPlayer=document.createElement("video");
+            nestedPlayer.setAttribute("data-stream-mp4","/video/rule-from-player.mp4");
+            feedTest.append(nestedPlayer);
+            """);
+        await Find<CheckBox>("rule-from-player.mp4");
+        Console.WriteLine("PASS a signed rule matched the video element itself without interrupting discovery.");
         var snapshot = await ((LiveWebControl)native).ReadMaterialsAsync(true);
         Require(snapshot?["page"]?["assets"]?.AsArray().Count <= 96 &&
             !snapshot.ToJsonString().Contains("callback.pdf"), "Live handoff overflowed or exposed a sign-in return.");
@@ -243,6 +253,48 @@ public sealed partial class SmokeApp
             })()
             """);
         var read = native.GetType().GetMethod("PickerAsync")!;
+        await Eval("""
+            (() => {
+                const track = document.createElement("track");
+                track.id = "test-track"; track.kind = "subtitles"; track.src = "/lesson.vtt";
+                document.getElementById("film").append(track);
+            })()
+            """);
+        await Task.Delay(320);
+        await Drag(item);
+        await ClickElement("group-pick");
+        var linkedTrack = await (Task<JsonNode?>)read.Invoke(native, ["read()"])!;
+        Require(linkedTrack?["selected"]?.AsArray().Count == 2 &&
+            linkedTrack["selected"]!.AsArray().Any(i => linkedTrack["page"]!["assets"]![i!.GetValue<int>()]!["url"]!.ToString().EndsWith("/lesson.vtt")),
+            "The player attachment control did not select exactly the matching caption.");
+        await ClickElement("clear");
+        await Eval("document.getElementById('test-track').remove()");
+        Console.WriteLine("PASS explicit caption selection on an isolated WebView2 player.");
+        var album = (await Eval("""
+            (() => {
+              const el = document.createElement('div');
+              el.id='albumtest'; el.className='gallery';
+              el.style.cssText='position:fixed;left:330px;top:80px;width:160px;height:55px;display:flex';
+              for (let n=0;n<2;n++) {
+                const tile = document.createElement('div');
+                tile.style.cssText='width:70px;height:50px;background:#e0f3ef';
+                tile.setAttribute('data-pswp-src','/album/image-'+n);
+                el.append(tile);
+              }
+              document.body.append(el);
+              return el.firstChild.getBoundingClientRect().toJSON();
+            })()
+            """))!;
+        await Task.Delay(320);
+        await Drag(album);
+        await ClickElement("group-pick");
+        var grouped = await (Task<JsonNode?>)read.Invoke(native, ["read()"])!;
+        Require(grouped?["selected"]?.AsArray().Count == 2 &&
+            grouped["selected"]!.AsArray().All(i => grouped["page"]!["assets"]![i!.GetValue<int>()]!["url"]!.ToString().Contains("/album/image-")),
+            "Group selection reached outside the gallery");
+        await ClickElement("clear");
+        await Eval("document.getElementById('albumtest').remove()");
+        Console.WriteLine("PASS explicit visible gallery grouping with no cross-group additions.");
         // The transfer packet fits 96 assets, but viewport hit testing must
         // still find a file after hundreds of visible download links.
         var lateLink = (await Eval("""

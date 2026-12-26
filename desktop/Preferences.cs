@@ -406,6 +406,9 @@ public partial class MainWindow
         Avalonia.Automation.AutomationProperties.SetLiveSetting(scanNotice, Avalonia.Automation.AutomationLiveSetting.Polite);
         var protectionCard = Card(Stack(14, SectionTitle(T("性能与安全"), "shield"), Divider(),
             Preference(Text(T("传输模式"), 15), SegmentStrip(modes)),
+            Toggle(T("跨会话复用线路数据"), settings?["route_history"]?.GetValue<bool>() == true,
+                v => Do(() => Save(new { route_history = v }))),
+            Text(T("仅记录公开 HTTPS 来源的哈希和性能数据。30 分钟内有效，关闭即清空已保存的数据。"), 12, Muted),
             Preference(Text(T("文件检查"), 15), SegmentStrip(protection)), scanNotice, scannerSection));
         var protectionGroup = Stack(14, protectionCard);
         if (OperatingSystem.IsWindows())

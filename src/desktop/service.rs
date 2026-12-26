@@ -93,7 +93,7 @@ fn job_view(store: &Store, job: &JobRecord, restored: bool) -> Value {
         .filter(|url| official_page_handoff(url).is_some());
     json!({"id":job.id,"path":store.expand_path(&job.destination), "phase":phase,
         "received":job.received,"total":job.total,"detail":job.detail,"webpage":page,
-        "archive_inspection":job.archive_inspection})
+        "insights":job.insights, "elapsed_ms":job.elapsed_ms, "archive_inspection":job.archive_inspection})
 }
 
 pub async fn serve(store: Store) -> Result<()> {
@@ -244,11 +244,19 @@ impl Session {
                 let (page, indices) = discover_rendered_page_indexed(arg(p, "page")?)?;
                 Ok(json!({"page":page,"indices":indices}))
             }
+            "collection-check" => Ok(serde_json::to_value(
+                self.engine.check_collection(&get_url()?).await?,
+            )?),
             "inspect" => {
                 let url = get_url()?;
                 let found = self
                     .engine
-                    .inspect_link_with_formats(&url, private, flag(p, "media"))
+                    .inspect_page(
+                        &url,
+                        private,
+                        flag(p, "media"),
+                        flag(p, "fresh") || flag(p, "media"),
+                    )
                     .await?;
                 Ok(
                     json!({"file":matches!(found, LinkResolution::File(_)), "page":found.into_discovery()}),
@@ -317,6 +325,9 @@ impl Session {
                     if let Some(v) = p.get("security") {
                         s.security = serde_json::from_value(v.clone())?;
                     }
+                    if let Some(v) = p.get("route_history") {
+                        s.route_history = serde_json::from_value(v.clone())?;
+                    }
                     if p.get("reduced_motion").is_some() {
                         s.reduced_motion = flag(p, "reduced_motion");
                     }
@@ -348,6 +359,9 @@ impl Session {
                     }
                     Ok(())
                 })?;
+                if p.get("route_history").is_some() && !s.route_history {
+                    store.clear_route_history()?;
+                }
                 Ok(
                     json!({"settings":s,"scannerSupport":scanner_support(),"folder":store.output_directory()?}),
                 )
@@ -552,7 +566,22 @@ impl Session {
                     ensure!(safe_filename(&label) == label, "文件名含有无效字符或过长");
                     dest.set_file_name(label);
                 }
-                if let Some(folder) = p["collection"].as_str().filter(|s| !s.is_empty()) {
+                let smart = flag(p, "smart");
+                if smart {
+                    let folder = p["collection"]
+                        .as_str()
+                        .context("missing collection name")?;
+                    if let Some(n) = p["ordinal"].as_u64() {
+                        ensure!((1..=99999).contains(&n), "invalid collection number");
+                        let name = format!(
+                            "{n:03} - {}",
+                            dest.file_name().unwrap_or_default().to_string_lossy()
+                        );
+                        ensure!(safe_filename(&name) == name, "文件名含有无效字符或过长");
+                        dest.set_file_name(name);
+                    }
+                    dest = engine.collection_target(&dest, folder, &source)?;
+                } else if let Some(folder) = p["collection"].as_str().filter(|s| !s.is_empty()) {
                     dest = store.collection_destination(&dest, folder)?;
                 }
                 let settings = store.settings()?;
@@ -568,11 +597,15 @@ impl Session {
                 req.allow_private = private;
                 req.allow_peer_upload = access.allow_peer_upload;
                 let token = self.shutdown.child_token();
+                if smart && engine.collection_present(&req, &token).await? {
+                    return Ok(json!({"skipped":true}));
+                }
                 let id = {
                     let mut jobs = self.jobs.lock().unwrap();
                     let mut next = None;
                     for n in 1..=999 {
                         if n > 1 {
+                            ensure!(!smart, "合集存在同名项目，请检查目录或启用编号。");
                             let stem = dest.file_stem().unwrap_or_default().to_string_lossy();
                             let ext = dest
                                 .extension()

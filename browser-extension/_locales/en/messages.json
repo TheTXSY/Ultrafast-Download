@@ -1,4 +1,6 @@
 {
+  "selectAlbum": {"message":"More in gallery +{0}"},
+  "selectSidecars": {"message":"Captions / cover +{0}"},
   "uiLocale": {"message":"en"},
   "extensionName": {"message":"UFD Quick Download"},
   "extensionDescription": {"message":"Select assets on a page or send links and media to UFD from the context menu."},

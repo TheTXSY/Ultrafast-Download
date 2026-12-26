@@ -44,7 +44,15 @@ The integrated live webpage requires Microsoft Edge WebView2 on Windows. On macO
 
 The picker can only offer assets the page makes accessible. Use **Show on page** in a result’s menu to find it again.
 
-## Pick your patches in UFD 0.6.2
+## Beyond Links in UFD 0.7.0
+
+**Missing a file?** Open **Plugins → Discovery**, install a matching pack and search again. Try Developer+ for a GitHub folder, Academic+ for a paper, or Gallery+ for originals. Media+, Cloud+ and Archive+ cover player data, file shares and public archives. All six starter packs install offline.
+
+**Saving a collection?** Choose **Collection** in the asset list, or open the selection menu in a compact window. Name the folder and select the items to keep. UFD preserves supported repository folders and flags missing numbered model shards. Leave numbering off for models. Public HTTPS collections without query parameters can be checked every 15 minutes while you keep the asset view open. New items are reported for review. Existing files are skipped only on a SHA-256 match.
+
+**Curious about speed?** Expand **Transfer details** in a queue row. Optional route memory under **Settings → Transfer and security** can help later UltraFast jobs probe a known source. It is off by default.
+
+## Other packs
 
 Open **Plugins** and choose a category. Small site and language packs are included for offline installation.
 

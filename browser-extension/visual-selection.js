@@ -63,7 +63,16 @@
       #status { margin:0 4px; font-variant-numeric:tabular-nums; max-width:min(72vw,350px); overflow-wrap:anywhere; }
       #status[data-error] { color:#803e26; }
       #media { flex-basis:100%; display:flex; align-items:center; justify-content:center; flex-wrap:wrap; gap:4px; padding:4px 2px 0; border-bottom:1px solid #3355591e; }
-      #media[hidden] { display:none; }
+      #media[hidden], #group-pick[hidden] { display:none; }
+      #group-pick {
+        pointer-events:auto; position:fixed; max-width:min(86vw,300px); padding:6px 14px;
+        white-space:nowrap; overflow:hidden; text-overflow:ellipsis; border-radius:24px;
+        background:#f3fffbf2; border:1px solid #ffffffd9; color:#19584f;
+        font:600 13px/1.35 system-ui,sans-serif; box-shadow:0 3px 16px #12292636,inset 0 -1px 1px #19584f15;
+        backdrop-filter:blur(14px); animation:ufd-enter 170ms cubic-bezier(.2,.75,.24,1) both;
+      }
+      #group-pick:hover { background:#dffff7; }
+      #hover { transition:left 95ms ease-out,top 95ms ease-out,width 95ms ease-out,height 95ms ease-out; }
       #media-title { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:15ch; margin-inline:4px; }
       @media (max-width:520px) { #status { order:-1; text-align:center; flex-basis:100%; max-width:none; } }
       #media:not([hidden]) { animation:ufd-enter 180ms cubic-bezier(.2,.75,.24,1) both; }
@@ -108,6 +117,8 @@
   }
 
   const get = id => root.getElementById(id);
+  const groupPick = button(root, "group-pick", "", {hidden:""});
+  let companions = [];
   const selected = new Map();
   let located;
   const formats = new Map();
@@ -149,6 +160,7 @@
 
   function scanViewport(focus) {
     const width = innerWidth, height = innerHeight;
+    const sidecars = new WeakMap();
     const rects = new WeakMap(), priority = [], others = [], targets = [];
     const scope = host.parentElement;
     function inScope(element) {
@@ -189,12 +201,15 @@
       for (const rect of boxesFor(element)) {
         if (targets.length < regionLimit) targets.push({element, kind, ...rect});
       }
+    }, undefined, (owner,item) => {
+      if (!sidecars.has(owner)) sidecars.set(owner, []);
+      sidecars.get(owner).push(item);
     });
     const regions = priority.concat(others).slice(0, regionLimit);
     const assets = new Map(regions.map(r => [r.url, r.asset]));
     page.assets = [...assets.values()];
     const linked = new Set(regions.filter(r => r.asset.kind !== "image").map(r => r.element));
-    return {page, assets, width, height, regions, targets:targets.filter(t => !linked.has(t.element))};
+    return {page, assets, width, height, regions, sidecars, targets:targets.filter(t => !linked.has(t.element))};
   }
 
   function pageRect(rect, view) {
@@ -280,7 +295,41 @@
     });
     marks.replaceChildren(...outlines);
   }
+  // Offer only directly associated sidecars or visible siblings in a declared
+  // gallery. Never silently add a page-wide suggestion to the user's basket.
+  function offerGroup(hit) {
+    groupPick.hidden = true;
+    companions = [];
+    if (!hit?.asset || !selected.has(hit.url) || browsing || innerWidth < 220) return;
+    const pictures = hit.asset.kind === "image";
+    const selector = "[data-gallery], .gallery, [role=list], [class*=gallery i], [class*=album i]";
+    const group = pictures && hit.element.closest(selector);
+    const candidates = group ? scan.regions.filter(r => r.asset.kind === "image" &&
+        r.element.closest(selector) === group).map(r => r.asset) : scan.sidecars.get(hit.element) || [];
+    const unique = new Map(candidates.filter(a => !selected.has(a.url)).map(a => [a.url,a]));
+    companions = [...unique.values()];
+    if (!companions.length || companions.length + selected.size > limit) return;
+    groupPick.textContent = pictures ? tr("selectAlbum", "同组图片 +{0}", companions.length)
+      : tr("selectSidecars", "字幕与封面 +{0}", companions.length);
+    groupPick.title = companions.slice(0, 6).map(item => item.name || new URL(item.url).pathname.split("/").pop()).join("\n");
+    groupPick.hidden = false;
+    const w = groupPick.offsetWidth, h = groupPick.offsetHeight;
+    const y = hit.y >= h + 14 ? hit.y - h - 6 : hit.y + hit.height + 6;
+    const x = Math.max(8, Math.min(innerWidth - w - 8, hit.x + (hit.width-w)/2));
+    const bottom = Math.min(innerHeight, dock.getBoundingClientRect().top);
+    if (y + h >= bottom - 4) { groupPick.hidden = true; return; }
+    Object.assign(groupPick.style, {left:x + "px", top:y + "px"});
+  }
+  groupPick.addEventListener("click", event => {
+    if (!event.isTrusted || groupPick.hidden || sending || browsing) return;
+    const picked = new Set();
+    for (const asset of companions) if (choose(asset)) picked.add(asset.url);
+    paint(picked);
+    report();
+  }, options);
   function report(message, error = false) {
+    groupPick.hidden = true;
+    companions = [];
     if (embedded) globalThis.ufdLivePicker?.signal?.();
     if (!message && pending && !browsing)
       message = isPlayer(pending) ? tr("playerPending", "已框住播放器，暂未确定来源。可先播放或查看素材列表")
@@ -306,6 +355,7 @@
     delete frame.dataset.size;
   }
   function scheduleRefresh(event) {
+    groupPick.hidden = true;
     if (sending || drag) return;
     if (event) {
       // Invalidate a fixed crop only when its contents could have moved.
@@ -378,6 +428,7 @@
     event.stopPropagation();
     hover.hidden = true;
     try { surface.setPointerCapture(event.pointerId); } catch { /* Keep tracking in the window. */ }
+    groupPick.hidden = true;
     drag = {id:event.pointerId, x:event.clientX, y:event.clientY};
     delete frame.dataset.size;
     place(frame, {x:drag.x-4, y:drag.y-4, width:8, height:8});
@@ -437,6 +488,7 @@
     }
     paint(affected);
     report(full ? tr("selectionLimit", "已选满 {0} 项", limit) : undefined);
+    if (!full && !waiting && hits.length === 1) offerGroup(hits[0]);
   }, capture);
   // WebView2 can release capture between the press and the first move.
   // Continue in the window across toolbar edges, until a real cancellation.
@@ -503,7 +555,7 @@
       "data-hls-url","data-dash-url","data-manifest-url","data-download-url","data-download",
       "data-attachment-url","data-file-url","data-image-url","data-subtitle-url","data-file",
       "data-href","data-url","data-original","data-original-src","data-lazy-src","data-src","data-srcset",
-      ...(globalThis.ufdSiteRules ?? []).map(rule => rule.attribute)];
+      ...(globalThis.ufdSiteRules ?? []).map(rule => rule.attribute).filter(a => a.startsWith("data-"))];
     const candidates = ["img","video","audio","source","track","picture","a[href]","area[href]",
       "iframe","object","embed","link[as]","model-viewer", ...sources.map(name => "[" + name + "]")].join(",");
     // Keep a bounded set of the most recently changed elements. Only their current

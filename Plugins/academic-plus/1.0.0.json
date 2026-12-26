@@ -1,0 +1,57 @@
+[
+  {
+    "host": "arxiv.org",
+    "attribute": "adapter:arxiv",
+    "kind": "file"
+  },
+  {
+    "host": "*",
+    "attribute": "meta:citation_pdf_url",
+    "kind": "file"
+  },
+  {
+    "host": "*",
+    "attribute": "meta:eprints.document_url",
+    "kind": "file"
+  },
+  {
+    "host": "*",
+    "attribute": "meta:dc.relation.haspart",
+    "kind": "file"
+  },
+  {
+    "host": "*",
+    "attribute": "data-lecture-slides",
+    "kind": "file"
+  },
+  {
+    "host": "*",
+    "attribute": "data-paper-pdf",
+    "kind": "file"
+  },
+  {
+    "host": "*",
+    "attribute": "data-dataset-url",
+    "kind": "file"
+  },
+  {
+    "host": "*",
+    "attribute": "data-supplement-url",
+    "kind": "file"
+  },
+  {
+    "host": "*",
+    "attribute": "json:fullTextPdfUrl",
+    "kind": "file"
+  },
+  {
+    "host": "*",
+    "attribute": "json:datasetDownloadUrl",
+    "kind": "file"
+  },
+  {
+    "host": "*",
+    "attribute": "json:supplementaryFileUrl",
+    "kind": "file"
+  }
+]

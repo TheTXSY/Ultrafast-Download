@@ -1,0 +1,67 @@
+[
+  {
+    "host": "*",
+    "attribute": "data-image-original-url",
+    "kind": "image"
+  },
+  {
+    "host": "*",
+    "attribute": "data-hi-res-src",
+    "kind": "image"
+  },
+  {
+    "host": "*",
+    "attribute": "data-zoom-original",
+    "kind": "image"
+  },
+  {
+    "host": "*",
+    "attribute": "data-fullsize-url",
+    "kind": "image"
+  },
+  {
+    "host": "*",
+    "attribute": "data-iiif-image",
+    "kind": "image"
+  },
+  {
+    "host": "*",
+    "attribute": "data-original-href",
+    "kind": "image"
+  },
+  {
+    "host": "*",
+    "attribute": "json:originalImageUrl",
+    "kind": "image"
+  },
+  {
+    "host": "*",
+    "attribute": "json:fullSizeUrl",
+    "kind": "image"
+  },
+  {
+    "host": "*",
+    "attribute": "json:highResUrl",
+    "kind": "image"
+  },
+  {
+    "host": "*",
+    "attribute": "json:zoomImageUrl",
+    "kind": "image"
+  },
+  {
+    "host": "*",
+    "attribute": "meta:og:image:url",
+    "kind": "image"
+  },
+  {
+    "host": "*",
+    "attribute": "meta:twitter:image:src",
+    "kind": "image"
+  },
+  {
+    "host": "*",
+    "attribute": "link:image_src",
+    "kind": "image"
+  }
+]

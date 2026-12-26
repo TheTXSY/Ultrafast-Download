@@ -12,6 +12,7 @@ use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
+mod collections;
 mod components;
 mod delivery;
 mod input;
@@ -85,11 +86,24 @@ impl Engine {
         allow_private: bool,
         more_formats: bool,
     ) -> Result<LinkResolution> {
+        self.inspect_page(source, allow_private, more_formats, more_formats)
+            .await
+    }
+
+    /// Explicit refreshes bypass the five-minute page cache without forcing
+    /// users to install an external media provider.
+    pub async fn inspect_page(
+        &self,
+        source: &Url,
+        allow_private: bool,
+        more_formats: bool,
+        fresh: bool,
+    ) -> Result<LinkResolution> {
         self.store.require_consent()?;
-        let native = self.inspect_native(source, allow_private).await;
+        let native = self.inspect_native(source, allow_private, fresh).await;
         if matches!(&native, Ok(LinkResolution::File(_)))
             || (!more_formats
-                && matches!(&native, Ok(LinkResolution::Page(page)) if page.assets.iter().any(discovery::is_media)))
+                && matches!(&native, Ok(LinkResolution::Page(page)) if page.assets.iter().any(discovery::primary_media)))
             || allow_private
             || source.scheme() != "https"
             || !self.media_resolver_available()
@@ -157,17 +171,38 @@ impl Engine {
         crate::media_resolver::resolve(&self.http, &self.store, source).await
     }
 
-    async fn inspect_native(&self, source: &Url, allow_private: bool) -> Result<LinkResolution> {
+    /// A user-enabled collection watch never starts the optional external
+    /// resolver or requests LAN access, even if an interactive tab can.
+    pub async fn check_collection(&self, source: &Url) -> Result<Discovery> {
+        self.store.require_consent()?;
+        anyhow::ensure!(
+            source.scheme() == "https" && source.query().is_none() && source.fragment().is_none(),
+            "collection checks require a public HTTPS URL without query or fragment"
+        );
+        crate::net::validate_url(source, false)?;
+        Ok(self
+            .inspect_native(source, false, true)
+            .await?
+            .into_discovery())
+    }
+
+    async fn inspect_native(
+        &self,
+        source: &Url,
+        allow_private: bool,
+        fresh: bool,
+    ) -> Result<LinkResolution> {
         let public = !allow_private
             && matches!(source.scheme(), "http" | "https")
             && source.query().is_none()
             && source.host_str() != Some("drive.google.com");
         let rules = marketplace::site_rules(&self.store);
         let cache = self.store.root().join("cache").join(format!(
-            "page-v10-{}.json",
+            "page-v11-{}.json",
             sha256(&serde_json::to_vec(&(source, &rules))?)
         ));
         if public
+            && !fresh
             && let Ok(saved) = read_json::<CachedDiscovery>(&cache)
             && unix_time().saturating_sub(saved.saved_at) < 300
         {

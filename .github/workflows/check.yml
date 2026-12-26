@@ -40,6 +40,8 @@ jobs:
           & $python -B tools/smoke_security.py --ufd $cli --scratch $env:RUNNER_TEMP
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & $python -B tools/smoke_refresh.py $cli --scratch $env:RUNNER_TEMP
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $python -B tools/smoke_beyond_links.py $cli
       - name: Clippy
         run: cargo clippy --locked --all-features --all-targets -- -D warnings
       - name: Build without optional components

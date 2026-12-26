@@ -30,6 +30,7 @@ use url::Url;
 
 mod encoded;
 mod focus;
+mod history;
 mod origin;
 mod ranges;
 #[cfg(test)]
@@ -122,6 +123,8 @@ pub(crate) struct Transfer {
     slots: Arc<Semaphore>,
     warm_starts: Arc<Mutex<tuning::WarmStarts>>,
     origins: origin::Origins,
+    pub(crate) history: Option<crate::Store>,
+    pub(crate) insights: Option<Arc<Mutex<Option<crate::TransferInsights>>>>,
 }
 
 impl Transfer {
@@ -131,6 +134,14 @@ impl Transfer {
             slots: Arc::new(Semaphore::new(ULTRA_RANGE_LIMIT)),
             warm_starts: Arc::default(),
             origins: origin::Origins::default(),
+            insights: None,
+            history: None,
+        }
+    }
+
+    fn observe_transfer(&self, stats: crate::TransferInsights) {
+        if let Some(slot) = &self.insights {
+            *slot.lock().unwrap() = Some(stats);
         }
     }
 
@@ -140,6 +151,8 @@ impl Transfer {
             slots: self.slots.clone(),
             warm_starts: self.warm_starts.clone(),
             origins: self.origins.clone(),
+            insights: self.insights.clone(),
+            history: self.history.clone(),
         }
     }
 
@@ -235,7 +248,14 @@ impl Transfer {
         let permit = operation(cancel, self.slots.acquire()).await??;
         let (probe, candidates) = self.discover_routes(request, cancel).await?;
         let whole = match probe {
-            Probe::Whole(whole) => whole,
+            Probe::Whole(whole) => {
+                self.observe_transfer(crate::TransferInsights {
+                    sources: 1,
+                    peak_tasks: 1,
+                    ..Default::default()
+                });
+                whole
+            }
             Probe::Ranges { source, total } => {
                 ensure!(
                     total <= max_bytes,

@@ -68,7 +68,7 @@ pub(super) async fn discover(http: &Http, url: &Url, parts: &[&str]) -> Result<O
     Ok(None)
 }
 
-async fn listing(http: &Http, api: &Url) -> Result<Vec<u8>> {
+pub(super) async fn listing(http: &Http, api: &Url) -> Result<Vec<u8>> {
     retry_read(&CancellationToken::new(), || async {
         let permit = http.admit(api, Traffic::Interactive).await?;
         let response = send(
@@ -292,7 +292,7 @@ impl<'a> Tree<'a> {
     }
 }
 
-fn valid_path(path: &str) -> bool {
+pub(super) fn valid_path(path: &str) -> bool {
     path.split('/').all(|part| {
         !matches!(part, "" | "." | "..")
             && !part.contains('\\')

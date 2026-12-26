@@ -42,7 +42,7 @@ public partial class MainWindow
         var banner = AdaptivePair(Columns("Auto,*", Icon("plugins", Teal, 22), pluginStatus), pluginRefresh, 520);
         patchTabs.Clear();
         var categories = Actions();
-        foreach (var caption in new[] { T("网页过滤"), T("网站适配"), T("语言包"), T("程序更新") })
+        foreach (var caption in new[] { T("网页过滤"), T("网站适配"), T("语言包"), T("程序更新"), T("识别扩展") })
         {
             var index = patchTabs.Count;
             var tab = Button(caption, () => { patchTab = index; DrawPlugins(); }, "choice");
@@ -51,6 +51,8 @@ public partial class MainWindow
         }
         var body = Stack(16, Header(T("插件"), T("按需安装，随时停用或卸载。插件只在使用相关功能时加载。")),
             categories, Card(banner, 14), pluginRows);
+        // Keep the existing default filter tab. Put discovery next to website packs.
+        categories.Children.Move(4, 2);
         if (liveWeb != null)
             body.Children.Insert(1, Button(T("返回内置网页"), () => SetLiveVisible(true), "surface"));
         DrawPlugins();
@@ -135,17 +137,27 @@ public partial class MainWindow
                     ? T("GitHub 官方目录 · 已验签 · 第 {0} 版", Str(pluginCatalog, "revision"))
                     : T("本地目录 · 已验签 · 第 {0} 版", Str(pluginCatalog,"revision"));
         pluginRows.Children.Add(Text(patchTab switch {
+            4 => T("按需开启。仅匹配指定资源字段，部分扩展会查询对应网站的公开目录。"),
             1 => T("只读取页面中指定的资源属性。下次识别链接或刷新网页时生效。"),
             2 => T("选择语言后重启生效。缺失的译文将使用内置语言。"),
             _ => T("规则包只提供域名匹配列表，无法读取网页内容、密码或登录凭据。")
         }, 13, Muted));
         if (pluginBusy || checkingCatalog && pluginCatalog == null)
             pluginRows.Children.Add(Waiting(T("正在处理…")));
-        foreach (var item in pluginCatalog?["entries"]?.AsArray() ?? [])
+        var suggestion = WebAddress(source)?.Host switch
+        {
+            "github.com" or "huggingface.co" => "developer-plus",
+            "archive.org" => "archive-plus",
+            "arxiv.org" => "academic-plus",
+            "dropbox.com" or "www.dropbox.com" => "cloud-plus",
+            _ => ""
+        };
+        foreach (var item in (pluginCatalog?["entries"]?.AsArray() ?? [])
+            .OrderByDescending(a => Str(a?["manifest"], "id") == suggestion))
         {
             var manifest = item!["manifest"];
             string id = Str(manifest, "id"), installed = Str(item, "installed");
-            var section = Str(manifest,"permission") switch { "site.assets" => 1, "ui.language" => 2, _ => 0 };
+            var section = Str(manifest,"permission") switch { "site.assets" => 1, "ui.language" => 2, "discovery.extract" => 4, _ => 0 };
             if (section != patchTab) continue;
             bool compatible = item["compatible"]!.GetValue<bool>(), enabled = item["enabled"]!.GetValue<bool>();
             bool damaged = item["damaged"]!.GetValue<bool>();
@@ -189,9 +201,23 @@ public partial class MainWindow
             string detail = $"v{Str(manifest, "version")}   ·   {Bytes(manifest!["size"]!.GetValue<long>())}   ·   {(section == 0 ? "Windows" : T("全部平台"))}   ·   UFD ≥ {Str(manifest, "minimum")}";
             var info = Stack(6, Text((section == 0 ? "HyperShield Web  ·  " : "") + Str(manifest, "name"), 18, Ink, true),
                 Text(description, 14, Muted), Text(detail, 12, Muted));
-            if (section == 1 && manifest?["ui"]?["examples"] is JsonArray attrs)
+            if (section is 1 or 4 && manifest?["ui"]?["examples"] is JsonArray attrs)
                 info.Children.Add(Text(string.Join("  ·  ", attrs.Select(a => a?.ToString())), 12, Teal));
-            var icon = IconWell(section == 1 ? "plugins" : id == "metrics" ? "pulse" : "shield", size: 46);
+            if (section == 4)
+            {
+                var access = T("网页资源字段") + (id switch {
+                    "developer-plus" or "archive-plus" => "  +  " + T("公开目录"),
+                    "cloud-plus" or "academic-plus" => "  +  " + T("分享链接"),
+                    _ => ""
+                });
+                info.Children.Add(Text(T("授权范围") + "  ·  " + access, 12, Muted));
+                if (id == suggestion) info.Children.Insert(0, Text(T("适合当前链接"), 12, Teal, true));
+            }
+            var icon = IconWell(id switch {
+                "media-plus" => "video", "developer-plus" => "developer", "gallery-plus" => "image",
+                "academic-plus" => "file", "cloud-plus" => "cloud", "archive-plus" => "folder",
+                "metrics" => "pulse", _ => section is 1 or 4 ? "plugins" : "shield"
+            }, size: 46);
             if (section == 2)
             {
                 string mark = id switch {

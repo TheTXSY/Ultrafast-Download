@@ -320,7 +320,8 @@ public partial class MainWindow
             {
                 url,
                 local,
-                media
+                media,
+                fresh = media || (page == 1 && supplied != null)
             });
             if ((!enqueue && (generation != lookup || (supplied == null && inputAtStart != link.Text))) || result == null)
                 return;
@@ -406,10 +407,10 @@ public partial class MainWindow
         if (role.Length > 0) asset["context"] = new JsonObject { ["role"] = role, ["detail"] = Path.GetExtension(path).TrimStart('.').ToUpperInvariant() };
         return asset;
     }
-    private Task<JsonNode?> Download(JsonNode asset, object? action = null, string? origin = null, string? basename = null, string? collection = null) =>
+    private Task<JsonNode?> Download(JsonNode asset, object? action = null, string? origin = null, string? basename = null, string? collection = null, bool smart = false, int? ordinal = null) =>
         core.Call("download", new
         {
-            asset, basename, collection,
+            asset, basename, collection, smart, ordinal,
             page = origin ?? (asset.Parent?.Parent == discovery && discovery != null ? WebAddress(source)?.AbsoluteUri : null),
             action = action ?? new
             {
@@ -766,7 +767,18 @@ internal sealed class JobRow
             Children = { info, eta }
         };
         var controls = AdaptivePair(summary, actions, 325, minFirstWidth: 94);
-        body = Stack(6, heading, bar, controls, detail);
+        insightText.IsVisible = false;
+        insightText.Margin = new Thickness(8, 6, 8, 6);
+        insightButton = Button(T("下载诊断"), () => { }, "flat");
+        insightButton.IsVisible = false;
+        insightButton.Click += (_, _) =>
+        {
+            insightText.IsVisible = !insightText.IsVisible;
+            insightButton.Content = insightText.IsVisible ? T("收起诊断") : T("下载诊断");
+            DrawInsights();
+        };
+        summary.Children.Add(insightButton);
+        body = Stack(6, heading, bar, controls, detail, insightText);
         View = Card(body, 0);
         View.Classes.Add("queueEntry");
         View.Padding = new Thickness(0, 8);
@@ -775,6 +787,35 @@ internal sealed class JobRow
             if (e.Property == Visual.OpacityProperty)
                 View.IsHitTestVisible = View.Opacity >= .15;
         };
+    }
+
+    private readonly TextBlock insightText = Text("", 13, Teal);
+    private readonly Button insightButton;
+    private JsonNode? measurements;
+    private long downloadMs;
+    private void DrawInsights()
+    {
+        if (!insightText.IsVisible) return;
+        var lines = new List<string>();
+        if (measurements is { } m)
+        {
+            long N(string key) => m[key]?.GetValue<long>() ?? 0;
+            if (m["range_mode"]?.GetValue<bool>() == true)
+            {
+                lines.Add(T("HTTP 分段 · 峰值 {0} 路任务 · {1} 个可用来源", N("peak_tasks"), N("sources")));
+                if (N("best_rate") > 0)
+                    lines.Add(T("采样峰值 {0}/s · 当时有 {1} 路分段任务", Bytes(N("best_rate")), N("sampled_tasks")));
+                lines.Add(T("分块目标 {0} · 慢块拆分 {1} 次", Bytes(N("target_bytes")), N("handovers")));
+                if (N("resumed_bytes") > 0) lines.Add(T("已校验并复用 {0}", Bytes(N("resumed_bytes"))));
+                if (m["warm_start"]?.GetValue<bool>() == true) lines.Add(T("已复用近期线路数据"));
+                if (N("limit_events") > 0) lines.Add(T("本次检测到来源限流信号"));
+                if (m["whole_fallback"]?.GetValue<bool>() == true) lines.Add(T("来源返回完整文件，已切换为整体传输。"));
+            }
+            else lines.Add(T("HTTP 整体传输 · 本次未采用分段"));
+        }
+        if (downloadMs > 0)
+            lines.Add(T("累计传输用时 {0} 秒", (downloadMs / 1000d).ToString("0.###")));
+        insightText.Text = lines.Count == 0 ? T("暂无 HTTP 分段样本") : string.Join(Environment.NewLine, lines);
     }
 
     public void SetFeatured(bool featured)
@@ -813,6 +854,16 @@ internal sealed class JobRow
         if (n is JsonObject progress && progress.ContainsKey("total"))
             total = progress["total"]?.GetValue<double>() ?? 0;
         var next = n["phase"]?.ToString() ?? "failed";
+        if (next == "queued" && Phase != next) { measurements = null; downloadMs = 0; }
+        if (n["insights"] is JsonObject observation) measurements = observation.DeepClone();
+        if (n["elapsed_ms"]?["downloading"] is JsonNode elapsed) downloadMs = elapsed.GetValue<long>();
+        insightButton.IsVisible = measurements != null || downloadMs > 0;
+        if (!insightButton.IsVisible)
+        {
+            insightText.IsVisible = false;
+            insightButton.Content = T("下载诊断");
+        }
+        DrawInsights();
         if (next != Phase || previousFile != File || previousWebpage != Webpage)
         {
             Phase = next;

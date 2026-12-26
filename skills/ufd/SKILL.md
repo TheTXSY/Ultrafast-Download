@@ -14,6 +14,12 @@ If the CLI is missing, use a trusted UFD build. Extract the [release archive for
 
 Choose an absolute output path in the user's workspace, unless the user supplies another destination. The launcher defaults to `UFD Files` in the working directory. Use the same directory or an explicit `--data-dir` for a download, `jobs`, and `resume`.
 
+## UFD 0.7.0 and later
+
+Use `native packs list` to inspect signed discovery packs. When the user wants a pack, review its scope, run `native packs install developer-plus --revision N` with the chosen ID and current revision, then resolve the link again. Leave the installed set unchanged for a read-only lookup.
+
+A job’s optional `insights` object reports observed HTTP transfer behavior. Peak range tasks do not measure CPU cores. Short transfers can end before the first rate sample. Avoid inferring bandwidth caps from a single measurement.
+
 ## Routing
 
 | User supplies | Run |

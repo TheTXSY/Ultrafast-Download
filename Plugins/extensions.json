@@ -1,0 +1,110 @@
+[
+  {
+    "id": "media-plus",
+    "name": "Media+",
+    "permission": "discovery.extract",
+    "ui": {
+      "description": [
+        "在播放器配置中查找视频、音频、播放列表和字幕。",
+        "Find video, audio, playlists and captions in player configurations.",
+        "Repérez vidéos, audio, listes et sous-titres dans les lecteurs."
+      ],
+      "examples": [
+        "HLS",
+        "DASH",
+        "WebVTT"
+      ]
+    },
+    "version": "1.0.0"
+  },
+  {
+    "id": "developer-plus",
+    "name": "Developer+",
+    "permission": "discovery.extract",
+    "ui": {
+      "description": [
+        "浏览 GitHub 源码树，识别构建产物、模型分片和校验清单。",
+        "Browse GitHub trees and find build artifacts, model shards and checksums.",
+        "Parcourez les dépôts GitHub, les builds, les poids et les sommes de contrôle."
+      ],
+      "examples": [
+        "GitHub",
+        "Hugging Face",
+        "SHA-256"
+      ]
+    },
+    "version": "1.0.0"
+  },
+  {
+    "id": "gallery-plus",
+    "name": "Gallery+",
+    "permission": "discovery.extract",
+    "ui": {
+      "description": [
+        "从相册数据和图片元数据中提取原图、全尺寸和高分辨率版本。",
+        "Find originals and full resolution images in gallery data and image metadata.",
+        "Retrouvez les originaux et images haute définition des galeries."
+      ],
+      "examples": [
+        "Lightbox",
+        "Open Graph",
+        "IIIF"
+      ]
+    },
+    "version": "1.0.0"
+  },
+  {
+    "id": "academic-plus",
+    "name": "Academic+",
+    "permission": "discovery.extract",
+    "ui": {
+      "description": [
+        "识别论文全文、课程讲义、补充文件和数据集。",
+        "Find paper PDFs, course notes, supplementary files and datasets.",
+        "Trouvez articles PDF, notes de cours, annexes et jeux de données."
+      ],
+      "examples": [
+        "arXiv",
+        "Highwire",
+        "Dublin Core"
+      ]
+    },
+    "version": "1.0.0"
+  },
+  {
+    "id": "cloud-plus",
+    "name": "Cloud+",
+    "permission": "discovery.extract",
+    "ui": {
+      "description": [
+        "识别明确的分享下载入口和 Dropbox 文件链接，沿用原有访问权限。",
+        "Read explicit share downloads and Dropbox file links with existing access controls.",
+        "Retrouvez les téléchargements partagés et fichiers Dropbox selon les droits existants."
+      ],
+      "examples": [
+        "Dropbox",
+        "WebDAV",
+        "Export"
+      ]
+    },
+    "version": "1.0.0"
+  },
+  {
+    "id": "archive-plus",
+    "name": "Archive+",
+    "permission": "discovery.extract",
+    "ui": {
+      "description": [
+        "列出 Internet Archive 公开文件，提取网页归档与离线副本。",
+        "List public Internet Archive files and discover web archives and offline copies.",
+        "Listez les fichiers publics Internet Archive et les copies hors ligne."
+      ],
+      "examples": [
+        "Internet Archive",
+        "WARC",
+        "Memento"
+      ]
+    },
+    "version": "1.0.0"
+  }
+]

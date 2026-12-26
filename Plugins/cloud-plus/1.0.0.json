@@ -1,0 +1,47 @@
+[
+  {
+    "host": "www.dropbox.com",
+    "attribute": "adapter:dropbox",
+    "kind": "file"
+  },
+  {
+    "host": "dropbox.com",
+    "attribute": "adapter:dropbox",
+    "kind": "file"
+  },
+  {
+    "host": "*",
+    "attribute": "data-shared-download",
+    "kind": "file"
+  },
+  {
+    "host": "*",
+    "attribute": "data-export-url",
+    "kind": "file"
+  },
+  {
+    "host": "*",
+    "attribute": "data-webdav-url",
+    "kind": "file"
+  },
+  {
+    "host": "*",
+    "attribute": "data-download-href",
+    "kind": "file"
+  },
+  {
+    "host": "*",
+    "attribute": "json:publicDownloadUrl",
+    "kind": "file"
+  },
+  {
+    "host": "*",
+    "attribute": "json:exportDownloadUrl",
+    "kind": "file"
+  },
+  {
+    "host": "*",
+    "attribute": "json:directDownloadUrl",
+    "kind": "file"
+  }
+]

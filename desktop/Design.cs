@@ -184,6 +184,8 @@ internal static class Design
             "stepBack" => "M5 5V19M19 5L9 12L19 19Z",
             "stepNext" => "M19 5V19M5 5L15 12L5 19Z",
             "fitCut" => "M8 4H5V20H8 M16 4H19V20H16 M10 9V15 M14 9V15",
+            "developer" => "M7 6L1.8 12L7 18 M17 6L22.2 12L17 18 M14 3L10 21",
+            "cloud" => "M6 18.5H17.5C23.5 18.5 24 10 18.5 9.2C17.5 2 6 2 5.3 10C0 10.8 0.6 18.5 6 18.5Z",
             "fitAll" => "M3 5V19 M21 5V19 M6 12H18 M10 8L6 12L10 16 M14 8L18 12L14 16",
             "caption" => "M3 5H21V19H3ZM6 12H9M12 12H18M6 15H13M16 15H18",
             "add" => "M5 12H19M12 5V19",

@@ -1,0 +1,352 @@
+{
+  "revision": 5,
+  "plugins": [
+    {
+      "id": "adblock",
+      "name": "AdBlock",
+      "version": "1.0.0",
+      "api": 1,
+      "os": "windows",
+      "arch": "any",
+      "minimum": "0.6.1",
+      "before": "1.0.0",
+      "permission": "web.filter-host",
+      "size": 443,
+      "sha256": "306765201a3f3e837dff57dc1b456276aa2540e1a793a85acb34795d26ecf188"
+    },
+    {
+      "id": "metrics",
+      "name": "Metrics",
+      "version": "1.0.0",
+      "api": 1,
+      "os": "windows",
+      "arch": "any",
+      "minimum": "0.6.1",
+      "before": "1.0.0",
+      "permission": "web.filter-host",
+      "size": 303,
+      "sha256": "da1873ef0c0eaf853ee45bb14494ff24c7ae9315b2a1ba336ed6cc80e40ea8ee"
+    },
+    {
+      "id": "gallery",
+      "name": "Gallery",
+      "permission": "site.assets",
+      "ui": {
+        "description": [
+          "相册原图、灯箱与放大图。",
+          "Originals from galleries, lightboxes and magnifiers.",
+          "Originaux des galeries et des visionneuses."
+        ],
+        "examples": [
+          "data-pswp-src",
+          "data-lightbox-src",
+          "data-zoom-src-url"
+        ]
+      },
+      "version": "1.0.0",
+      "api": 1,
+      "os": "any",
+      "arch": "any",
+      "minimum": "0.6.2",
+      "before": "1.0.0",
+      "size": 743,
+      "sha256": "1eba7d4a9fcd3ecea332bf098b6499fe2131b49a33d37869e3544d96885d1458"
+    },
+    {
+      "id": "players",
+      "name": "Player",
+      "permission": "site.assets",
+      "ui": {
+        "description": [
+          "查找自定义播放器的影音地址和播放列表。",
+          "Find audio, video and manifests in custom players.",
+          "Audio, vidéo et listes des lecteurs intégrés."
+        ],
+        "examples": [
+          "data-mp4",
+          "data-film-url",
+          "data-audio-file"
+        ]
+      },
+      "version": "1.0.0",
+      "api": 1,
+      "os": "any",
+      "arch": "any",
+      "minimum": "0.6.2",
+      "before": "1.0.0",
+      "size": 1047,
+      "sha256": "fc53e8fbbddda2eb4bac6db1a8dfa59d37532e92e7dad76ef40257525ff18e26"
+    },
+    {
+      "id": "documents",
+      "name": "Library",
+      "permission": "site.assets",
+      "ui": {
+        "description": [
+          "补充电子书、讲义、附件和字幕。",
+          "Find ebooks, course files, attachments and captions.",
+          "Livres, supports de cours, pièces jointes et sous-titres."
+        ],
+        "examples": [
+          "data-pdf-url",
+          "data-attachment-src",
+          "data-file-download"
+        ]
+      },
+      "version": "1.0.0",
+      "api": 1,
+      "os": "any",
+      "arch": "any",
+      "minimum": "0.6.2",
+      "before": "1.0.0",
+      "size": 744,
+      "sha256": "954a839b41f50de5704717115909d78c72528dc2490529934990f70cdd92360e"
+    },
+    {
+      "id": "lang-es",
+      "name": "Español",
+      "permission": "ui.language",
+      "ui": {
+        "description": [
+          "常用界面译文，未涵盖的文字使用英语。",
+          "Common controls, with English for untranslated text.",
+          "Commandes courantes, avec repli en anglais."
+        ],
+        "examples": [
+          "es",
+          "132%"
+        ]
+      },
+      "version": "1.0.0",
+      "api": 1,
+      "os": "any",
+      "arch": "any",
+      "minimum": "0.6.2",
+      "before": "1.0.0",
+      "size": 9073,
+      "sha256": "f846d07e442b435834cec4393aaff71fac61bd97cc9127d5dfe5900d17573e14"
+    },
+    {
+      "id": "lang-ja",
+      "name": "日本語",
+      "permission": "ui.language",
+      "ui": {
+        "description": [
+          "常用界面译文，未涵盖的文字使用英语。",
+          "Common controls, with English for untranslated text.",
+          "Commandes courantes, avec repli en anglais."
+        ],
+        "examples": [
+          "ja",
+          "116%"
+        ]
+      },
+      "version": "1.0.0",
+      "api": 1,
+      "os": "any",
+      "arch": "any",
+      "minimum": "0.6.2",
+      "before": "1.0.0",
+      "size": 10007,
+      "sha256": "7d740e6f898545d5a3741ad21424f66f40c6bc30a376ee1116d437fa4822a304"
+    },
+    {
+      "id": "lang-de",
+      "name": "Deutsch",
+      "permission": "ui.language",
+      "ui": {
+        "description": [
+          "常用界面译文，未涵盖的文字使用英语。",
+          "Common controls, with English for untranslated text.",
+          "Commandes courantes, avec repli en anglais."
+        ],
+        "examples": [
+          "de",
+          "145%"
+        ]
+      },
+      "version": "1.0.0",
+      "api": 1,
+      "os": "any",
+      "arch": "any",
+      "minimum": "0.6.2",
+      "before": "1.0.0",
+      "size": 9175,
+      "sha256": "8d3c16b3ccdde670490501fb9802cd0351f961294597fb3b7d5d985689b30646"
+    },
+    {
+      "id": "lang-zh-tw",
+      "name": "繁體中文",
+      "permission": "ui.language",
+      "ui": {
+        "description": [
+          "繁体中文界面，未涵盖的文字使用简体中文。",
+          "Traditional Chinese with Simplified Chinese fallback.",
+          "Chinois traditionnel, avec repli en chinois simplifié."
+        ],
+        "examples": [
+          "zh-TW",
+          "105%"
+        ]
+      },
+      "version": "1.0.0",
+      "api": 1,
+      "os": "any",
+      "arch": "any",
+      "minimum": "0.6.2",
+      "before": "1.0.0",
+      "size": 48201,
+      "sha256": "f697770540b51a36f71ac379a7ad4b63a747974a17bf620c021a23eb3078e289"
+    },
+    {
+      "id": "media-plus",
+      "name": "Media+",
+      "permission": "discovery.extract",
+      "ui": {
+        "description": [
+          "在播放器配置中查找视频、音频、播放列表和字幕。",
+          "Find video, audio, playlists and captions in player configurations.",
+          "Repérez vidéos, audio, listes et sous-titres dans les lecteurs."
+        ],
+        "examples": [
+          "HLS",
+          "DASH",
+          "WebVTT"
+        ]
+      },
+      "version": "1.0.0",
+      "api": 1,
+      "os": "any",
+      "arch": "any",
+      "minimum": "0.7.0",
+      "before": "1.0.0",
+      "size": 1348,
+      "sha256": "1f6d89e7619f81e37a7ed41e56d8e47e6b87b168bbeb939624a621a42808132b"
+    },
+    {
+      "id": "developer-plus",
+      "name": "Developer+",
+      "permission": "discovery.extract",
+      "ui": {
+        "description": [
+          "浏览 GitHub 源码树，识别构建产物、模型分片和校验清单。",
+          "Browse GitHub trees and find build artifacts, model shards and checksums.",
+          "Parcourez les dépôts GitHub, les builds, les poids et les sommes de contrôle."
+        ],
+        "examples": [
+          "GitHub",
+          "Hugging Face",
+          "SHA-256"
+        ]
+      },
+      "version": "1.0.0",
+      "api": 1,
+      "os": "any",
+      "arch": "any",
+      "minimum": "0.7.0",
+      "before": "1.0.0",
+      "size": 842,
+      "sha256": "057b0e130654c7884eb17fe5eaff9ff3cdcc64a0bba1487549e2e46d3c58db06"
+    },
+    {
+      "id": "gallery-plus",
+      "name": "Gallery+",
+      "permission": "discovery.extract",
+      "ui": {
+        "description": [
+          "从相册数据和图片元数据中提取原图、全尺寸和高分辨率版本。",
+          "Find originals and full resolution images in gallery data and image metadata.",
+          "Retrouvez les originaux et images haute définition des galeries."
+        ],
+        "examples": [
+          "Lightbox",
+          "Open Graph",
+          "IIIF"
+        ]
+      },
+      "version": "1.0.0",
+      "api": 1,
+      "os": "any",
+      "arch": "any",
+      "minimum": "0.7.0",
+      "before": "1.0.0",
+      "size": 1102,
+      "sha256": "eea430e6bdf43d5bf3cda9864aadf7d3602e09888386bdc0264cecba7d7a6c78"
+    },
+    {
+      "id": "academic-plus",
+      "name": "Academic+",
+      "permission": "discovery.extract",
+      "ui": {
+        "description": [
+          "识别论文全文、课程讲义、补充文件和数据集。",
+          "Find paper PDFs, course notes, supplementary files and datasets.",
+          "Trouvez articles PDF, notes de cours, annexes et jeux de données."
+        ],
+        "examples": [
+          "arXiv",
+          "Highwire",
+          "Dublin Core"
+        ]
+      },
+      "version": "1.0.0",
+      "api": 1,
+      "os": "any",
+      "arch": "any",
+      "minimum": "0.7.0",
+      "before": "1.0.0",
+      "size": 955,
+      "sha256": "78e9cb0e403e5cc666f47e3d6f37bed38817b40d4f22f8530fda1556d95c3a8b"
+    },
+    {
+      "id": "cloud-plus",
+      "name": "Cloud+",
+      "permission": "discovery.extract",
+      "ui": {
+        "description": [
+          "识别明确的分享下载入口和 Dropbox 文件链接，沿用原有访问权限。",
+          "Read explicit share downloads and Dropbox file links with existing access controls.",
+          "Retrouvez les téléchargements partagés et fichiers Dropbox selon les droits existants."
+        ],
+        "examples": [
+          "Dropbox",
+          "WebDAV",
+          "Export"
+        ]
+      },
+      "version": "1.0.0",
+      "api": 1,
+      "os": "any",
+      "arch": "any",
+      "minimum": "0.7.0",
+      "before": "1.0.0",
+      "size": 785,
+      "sha256": "0cebe217f74013daf2f4ac2a911f5501b626b8143cc77e81d7f7d494d6ac02da"
+    },
+    {
+      "id": "archive-plus",
+      "name": "Archive+",
+      "permission": "discovery.extract",
+      "ui": {
+        "description": [
+          "列出 Internet Archive 公开文件，提取网页归档与离线副本。",
+          "List public Internet Archive files and discover web archives and offline copies.",
+          "Listez les fichiers publics Internet Archive et les copies hors ligne."
+        ],
+        "examples": [
+          "Internet Archive",
+          "WARC",
+          "Memento"
+        ]
+      },
+      "version": "1.0.0",
+      "api": 1,
+      "os": "any",
+      "arch": "any",
+      "minimum": "0.7.0",
+      "before": "1.0.0",
+      "size": 753,
+      "sha256": "15bbeaa6ecea0d65529ffe930b51aead0f30b19e277d07feee045570cf1a7434"
+    }
+  ]
+}

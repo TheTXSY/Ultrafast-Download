@@ -41,6 +41,9 @@ pub(super) fn protection_key(key: &str) -> bool {
         key,
         "drm"
             | "drmInfo"
+            | "keySystem"
+            | "requiresAuth"
+            | "isPrivate"
             | "keySystemOptions"
             | "keySystems"
             | "licenseUrl"
@@ -79,10 +82,7 @@ pub(super) fn player(value: &Value, hint: Option<AssetKind>, push: Emit<'_>) {
             );
             continue;
         }
-        if node.as_object().is_some_and(|obj| {
-            obj.iter()
-                .any(|(k, v)| protection_key(k) && !v.is_null() && v.as_bool() != Some(false))
-        }) {
+        if node.as_object().is_some_and(blocked) {
             continue;
         }
         let title = node
@@ -123,6 +123,17 @@ pub(super) fn player(value: &Value, hint: Option<AssetKind>, push: Emit<'_>) {
         {
             let name = media_name(url, mime, title, node.get("label").and_then(Value::as_str));
             push(url, name, Some(kind));
+        }
+        if let Some(tracks) = node.get("tracks").and_then(Value::as_array) {
+            for track in tracks.iter().take(32) {
+                if matches!(track["kind"].as_str(), Some("subtitles" | "captions"))
+                    && !track.as_object().is_some_and(blocked)
+                    && let Some(raw) = track["src"].as_str().or_else(|| track["file"].as_str())
+                    && !raw.trim().is_empty()
+                {
+                    push(raw, None, Some(AssetKind::File));
+                }
+            }
         }
         if let Some(array) = node.get("src").filter(|v| v.is_array()) {
             todo.push((array, hint, title));
@@ -186,6 +197,25 @@ pub(super) fn media_name(
     )))
 }
 
+pub(super) fn blocked(obj: &serde_json::Map<String, Value>) -> bool {
+    obj.iter()
+        .any(|(k, v)| protection_key(k) && !v.is_null() && v.as_bool() != Some(false))
+}
+
+// JSON-LD allows repeated properties and explicit IRI references. Never
+// interpret a schema object's page URL or embedded player as the file.
+fn schema_urls(field: &Value) -> impl Iterator<Item = &str> {
+    field
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(std::slice::from_ref(field))
+        .iter()
+        .take(64)
+        .filter(|v| !v.as_object().is_some_and(blocked))
+        .filter_map(|v| v.as_str().or_else(|| v.get("@id")?.as_str()))
+        .filter(|url| !url.trim().is_empty() && !url.trim().starts_with("_:"))
+}
+
 pub(super) fn json(root: &Value, schema: bool, push: Emit<'_>) {
     let mut todo = vec![(root, false, None)];
     let mut budget = 8192usize;
@@ -196,9 +226,7 @@ pub(super) fn json(root: &Value, schema: bool, push: Emit<'_>) {
         budget -= 1;
         match node {
             Value::Object(obj) => {
-                if obj.iter().any(|(key, v)| {
-                    protection_key(key) && !v.is_null() && v.as_bool() != Some(false)
-                }) {
+                if blocked(obj) {
                     continue;
                 }
                 let kind = if schema {
@@ -207,17 +235,19 @@ pub(super) fn json(root: &Value, schema: bool, push: Emit<'_>) {
                     None
                 };
                 if schema {
-                    if let Some(url) = node["contentUrl"]
-                        .as_str()
-                        .or_else(|| node["contentUrl"]["@id"].as_str())
-                        && let Some(k) =
-                            kind.or_else(|| media_kind(url, node["encodingFormat"].as_str()))
-                    {
-                        let name = media_name(url, node["encodingFormat"].as_str(), None, None);
-                        push(url, name, Some(k));
+                    for url in schema_urls(&node["contentUrl"]) {
+                        let mime = node["encodingFormat"].as_str();
+                        if let Some(k) = kind.or_else(|| media_kind(url, mime)) {
+                            push(url, media_name(url, mime, None, None), Some(k));
+                        }
                     }
-                    if let Some(raw) = node["downloadUrl"].as_str() {
+                    for raw in schema_urls(&node["downloadUrl"]) {
                         push(raw, None, Some(AssetKind::File));
+                    }
+                    if kind.is_some() {
+                        for raw in schema_urls(&node["thumbnailUrl"]) {
+                            push(raw, None, Some(AssetKind::Image));
+                        }
                     }
                 } else if in_sources || obj.contains_key("type") || obj.contains_key("mimeType") {
                     let mime = node["type"].as_str().or_else(|| node["mimeType"].as_str());
@@ -290,7 +320,16 @@ pub(super) fn feed(base: &Url, bytes: &[u8]) -> Option<Discovery> {
         if assets.len() >= ASSETS_LIMIT {
             break;
         }
+        let transcript = n.tag_name().name() == "transcript"
+            && n.tag_name().namespace() == Some("https://podcastindex.org/namespace/1.0");
         let link = match n.tag_name().name() {
+            "transcript" if transcript => n.attribute("url"),
+            "content"
+                if n.tag_name().namespace() == Some("http://www.w3.org/2005/Atom")
+                    && n.attribute("type").and_then(mime_kind).is_some() =>
+            {
+                n.attribute("src")
+            }
             "enclosure" => n.attribute("url"),
             "link" if n.attribute("rel") == Some("enclosure") => n.attribute("href"),
             "content" if n.tag_name().namespace() == Some("http://search.yahoo.com/mrss/") => {
@@ -325,6 +364,15 @@ pub(super) fn feed(base: &Url, bytes: &[u8]) -> Option<Discovery> {
         let mut item = asset(url, None);
         if let Some(k) = media_kind(raw, n.attribute("type")) {
             item.kind = k;
+        }
+        if transcript {
+            item.context = Some(Box::new(crate::AssetContext {
+                role: crate::AssetRole::Subtitles,
+                player: None,
+                detail: n
+                    .attribute("language")
+                    .map(|s| s.chars().take(32).collect()),
+            }));
         }
         if let Some(name) = n
             .ancestors()

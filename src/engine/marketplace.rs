@@ -112,13 +112,44 @@ pub(super) fn version(value: &str) -> Option<[u32; 3]> {
     parts.next().is_none().then_some(number)
 }
 
+fn parse_selectors(payload: &str, extended: bool) -> Result<Vec<crate::discovery::SiteRule>> {
+    let rules: Vec<crate::discovery::SiteRule> = serde_json::from_str(payload)?;
+    ensure!(
+        (1..=16).contains(&rules.len())
+            && rules.iter().all(|r| (r.host == "*" || valid_host(&r.host))
+                && (valid_attribute(&r.attribute) || (extended && r.valid_extension()))),
+        "invalid asset selector"
+    );
+    Ok(rules)
+}
+
+impl Engine {
+    /// Exercise unsigned selectors exclusively on local data. Never fetch
+    /// URLs, invoke adapters, cache the document or modify the installed set.
+    pub fn test_pack(&self, pack: &Path, html: &Path, url: &Url) -> Result<crate::Discovery> {
+        self.store.require_consent()?;
+        net::validate_url(url, true)?;
+        ensure!(
+            matches!(url.scheme(), "http" | "https"),
+            "a HTTP(S) page URL is required"
+        );
+        for path in [pack, html] {
+            crate::storage::ensure_regular_file(path)?;
+        }
+        let payload = String::from_utf8(read_bounded(pack, PACK_LIMIT)?)?;
+        let rules = parse_selectors(&payload, true)?;
+        let bytes = read_bounded(html, 2 * 1024 * 1024)?;
+        Ok(crate::discovery::preview_rules(url, &bytes, &rules))
+    }
+}
+
 impl Manifest {
     fn compatible(&self) -> bool {
         let current = version(env!("CARGO_PKG_VERSION"));
         self.api == 1
             && match self.permission.as_str() {
                 "web.filter-host" => self.os == "windows" && cfg!(windows),
-                "site.assets" | "ui.language" => {
+                "site.assets" | "ui.language" | "discovery.extract" => {
                     self.os == "any" || self.os == std::env::consts::OS
                 }
                 _ => false,
@@ -133,16 +164,11 @@ impl Manifest {
             payload.len() as u64 == self.size && sha256(payload.as_bytes()) == self.sha256,
             "invalid plugin digest or size"
         );
-        if self.permission == "site.assets" {
-            let rules: Vec<crate::discovery::SiteRule> = serde_json::from_str(payload)?;
-            ensure!(
-                (1..=16).contains(&rules.len())
-                    && rules
-                        .iter()
-                        .all(|r| (r.host == "*" || valid_host(&r.host))
-                            && valid_attribute(&r.attribute)),
-                "invalid asset selector"
-            );
+        if matches!(
+            self.permission.as_str(),
+            "site.assets" | "discovery.extract"
+        ) {
+            let rules = parse_selectors(payload, self.permission == "discovery.extract")?;
             return Ok(Content::Site(rules));
         }
         if self.permission == "ui.language" {
@@ -183,8 +209,8 @@ impl Manifest {
 impl Signed {
     fn bundled() -> Self {
         Self {
-            body: include_str!("../../Plugins/catalog-v2.json").replace("\r\n", "\n"),
-            signature: include_str!("../../Plugins/catalog-v2.sig")
+            body: include_str!("../../Plugins/catalog-v3.json").replace("\r\n", "\n"),
+            signature: include_str!("../../Plugins/catalog-v3.sig")
                 .trim()
                 .to_owned(),
         }
@@ -266,7 +292,7 @@ fn retired(dir: &Path, catalog: &Catalog) -> Result<Vec<Manifest>> {
 fn catalog_at(dir: &Path) -> Result<(Signed, Catalog, &'static str)> {
     let bundled = Signed::bundled();
     let baseline = bundled.verify()?;
-    if let Ok(bytes) = read_bounded(&dir.join("catalog-v2.json"), 2 * CATALOG_LIMIT as u64)
+    if let Ok(bytes) = read_bounded(&dir.join("catalog-v3.json"), 2 * CATALOG_LIMIT as u64)
         && let Ok(saved) = serde_json::from_slice::<Signed>(&bytes)
         && let Ok(catalog) = saved.verify()
         && catalog.revision >= baseline.revision
@@ -279,6 +305,12 @@ fn catalog_at(dir: &Path) -> Result<(Signed, Catalog, &'static str)> {
 /// Ship small, version-pinned starting packs for installations without GitHub access.
 fn seed(manifest: &Manifest) -> Option<String> {
     let text = match manifest.id.as_str() {
+        "media-plus" => include_str!("../../Plugins/media-plus/1.0.0.json"),
+        "developer-plus" => include_str!("../../Plugins/developer-plus/1.0.0.json"),
+        "gallery-plus" => include_str!("../../Plugins/gallery-plus/1.0.0.json"),
+        "academic-plus" => include_str!("../../Plugins/academic-plus/1.0.0.json"),
+        "cloud-plus" => include_str!("../../Plugins/cloud-plus/1.0.0.json"),
+        "archive-plus" => include_str!("../../Plugins/archive-plus/1.0.0.json"),
         "gallery" => include_str!("../../Plugins/gallery/1.0.0.json"),
         "players" => include_str!("../../Plugins/players/1.0.0.json"),
         "documents" => include_str!("../../Plugins/documents/1.0.0.json"),
@@ -301,15 +333,14 @@ pub(super) fn site_rules(store: &crate::Store) -> Vec<crate::discovery::SiteRule
         return vec![];
     };
     let mut sites = Vec::new();
-    for m in catalog
-        .plugins
-        .into_iter()
-        .filter(|m| m.permission == "site.assets" && m.compatible())
-    {
+    for m in catalog.plugins.into_iter().filter(|m| {
+        matches!(m.permission.as_str(), "site.assets" | "discovery.extract") && m.compatible()
+    }) {
         if let Ok(record) = load(&dir.join(format!("pack-{}.json", m.id)))
             && record.enabled
             && let Ok((manifest, Content::Site(values))) = record.current.verify(&m.id)
             && manifest.compatible()
+            && manifest.permission == m.permission
         {
             sites.extend(values)
         }
@@ -329,8 +360,8 @@ impl Engine {
             )?)
         };
         let (body, signature) = tokio::try_join!(
-            fetch("catalog-v2.json", CATALOG_LIMIT),
-            fetch("catalog-v2.sig", 256)
+            fetch("catalog-v3.json", CATALOG_LIMIT),
+            fetch("catalog-v3.sig", 256)
         )?;
         Ok(Signed { body, signature })
     }
@@ -343,6 +374,31 @@ impl Engine {
         expected_revision: Option<u64>,
         cancel: &CancellationToken,
         report: impl FnMut(u64, Option<u64>) + Send,
+    ) -> Result<Value> {
+        self.pack_action(action, id, expected_revision, cancel, report, None)
+            .await
+    }
+
+    /// Import only the reviewed payload pinned by the currently verified catalog.
+    pub async fn install_offline_pack(
+        &self,
+        id: &str,
+        revision: u64,
+        path: &Path,
+        cancel: &CancellationToken,
+    ) -> Result<Value> {
+        self.pack_action("install", id, Some(revision), cancel, |_, _| {}, Some(path))
+            .await
+    }
+
+    async fn pack_action(
+        &self,
+        action: &str,
+        id: &str,
+        expected_revision: Option<u64>,
+        cancel: &CancellationToken,
+        report: impl FnMut(u64, Option<u64>) + Send,
+        import: Option<&Path>,
     ) -> Result<Value> {
         self.store.require_consent()?;
         let dir = self.store.root().join("web-plugins");
@@ -373,7 +429,7 @@ impl Engine {
                 && (parsed.revision > catalog.revision
                     || (parsed.revision == catalog.revision && next.body == signed.body))
             {
-                write_json(&dir.join("catalog-v2.json"), &next)?;
+                write_json(&dir.join("catalog-v3.json"), &next)?;
                 source = "github";
                 catalog = parsed;
             } else {
@@ -422,7 +478,10 @@ impl Engine {
                             "plugin version must advance"
                         );
                     }
-                    let payload = if let Some(local) = seed(manifest) {
+                    let payload = if let Some(file) = import {
+                        crate::storage::ensure_regular_file(file)?;
+                        String::from_utf8(read_bounded(file, manifest.size)?)?
+                    } else if let Some(local) = seed(manifest) {
                         local
                     } else {
                         let scratch = tempfile::tempdir_in(&dir)?;
@@ -554,7 +613,7 @@ mod tests {
         let temp = tempfile::tempdir()?;
         let mut signed = Signed::bundled();
         signed.body = signed.body.replace("adblock", "../test");
-        write_json(&temp.path().join("catalog-v2.json"), &signed)?;
+        write_json(&temp.path().join("catalog-v3.json"), &signed)?;
         assert_eq!(catalog_at(temp.path())?.2, "bundled");
         Ok(())
     }

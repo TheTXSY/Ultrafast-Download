@@ -1,0 +1,52 @@
+[
+  {
+    "host": "github.com",
+    "attribute": "adapter:github-tree",
+    "kind": "file"
+  },
+  {
+    "host": "*",
+    "attribute": "data-artifact-url",
+    "kind": "file"
+  },
+  {
+    "host": "*",
+    "attribute": "data-weights-url",
+    "kind": "file"
+  },
+  {
+    "host": "*",
+    "attribute": "data-checksum-url",
+    "kind": "file"
+  },
+  {
+    "host": "*",
+    "attribute": "data-source-archive",
+    "kind": "file"
+  },
+  {
+    "host": "*",
+    "attribute": "json:artifactUrl",
+    "kind": "file"
+  },
+  {
+    "host": "*",
+    "attribute": "json:binaryUrl",
+    "kind": "file"
+  },
+  {
+    "host": "*",
+    "attribute": "json:weightsUrl",
+    "kind": "file"
+  },
+  {
+    "host": "*",
+    "attribute": "json:checksumUrl",
+    "kind": "file"
+  },
+  {
+    "host": "*",
+    "attribute": "json:sourceArchiveUrl",
+    "kind": "file"
+  }
+]

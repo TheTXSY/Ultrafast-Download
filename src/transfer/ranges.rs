@@ -46,9 +46,16 @@ impl Transfer {
     ) -> Result<Option<Box<Whole>>> {
         let is_ultra = matches!(job.range_traffic, Traffic::UltraRange);
         let warm_key = is_ultra.then(|| RouteKey::single_source(&job)).flatten();
-        let warm = warm_key
-            .as_ref()
-            .and_then(|key| self.warm_starts.lock().unwrap().get(key, Instant::now()));
+        let warm = warm_key.as_ref().and_then(|key| {
+            let now = Instant::now();
+            let memory = self.warm_starts.lock().unwrap();
+            if memory.cooling(key, now) {
+                return None;
+            }
+            let sample = memory.get(key, now);
+            drop(memory);
+            sample.or_else(|| super::history::read(self.history.as_ref()?, &job))
+        });
         let origin = warm_key.as_ref().map(|_| {
             self.origins.join(
                 job.sources[0].url.origin().ascii_serialization(),
@@ -70,6 +77,15 @@ impl Transfer {
         if let Some(origin) = &origin {
             origin.start(complete, Instant::now());
         }
+        let mut stats = crate::TransferInsights {
+            range_mode: true,
+            warm_start: warm.is_some(),
+            sources: job.sources.len(),
+            resumed_bytes: complete,
+            target_bytes: checkpoint.block_size,
+            ..Default::default()
+        };
+        self.observe_transfer(stats);
         let job = Arc::new(job);
         report(complete, Some(job.total));
 
@@ -179,6 +195,7 @@ impl Transfer {
                 let worker = self.clone();
                 let job = Arc::clone(&job);
                 let cancel = child_cancel.clone();
+                stats.peak_tasks = stats.peak_tasks.max(tasks.len() + 1);
                 tasks.spawn(async move {
                     let _lane = lane;
                     let result = worker.fetch_block(&job, &work, spare, &cancel).await;
@@ -236,8 +253,12 @@ impl Transfer {
                         (bytes + received, lanes + usize::from(received > 0))
                     });
                     let bytes = (complete + current).min(job.total);
+                    stats.target_bytes=target_size;
+                    stats.handovers=tail_splits;
+                    self.observe_transfer(stats);
                     report(bytes, Some(job.total));
                     if take_limit() {
+                        stats.limit_events+=1;
                         if let Some(origin) = &origin {
                             origin.rate_limited(now);
                         } else if let Some(tuning) = &mut local_tuning {
@@ -257,6 +278,10 @@ impl Transfer {
                     let window = local_tuning.as_ref().map_or(PROBE_WINDOW, |tuning| tuning.window(workers));
                     let ready = local_tuning.is_none() || (tasks.len() == workers && receiving == workers);
                     if let Some(rate) = meter.measure(now, bytes, window, ready) {
+                        if rate as u64 > stats.best_rate && receiving>0 {
+                            stats.best_rate=rate as u64;
+                            stats.sampled_tasks=tasks.len();
+                        }
                         if rate > 0.0 && window == PROBE_WINDOW {
                             // Aim for a short committed unit on slow links while
                             // keeping the profile's larger ranges on fast links.
@@ -294,8 +319,16 @@ impl Transfer {
             source.sync_all().await?;
             checkpoint.save(&job.checkpoint_path).await?;
         }
-        report(complete, Some(job.total));
         let limited = take_limit();
+        stats.limit_events += usize::from(limited);
+        stats.whole_fallback = whole.is_some();
+        if stats.whole_fallback || stats.limit_events > 0 {
+            super::history::save(self.history.as_ref(), &job, None);
+        }
+        stats.handovers = tail_splits;
+        stats.target_bytes = target_size;
+        self.observe_transfer(stats);
+        report(complete, Some(job.total));
         if limited {
             let now = Instant::now();
             if let Some(origin) = &origin {
@@ -325,6 +358,7 @@ impl Transfer {
                 .lock()
                 .unwrap()
                 .remember(key, sample, Instant::now());
+            super::history::save(self.history.as_ref(), &job, Some(sample));
         }
         Ok(None)
     }

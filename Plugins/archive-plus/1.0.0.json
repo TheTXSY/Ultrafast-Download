@@ -1,0 +1,47 @@
+[
+  {
+    "host": "archive.org",
+    "attribute": "adapter:archive",
+    "kind": "file"
+  },
+  {
+    "host": "*",
+    "attribute": "data-warc-url",
+    "kind": "file"
+  },
+  {
+    "host": "*",
+    "attribute": "data-archive-href",
+    "kind": "file"
+  },
+  {
+    "host": "*",
+    "attribute": "data-offline-url",
+    "kind": "file"
+  },
+  {
+    "host": "*",
+    "attribute": "data-snapshot-url",
+    "kind": "file"
+  },
+  {
+    "host": "*",
+    "attribute": "json:warcUrl",
+    "kind": "file"
+  },
+  {
+    "host": "*",
+    "attribute": "json:archiveDownloadUrl",
+    "kind": "file"
+  },
+  {
+    "host": "*",
+    "attribute": "json:offlineBundleUrl",
+    "kind": "file"
+  },
+  {
+    "host": "*",
+    "attribute": "link:memento",
+    "kind": "file"
+  }
+]

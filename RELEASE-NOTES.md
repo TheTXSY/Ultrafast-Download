@@ -1,4 +1,14 @@
-# UFD 0.6.2
+# UFD 0.7.0 · Beyond Links
+
+- Add six optional [discovery packs](Plugins/README.md) to the signed catalog with offline copies and CLI support.
+- Look for missing player sources even when background audio is present. Refresh a page explicitly to bypass the five-minute cache.
+- Apply enabled rules inside embedded players. Read alternate sources, captions, structured media lists, podcast transcripts, Atom attachments and oEmbed photos. Keep subtitles associated with the right frame.
+- Recognize common GitHub view links, Internet Archive download directories, and both modern and legacy arXiv identifiers.
+- Select linked captions and posters or other visible images in a gallery from the selection overlay.
+- Number collection items, preserve supported repository paths, review model shards and skip verified duplicates. Existing files of uncertain identity stay untouched.
+- Open transfer details to see range activity and measured throughput. Optional cross-session route hints expire after 30 minutes. Turn the setting off to clear saved hints.
+
+## UFD 0.6.2
 
 - **Plugins** now separates web filters, website rules, languages and application updates.
 - **Website patches** add support for galleries, custom players and documents. Install or disable them without rebuilding UFD.

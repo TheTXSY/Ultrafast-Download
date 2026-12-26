@@ -155,6 +155,7 @@ impl Engine {
             .context("another task is using this destination")?;
         let mut progress = Tracker::new(id.clone(), handler);
         let mut record = JobRecord {
+            insights: None,
             id,
             source_label: source_label(&request.source),
             destination: self.store.portable_path(&final_path),
@@ -204,7 +205,11 @@ impl Engine {
             "waiting for a download slot",
             &self.store,
         )?;
-        let outcome = self
+        // Share connection budgets with other jobs, never their measurements.
+        let mut worker = self.clone();
+        worker.transfer.insights = Some(progress.insights.clone());
+        worker.transfer.history = settings.route_history.then(|| self.store.clone());
+        let outcome = worker
             .run_job(
                 &request,
                 &directory,

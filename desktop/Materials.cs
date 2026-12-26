@@ -26,6 +26,7 @@ public partial class MainWindow
         assetRows = null;
         collectSelection = openBasket = null;
         selectedButton = null;
+        updateCollection = null;
         SelectionTray.IsVisible = false;
         SelectionTray.Content = null;
     }
@@ -81,6 +82,7 @@ public partial class MainWindow
             }
             Option(T("打开原网页"), () => OpenWeb(url.AbsoluteUri));
             Option(T("更新素材链接"), () => Do(() => Inspect(false, false, url.AbsoluteUri)));
+            Option(T("查看识别扩展"), () => { patchTab = 4; Navigate(3); });
             Option(T("查找更多素材"), () => Do(() => Inspect(false, true, url.AbsoluteUri)));
             if (url.Host is "youtube.com" or "www.youtube.com" or "youtu.be")
                 Option(T("打开 YouTube Studio"), () => OpenWeb("https://studio.youtube.com/"));
@@ -113,10 +115,14 @@ public partial class MainWindow
         RefreshBasketControls();
         if (assets.Count == 0 && visualCapture == null)
         {
+            summary.Children.Add(Button(T("查看识别扩展"), () => { patchTab = 4; Navigate(3); }, "surface"));
             summary.Children.Add(Button(T("浏览器配对与解析组件"), () => { settingsSection = 2; Navigate(4); }, "surface"));
             pageContent.Children.Insert(1, Card(summary));
             return pageContent;
         }
+        var collectionMenu = new MenuItem { Header = T("智能合集") };
+        var collectionPanel = visualCapture == null && assets.Count > 1 ? CollectionOptions(assets, collectionMenu) : null;
+        if (collectionPanel != null) summary.Children.Add(collectionPanel);
         var filters = new WrapPanel { ItemSpacing = 1, LineSpacing = 2 };
         var filterStrip = SegmentStrip(filters);
         var search = new TextBox
@@ -142,7 +148,8 @@ public partial class MainWindow
         var selectMenu = Button(T("选择范围"), () => { }, "flat");
         selectMenu.Content = Row(9, Icon("checklist"), MenuLabel(T("选择范围")));
         selectMenu.MinHeight = 42;
-        selectMenu.Flyout = new MenuFlyout { ItemsSource = new[] { all, clear } };
+        selectMenu.Flyout = new MenuFlyout { ItemsSource = collectionPanel == null
+            ? new[] { all, clear } : new[] { all, collectionMenu, clear } };
         var fromPicture = new HashSet<int>();
         if (visualCapture != null || IsLiveMaterials) fromPicture.UnionWith(chosen);
         Section Group(int i) => fromPicture.Contains(i) ? Section.Selected : Role(assets[i]);
@@ -404,6 +411,7 @@ public partial class MainWindow
         {
             search.IsVisible = ShowSearch(filtering.Bounds.Width);
             intro.IsVisible = rule.IsVisible = !compact;
+            if (collectionPanel != null) collectionPanel.IsVisible = !compact || saveCollection;
             foreach (var divider in sectionHeaders) divider.IsVisible = !compact;
             heading.MaxLines = compact ? 1 : 2;
             surface.Padding = compact ? new Thickness(14, 9, 14, 8) : new Thickness(18, 16, 18, 12);
@@ -473,6 +481,7 @@ public partial class MainWindow
     private void UpdateSelectedButton()
     {
         RefreshBasketControls();
+        updateCollection?.Invoke();
         if (selectedButton == null)
             return;
         int clips = chosen.Count(i => visualFormats.GetValueOrDefault(i) == "clip");
@@ -560,6 +569,12 @@ public partial class MainWindow
                 OpenClip(assets[clip]!, clip);
             return;
         }
+        bool smart = saveCollection && updateCollection != null;
+        string? folder = smart ? collectionName : null;
+        bool numbered = smart && numberCollection;
+        if (smart && string.IsNullOrWhiteSpace(folder)) { Alert(T("请填写合集文件夹")); return; }
+        var origin = WebAddress(source)?.AbsoluteUri;
+        int skipped = 0;
         submitting = true;
         UpdateSelectedButton();
         var result = discovery;
@@ -571,8 +586,10 @@ public partial class MainWindow
             await slots.WaitAsync();
             try
             {
-                await Download(assets[item.index]!, item.format == "original-audio" ? new { kind = item.format } : null);
-                finished++;
+                var response = await Download(assets[item.index]!, item.format == "original-audio" ? new { kind = item.format } : null,
+                    origin, collection: folder, smart: smart, ordinal: numbered ? item.index + 1 : null);
+                if (response?["skipped"]?.GetValue<bool>() == true) skipped++;
+                else finished++;
                 if (discovery == result)
                     chosen.Remove(item.index);
             }
@@ -583,7 +600,10 @@ public partial class MainWindow
         SyncChecks();
         if (page == 1 && result == discovery)
         {
-            Alert(failures.Count > 0 ? T("{0} 项已加入队列，{1} 项失败。{2}", finished, failures.Count, failures[0]) : T("已加入 {0} 项。", finished), failures.Count > 0, finished > 0);
+            if (smart)
+                Alert(T("已加入 {0} 项，已校验跳过 {1} 项，失败 {2} 项。", finished, skipped, failures.Count) +
+                    (failures.Count > 0 ? " " + failures[0] : ""), failures.Count > 0, finished + skipped > 0);
+            else Alert(failures.Count > 0 ? T("{0} 项已加入队列，{1} 项失败。{2}", finished, failures.Count, failures[0]) : T("已加入 {0} 项。", finished), failures.Count > 0, finished > 0);
             if (clip >= 0 && chosen.Contains(clip) && visualFormats.GetValueOrDefault(clip) == "clip")
                 OpenClip(assets[clip]!, clip);
         }

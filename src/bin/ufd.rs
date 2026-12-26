@@ -118,6 +118,25 @@ enum Action {
         #[arg(long)]
         artifact: PathBuf,
     },
+    /// Compare proposed selectors against a local HTML fixture without network access.
+    TestPack {
+        pack: PathBuf,
+        html: PathBuf,
+        #[arg(long)]
+        url: Url,
+    },
+    /// Manage signed discovery, website, language and filter packs.
+    Packs {
+        #[arg(default_value="list", value_parser=["list","refresh","install","enable","disable","rollback","remove"])]
+        action: String,
+        id: Option<String>,
+        /// Pin installation to the catalog revision you reviewed in packs list.
+        #[arg(long)]
+        revision: Option<u64>,
+        /// Install the local payload only if its hash matches the signed catalog.
+        #[arg(long)]
+        file: Option<PathBuf>,
+    },
     /// Install a reviewed local WASM provider and its domain permissions.
     #[cfg(feature = "plugins")]
     InstallPlugin {
@@ -215,6 +234,9 @@ impl From<Safety> for SecurityLevel {
 
 #[derive(Args)]
 struct Settings {
+    /// Reuse short-lived performance hints across sessions. False clears saved hints.
+    #[arg(long,value_parser=clap::value_parser!(bool))]
+    route_history: Option<bool>,
     #[arg(long)]
     mode: Option<Mode>,
     #[arg(long)]
@@ -410,6 +432,46 @@ async fn run(cli: Cli) -> Result<i32> {
         command => {
             let engine = Engine::new(store)?.with_inspection_worker(inspection_worker()?);
             match command {
+                Action::TestPack { pack, html, url } => {
+                    json(&engine.test_pack(&pack, &html, &url)?)?
+                }
+                Action::Packs {
+                    action,
+                    id,
+                    revision,
+                    file,
+                } => {
+                    let listing = matches!(action.as_str(), "list" | "refresh");
+                    ensure!(
+                        listing == id.is_none(),
+                        "specify a pack ID only for a per-pack action"
+                    );
+                    let id = id.unwrap_or_default();
+                    ensure!(
+                        action == "install" || file.is_none() && revision.is_none(),
+                        "--file and --revision require install"
+                    );
+                    ensure!(
+                        action != "install" || revision.is_some(),
+                        "review packs list and specify --revision"
+                    );
+                    let cancel = cancel_on_signal();
+                    let result = if let Some(file) = file {
+                        engine
+                            .install_offline_pack(
+                                &id,
+                                revision.context("missing revision")?,
+                                &file,
+                                &cancel,
+                            )
+                            .await?
+                    } else {
+                        engine
+                            .web_plugins(&action, &id, revision, &cancel, |_, _| {})
+                            .await?
+                    };
+                    json(&result)?;
+                }
                 Action::MediaSupport { install, pack } => {
                     if install {
                         engine
@@ -515,7 +577,8 @@ async fn run(cli: Cli) -> Result<i32> {
 }
 
 fn configure(store: &Store, options: Settings) -> Result<()> {
-    let changed = options.mode.is_some()
+    let changed = options.route_history.is_some()
+        || options.mode.is_some()
         || options.safety.is_some()
         || options.output_directory.is_some()
         || options.ipfs_gateway.is_some()
@@ -525,6 +588,9 @@ fn configure(store: &Store, options: Settings) -> Result<()> {
         return json(&store.settings()?);
     }
     let settings = store.update_settings(|settings| {
+        if let Some(value) = options.route_history {
+            settings.route_history = value;
+        }
         if let Some(mode) = options.mode {
             settings.performance = mode.into();
         }
@@ -551,6 +617,9 @@ fn configure(store: &Store, options: Settings) -> Result<()> {
         }
         Ok(())
     })?;
+    if options.route_history == Some(false) {
+        store.clear_route_history()?;
+    }
     json(&settings)
 }
 

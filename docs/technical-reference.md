@@ -1,6 +1,6 @@
 # UFD technical reference
 
-This guide covers UFD 0.6.2. For the desktop quick start, see the [project README](../README.md).
+This guide covers UFD 0.7.0. For the desktop quick start, see the [project README](../README.md).
 
 ## Downloads and protocols
 
@@ -188,3 +188,15 @@ WASM plugins run with memory and instruction budgets and require an exact allowe
 For update verification, put the trusted Ed25519 public key in `UFD Files/trust/update.pub` as 32 bytes encoded in hexadecimal. The hexadecimal signature covers the original JSON bytes of `UpdateManifest`. `ufd verify-update` checks the signature, target, length, hash, and highest known build number.
 
 For agent use, see the [Codex skill setup](../skills/ufd/SKILL.md).
+
+## Beyond Links
+
+Use the [discovery pack guide](../Plugins/AUTHORING.md) for the offline parser comparison, permission model and CLI examples. Website rules and discovery packs participate in the page cache key. An explicit refresh bypasses the cached page. Embedded players inherit enabled rules, matched against each document’s own host. The native parser follows up to three declared player or feed references per level for two levels. It reads static data-sources, data-plyr-config and data-player-config JSON without running page scripts. The integrated view runs in a separate session. Image group selection uses visible siblings inside a gallery container. The player shortcut only offers declared captions and posters.
+
+Desktop collections preserve up to 16 directory levels from recognized GitHub raw, Hugging Face resolve and Internet Archive file routes. Numbered model parts are grouped by host, directory, model stem, format and expected count. The count is a filename check, not proof that the model can run. An existing unverified file blocks that collection item. Choose a different folder for new revisions. The optional page watch compares URLs, byte sizes and published SHA-256 digests. It runs while the current collection view is open and never queues downloads.
+
+To opt in to 30-minute route hints across processes, run `ufd settings --route-history true`. To forget saved hints, use `ufd settings --route-history false`. The bounded cache keeps at most 32 public HTTPS origin hashes, timestamps, confirmed lane counts and transfer rates. A hash is not anonymous. LAN-enabled jobs, explicit local bindings and multiple-source transfers are excluded. Hints shorten early sampling windows and decay toward the ordinary starting range. Existing in-memory tuning remains available.
+
+An optional `insights` object describes the last direct HTTP transfer in each job. Peak tasks include outstanding range work and need not equal TCP connections. The best rate is a sample, not end-to-end throughput. A zero sample can mean the file finished before the first complete window. Stream manifests and local operations may only have phase timings.
+
+Run `python -B tools/smoke_beyond_links.py PATH_TO_CLI` against a packaged binary to exercise discovery packs, offline import, local authoring and collection delivery in a temporary profile.

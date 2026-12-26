@@ -194,11 +194,18 @@ impl Engine {
         if let Ok(relative) = parent.strip_prefix(self.store.root()) {
             ensure_portable_output(relative)?;
         }
-        fs::create_dir_all(parent).context("creating the output directory")?;
-        // The collection may have changed since it was queued. A configured
-        // output root can be a user's link, but its category must be a directory.
-        if parent.parent() == Some(self.store.output_directory()?.as_path()) {
-            ensure_directory(parent)?;
+        // The selected output root can be a user's link. Reject a swapped
+        // category at each nested level before creating its children.
+        let root = self.store.output_directory()?;
+        if let Ok(suffix) = parent.strip_prefix(&root) {
+            fs::create_dir_all(&root)?;
+            let mut dir = root;
+            for segment in suffix.components() {
+                dir.push(segment);
+                crate::storage::create_directory(&dir)?;
+            }
+        } else {
+            fs::create_dir_all(parent).context("creating the output directory")?;
         }
         let parent = fs::canonicalize(parent)?;
         if let Ok(relative) = parent.strip_prefix(self.store.root()) {
@@ -226,6 +233,9 @@ fn ensure_portable_output(relative: &Path) -> Result<()> {
                 | "logs"
                 | "components"
                 | "plugins"
+                | "web-plugins"
+                | "web"
+                | "updates"
                 | "trust"
         ),
         "output overlaps a managed application directory"

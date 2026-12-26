@@ -151,7 +151,7 @@ public sealed partial class SmokeApp : App
         {
             window.Width = width;
             await Task.Delay(320);
-            foreach (string title in new[]{"网页过滤","网站适配","语言包","程序更新"})
+            foreach (string title in new[]{"网页过滤","网站适配","语言包","程序更新","识别扩展"})
             {
                 var b=await Find(title);
                 var edge=b.TranslatePoint(new Point(b.Bounds.Width-2,1),window);
@@ -640,6 +640,8 @@ public sealed partial class SmokeApp : App
             await Button("卸载");
             await Until(() => !Directory.EnumerateFiles(Path.Combine(data, "web-plugins"), "pack-*.json").Any()
                 ? window : null, "web plugin removal");
+            await Button("识别扩展");
+            await CaptureDashboard("discovery-extensions");
             await Button("网站适配");
             await CaptureDashboard("patch-sites");
             await Button("安装");
@@ -760,6 +762,23 @@ public sealed partial class SmokeApp : App
         input.Text = fixture;
         await Button("识别链接");
         await Find<CheckBox>("notes.txt");
+        var grouped = MainWindow.IndexModels(JsonNode.Parse("""
+            [{"url":"https://example.org/A/model-00001-of-00003.safetensors"},
+             {"url":"https://example.org/A/model-00003-of-00003.safetensors"},
+             {"url":"https://example.org/B/model-00001-of-00003.safetensors"},
+             {"url":"https://example.org/A/tokenizer.json"}]
+            """)!.AsArray());
+        Require(grouped.Groups.Count == 2 && grouped.Groups[0].Count == 3 && grouped.Groups[0].Parts.Count == 2 &&
+            grouped.Support.SequenceEqual(new[] {3}), "Model shard folders, gaps or support files were lost");
+        Require(MainWindow.CountCollectionChanges(JsonNode.Parse("""
+            [{"url":"https://example.org/a","sha256":"old"},{"url":"https://example.org/b"}]
+            """)!.AsArray(),JsonNode.Parse("""
+            [{"url":"https://example.org/a","sha256":"new"},{"url":"https://example.org/b"},{"url":"https://example.org/c"}]
+            """)!.AsArray()) == 2, "Collection additions and changes were not counted correctly");
+        await Button("智能合集");
+        await Find<CheckBox>("按原始顺序编号");
+        await CaptureDashboard("collection-options");
+        await Button("智能合集");
         await Click(window, await Find<Button>("音频"));
         var song = await Find<CheckBox>("theme.wav");
         if (initialMotion)
@@ -787,6 +806,10 @@ public sealed partial class SmokeApp : App
         await Button("下载所选");
         await Button("查看队列");
         await Find<TextBlock>("已完成");
+        await Button("下载诊断");
+        await Find<Button>("收起诊断");
+        await CaptureDashboard("job-insights");
+        await Button("收起诊断");
         Require(!window.FindControl<ContentControl>("SelectionTray")!.IsEffectivelyVisible,
             "Asset commands stayed visible in the download queue.");
         var files = Directory.GetFiles(Path.Combine(data, "Downloads"));
