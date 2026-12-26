@@ -73,10 +73,28 @@ pub struct CrawledPage {
     pub(crate) snapshot: Option<Vec<u8>>,
 }
 
+#[cfg(test)]
 pub(crate) async fn discover(
     http: &Http,
     url: &Url,
     allow_private: bool,
+) -> Result<LinkResolution> {
+    discover_with_rules(http, url, allow_private, vec![]).await
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SiteRule {
+    pub host: String,
+    pub attribute: String,
+    pub kind: AssetKind,
+}
+
+pub(crate) async fn discover_with_rules(
+    http: &Http,
+    url: &Url,
+    allow_private: bool,
+    rules: Vec<SiteRule>,
 ) -> Result<LinkResolution> {
     if matches!(
         url.scheme(),
@@ -138,7 +156,7 @@ pub(crate) async fn discover(
             return Ok(LinkResolution::Page(official_handoff(service)));
         }
         let ((page, mut assets, embedded), scripts) =
-            match read_entry_page(response, effective_url, service.is_none()).await {
+            match read_entry_page(response, effective_url, service.is_none(), rules).await {
                 Ok(page) => page,
                 Err(error) => return fallback.map(LinkResolution::Page).ok_or(error),
             };
@@ -266,16 +284,24 @@ fn effective_feed_path(url: &Url) -> bool {
     path.ends_with(".rss") || path.ends_with(".atom") || path.ends_with("/feed.json")
 }
 
-pub(crate) async fn crawl(http: &Http, root: &Url, options: CrawlOptions) -> Result<CrawlResult> {
-    Ok(crawl_pages(http, root, options, false).await?.0)
+pub(crate) async fn crawl(
+    http: &Http,
+    root: &Url,
+    options: CrawlOptions,
+    sites: Vec<SiteRule>,
+) -> Result<CrawlResult> {
+    Ok(crawl_pages(http, root, options, false, sites.into())
+        .await?
+        .0)
 }
 
 pub(crate) async fn crawl_with_snapshots(
     http: &Http,
     root: &Url,
     options: CrawlOptions,
+    sites: Vec<SiteRule>,
 ) -> Result<(CrawlResult, crate::net::UrlScope)> {
-    crawl_pages(http, root, options, true).await
+    crawl_pages(http, root, options, true, sites.into()).await
 }
 
 pub(crate) async fn rendered_snapshot(
@@ -283,6 +309,7 @@ pub(crate) async fn rendered_snapshot(
     url: Url,
     raw: Vec<u8>,
     allow_private: bool,
+    sites: Vec<SiteRule>,
 ) -> Result<(CrawlResult, crate::net::UrlScope)> {
     validate_url(&url, allow_private)?;
     ensure!(
@@ -304,7 +331,7 @@ pub(crate) async fn rendered_snapshot(
             node.remove_attr("data-setup");
             node.remove_attr("data-jwplayer");
         }
-        parse_snapshot(url, doc.html().as_bytes().to_vec())
+        parse_snapshot(url, doc.html().as_bytes().to_vec(), &sites)
     })
     .await?;
     let mut seen = HashSet::new();
@@ -344,8 +371,8 @@ pub(crate) async fn rendered_snapshot(
     ))
 }
 
-fn parse_snapshot(url: Url, raw: Vec<u8>) -> ParsedPage {
-    let (mut page, mut assets, embedded) = parse_page(url, &raw);
+fn parse_snapshot(url: Url, raw: Vec<u8>, sites: &[SiteRule]) -> ParsedPage {
+    let (mut page, mut assets, embedded) = parse_html(url, &raw, false, None, sites);
     let doc = Document::from(String::from_utf8_lossy(&raw).as_ref());
     let base = document_base(&doc, &page.url);
     let styles = doc.select("link[rel~=stylesheet][href]");
@@ -370,6 +397,7 @@ async fn crawl_pages(
     root: &Url,
     options: CrawlOptions,
     snapshots: bool,
+    sites: std::sync::Arc<[SiteRule]>,
 ) -> Result<(CrawlResult, crate::net::UrlScope)> {
     validate_url(root, options.allow_private)?;
     ensure!(
@@ -423,6 +451,7 @@ async fn crawl_pages(
             let client = client.clone();
             let origin = origin.clone();
             let http = http.clone();
+            let sites = sites.clone();
             let start = next_request.max(tokio::time::Instant::now());
             next_request = start + Duration::from_millis(150);
             batch.spawn(async move {
@@ -453,9 +482,10 @@ async fn crawl_pages(
                         .is_some_and(html_type)
                 {
                     let raw = names::html_body(response, PAGE_LIMIT).await?;
-                    tokio::task::spawn_blocking(move || parse_snapshot(final_url, raw)).await?
+                    tokio::task::spawn_blocking(move || parse_snapshot(final_url, raw, &sites))
+                        .await?
                 } else {
-                    read_document(response, final_url).await?
+                    read_document(response, final_url, sites).await?
                 };
                 page.links.extend(embedded);
                 Ok::<_, anyhow::Error>((depth, page, assets))
@@ -579,7 +609,7 @@ async fn related_media(
                     permit.observe(&response);
                     let response = checked(response)?;
                     let final_url = response.url().clone();
-                    read_document(response, final_url).await
+                    read_document(response, final_url, Default::default()).await
                 };
                 (
                     order,
@@ -634,7 +664,7 @@ fn parse_syndication(url: Url, bytes: &[u8]) -> Option<ParsedPage> {
         && matches!(v["type"].as_str(), Some("video" | "rich"))
         && let Some(html) = v["html"].as_str().filter(|s| s.len() <= 128 * 1024)
     {
-        let (mut page, assets, links) = parse_html(url, html.as_bytes(), true, None);
+        let (mut page, assets, links) = parse_html(url, html.as_bytes(), true, None, &[]);
         if let Some(title) = v["title"].as_str().filter(|s| !s.trim().is_empty()) {
             page.title = title.chars().take(180).collect();
         }
@@ -655,6 +685,7 @@ fn parse_syndication(url: Url, bytes: &[u8]) -> Option<ParsedPage> {
 async fn read_document(
     response: Response,
     url: Url,
+    sites: std::sync::Arc<[SiteRule]>,
 ) -> Result<(CrawledPage, Vec<Asset>, Vec<Url>)> {
     let content = response
         .headers()
@@ -667,7 +698,11 @@ async fn read_document(
         .trim()
         .to_ascii_lowercase();
     if matches!(content.as_str(), "text/html" | "application/xhtml+xml") {
-        return read_page(response, url).await;
+        let body = names::html_body(response, PAGE_LIMIT).await?;
+        return Ok(tokio::task::spawn_blocking(move || {
+            parse_html(url, &body, false, None, &sites)
+        })
+        .await?);
     }
     ensure!(
         content.ends_with("xml")
@@ -688,24 +723,21 @@ async fn read_document(
     .await?
 }
 
-async fn read_page(response: Response, url: Url) -> Result<(CrawledPage, Vec<Asset>, Vec<Url>)> {
-    let body = names::html_body(response, PAGE_LIMIT).await?;
-    Ok(tokio::task::spawn_blocking(move || parse_page(url, &body)).await?)
-}
-
+#[cfg(test)]
 fn parse_page(url: Url, raw: &[u8]) -> ParsedPage {
-    parse_html(url, raw, false, None)
+    parse_html(url, raw, false, None, &[])
 }
 
 async fn read_entry_page(
     response: Response,
     url: Url,
     scan_scripts: bool,
+    rules: Vec<SiteRule>,
 ) -> Result<(ParsedPage, Option<external::PlayerScripts>)> {
     let body = names::html_body(response, PAGE_LIMIT).await?;
     Ok(tokio::task::spawn_blocking(move || {
         let mut scripts = scan_scripts.then(|| external::PlayerScripts::new(url.clone()));
-        let page = parse_html(url, &body, false, scripts.as_mut());
+        let page = parse_html(url, &body, false, scripts.as_mut(), &rules);
         (page, scripts)
     })
     .await?)
@@ -716,6 +748,7 @@ fn parse_html(
     raw: &[u8],
     oembed: bool,
     external: Option<&mut external::PlayerScripts>,
+    rules: &[SiteRule],
 ) -> ParsedPage {
     let html = String::from_utf8_lossy(raw);
     let doc = Document::from(html.as_ref());
@@ -761,6 +794,41 @@ fn parse_html(
             Some(format!("{stem} - 封面.{extension}")),
             Some(AssetKind::Image),
         );
+    }
+    for rule in rules {
+        let host = url.host_str().unwrap_or_default();
+        if rule.host != "*" && host != rule.host && !host.ends_with(&format!(".{}", rule.host)) {
+            continue;
+        }
+        for node in doc
+            .select(&format!("[{}]", rule.attribute))
+            .nodes()
+            .iter()
+            .take(128)
+        {
+            if let Some(value) = node.attr(&rule.attribute)
+                && value.len() <= 8192
+                && value.contains(['/', '.'])
+                && !value.starts_with(['#', '?'])
+                && let Some(link) = page_link(&base, &value)
+                && matches!(link.scheme(), "http" | "https")
+                && link.username().is_empty()
+                && link.password().is_none()
+                && !link.query_pairs().any(|(k, _)| {
+                    matches!(
+                        k.to_ascii_lowercase().as_str(),
+                        "code"
+                            | "access_token"
+                            | "id_token"
+                            | "refresh_token"
+                            | "samlresponse"
+                            | "oauth_verifier"
+                    )
+                })
+            {
+                push(link.as_str(), None, Some(rule.kind));
+            }
+        }
     }
     for node in doc.select("a[href],area[href]").nodes().iter().take(3000) {
         let Some(href) = node.attr("href") else {

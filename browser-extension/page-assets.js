@@ -97,6 +97,17 @@ function collectPageAssets(visual, nativeMedia, target, prioritize) {
     return true;
   }
 
+  // Only the trusted host sets these in WebView2's isolated world.
+  for (const {host, attribute, kind} of globalThis.ufdSiteRules ?? []) {
+    if (!/^data-[a-z0-9-]{1,43}$/.test(attribute)) continue;
+    for (const element of elements("[" + attribute + "]", 128)) {
+      const hostname = element.ownerDocument.location.hostname;
+      if (host !== "*" && host !== hostname && !hostname.endsWith("." + host)) continue;
+      const value = element.getAttribute(attribute);
+      if (!/[/.]/.test(value || "") || /^[#?]/.test(value)) continue;
+      add(value, kind, element.getAttribute("aria-label") || undefined, element);
+    }
+  }
   const observed = new Map();
   let timingBudget = 2400;
   for (const doc of documents) {

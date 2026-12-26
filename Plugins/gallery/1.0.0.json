@@ -1,0 +1,47 @@
+[
+  {
+    "host": "*",
+    "attribute": "data-pswp-src",
+    "kind": "image"
+  },
+  {
+    "host": "*",
+    "attribute": "data-full-image",
+    "kind": "image"
+  },
+  {
+    "host": "*",
+    "attribute": "data-zoom-src",
+    "kind": "image"
+  },
+  {
+    "host": "*",
+    "attribute": "data-lightbox-src",
+    "kind": "image"
+  },
+  {
+    "host": "*",
+    "attribute": "data-large-image",
+    "kind": "image"
+  },
+  {
+    "host": "*",
+    "attribute": "data-image-full",
+    "kind": "image"
+  },
+  {
+    "host": "*",
+    "attribute": "data-zoom-src-url",
+    "kind": "image"
+  },
+  {
+    "host": "*",
+    "attribute": "data-original-file",
+    "kind": "image"
+  },
+  {
+    "host": "*",
+    "attribute": "data-high-res",
+    "kind": "image"
+  }
+]

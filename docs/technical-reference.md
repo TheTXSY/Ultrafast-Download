@@ -1,6 +1,6 @@
 # UFD technical reference
 
-This guide covers UFD 0.6.1 · Safe Passage. For the desktop quick start, see the [project README](../README.md).
+This guide covers UFD 0.6.2. For the desktop quick start, see the [project README](../README.md).
 
 ## Downloads and protocols
 

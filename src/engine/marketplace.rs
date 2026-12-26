@@ -1,4 +1,4 @@
-//! Signed, declarative WebView host filters. No plugin code runs in either process.
+//! Signed declarative filters, page selectors and language dictionaries. No plugin code runs in either process.
 use super::Engine;
 use crate::{
     DownloadRequest, Performance, net,
@@ -13,9 +13,9 @@ use tokio_util::sync::CancellationToken;
 use url::Url;
 
 const BASE: &str = "https://raw.githubusercontent.com/TheTXSY/Ultrafast-Download/main/Plugins/";
-const KEY: &str = "dc7f0562df152502d6ab53996c264f0142222a81402d6ef4347962e2cfb518d1";
+pub(super) const KEY: &str = "dc7f0562df152502d6ab53996c264f0142222a81402d6ef4347962e2cfb518d1";
 const CATALOG_LIMIT: usize = 32768;
-const PACK_LIMIT: u64 = 65536;
+const PACK_LIMIT: u64 = 131072;
 const STATE_LIMIT: u64 = 512 * 1024;
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -39,6 +39,8 @@ struct Manifest {
     minimum: String,
     before: String,
     permission: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ui: Option<PackUi>,
     size: u64,
     sha256: String,
 }
@@ -53,9 +55,51 @@ struct Installed {
     current: Release,
     previous: Option<Release>,
 }
-type Rules = Vec<(String, u8)>;
+#[derive(Serialize, Deserialize)]
+struct PackUi {
+    description: [String; 3],
+    #[serde(default)]
+    examples: Vec<String>,
+}
 
-fn version(value: &str) -> Option<[u32; 3]> {
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LanguagePack {
+    locale: String,
+    name: String,
+    fallback: String,
+    width: u16,
+    strings: std::collections::BTreeMap<String, String>,
+}
+
+type Rules = Vec<(String, u8)>;
+enum Content {
+    Web(Rules),
+    Site(Vec<crate::discovery::SiteRule>),
+    Language(LanguagePack),
+}
+
+fn valid_attribute(value: &str) -> bool {
+    value.starts_with("data-")
+        && (6..=48).contains(&value.len())
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+fn valid_host(host: &str) -> bool {
+    host.len() <= 253
+        && host.contains('.')
+        && host.split('.').all(|label| {
+            (1..=63).contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
+}
+
+pub(super) fn version(value: &str) -> Option<[u32; 3]> {
     let mut parts = value.split('.');
     let mut number = [0; 3];
     for part in &mut number {
@@ -72,19 +116,55 @@ impl Manifest {
     fn compatible(&self) -> bool {
         let current = version(env!("CARGO_PKG_VERSION"));
         self.api == 1
-            && self.permission == "web.filter-host"
-            && self.os == "windows"
-            && cfg!(windows)
+            && match self.permission.as_str() {
+                "web.filter-host" => self.os == "windows" && cfg!(windows),
+                "site.assets" | "ui.language" => {
+                    self.os == "any" || self.os == std::env::consts::OS
+                }
+                _ => false,
+            }
             && (self.arch == "any" || self.arch == std::env::consts::ARCH)
             && version(&self.minimum).is_some_and(|min| Some(min) <= current)
             && version(&self.before).is_some_and(|max| current < Some(max))
     }
 
-    fn rules(&self, payload: &str) -> Result<Rules> {
+    fn rules(&self, payload: &str) -> Result<Content> {
         ensure!(
             payload.len() as u64 == self.size && sha256(payload.as_bytes()) == self.sha256,
             "invalid plugin digest or size"
         );
+        if self.permission == "site.assets" {
+            let rules: Vec<crate::discovery::SiteRule> = serde_json::from_str(payload)?;
+            ensure!(
+                (1..=16).contains(&rules.len())
+                    && rules
+                        .iter()
+                        .all(|r| (r.host == "*" || valid_host(&r.host))
+                            && valid_attribute(&r.attribute)),
+                "invalid asset selector"
+            );
+            return Ok(Content::Site(rules));
+        }
+        if self.permission == "ui.language" {
+            let lang: LanguagePack = serde_json::from_str(payload)?;
+            ensure!(
+                matches!(lang.fallback.as_str(), "zh-CN" | "en" | "fr")
+                    && self.id == format!("lang-{}", lang.locale.to_ascii_lowercase())
+                    && !matches!(lang.locale.as_str(), "zh-CN" | "fr" | "en")
+                    && (2..=16).contains(&lang.locale.len())
+                    && (95..=160).contains(&lang.width)
+                    && (1..=64).contains(&lang.name.len())
+                    && !lang.name.chars().any(char::is_control)
+                    && (1..=2000).contains(&lang.strings.len())
+                    && lang
+                        .strings
+                        .iter()
+                        .all(|(k, v)| !k.is_empty() && !v.trim().is_empty() && v.len() <= 4096),
+                "invalid language pack"
+            );
+            return Ok(Content::Language(lang));
+        }
+        ensure!(self.permission == "web.filter-host", "unknown permission");
         let rules: Rules = serde_json::from_str(payload)?;
         ensure!(
             !rules.is_empty() && rules.len() <= 512,
@@ -92,27 +172,21 @@ impl Manifest {
         );
         for (host, level) in &rules {
             ensure!(
-                (1..=3).contains(level)
-                    && host.len() <= 253
-                    && host.contains('.')
-                    && host.split('.').all(|label| (1..=63).contains(&label.len())
-                        && !label.starts_with('-')
-                        && !label.ends_with('-')
-                        && label
-                            .bytes()
-                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')),
+                (1..=3).contains(level) && valid_host(host),
                 "invalid host rule"
             );
         }
-        Ok(rules)
+        Ok(Content::Web(rules))
     }
 }
 
 impl Signed {
     fn bundled() -> Self {
         Self {
-            body: include_str!("../../Plugins/catalog.json").replace("\r\n", "\n"),
-            signature: include_str!("../../Plugins/catalog.sig").trim().to_owned(),
+            body: include_str!("../../Plugins/catalog-v2.json").replace("\r\n", "\n"),
+            signature: include_str!("../../Plugins/catalog-v2.sig")
+                .trim()
+                .to_owned(),
         }
     }
 
@@ -151,7 +225,7 @@ impl Signed {
 }
 
 impl Release {
-    fn verify(&self, id: &str) -> Result<(Manifest, Rules)> {
+    fn verify(&self, id: &str) -> Result<(Manifest, Content)> {
         let entry = self
             .catalog
             .verify()?
@@ -192,7 +266,7 @@ fn retired(dir: &Path, catalog: &Catalog) -> Result<Vec<Manifest>> {
 fn catalog_at(dir: &Path) -> Result<(Signed, Catalog, &'static str)> {
     let bundled = Signed::bundled();
     let baseline = bundled.verify()?;
-    if let Ok(bytes) = read_bounded(&dir.join("catalog.json"), 2 * CATALOG_LIMIT as u64)
+    if let Ok(bytes) = read_bounded(&dir.join("catalog-v2.json"), 2 * CATALOG_LIMIT as u64)
         && let Ok(saved) = serde_json::from_slice::<Signed>(&bytes)
         && let Ok(catalog) = saved.verify()
         && catalog.revision >= baseline.revision
@@ -200,6 +274,47 @@ fn catalog_at(dir: &Path) -> Result<(Signed, Catalog, &'static str)> {
         return Ok((saved, catalog, "cache"));
     }
     Ok((bundled, baseline, "bundled"))
+}
+
+/// Ship small, version-pinned starting packs for installations without GitHub access.
+fn seed(manifest: &Manifest) -> Option<String> {
+    let text = match manifest.id.as_str() {
+        "gallery" => include_str!("../../Plugins/gallery/1.0.0.json"),
+        "players" => include_str!("../../Plugins/players/1.0.0.json"),
+        "documents" => include_str!("../../Plugins/documents/1.0.0.json"),
+        "lang-zh-tw" => include_str!("../../Plugins/lang-zh-tw/1.0.0.json"),
+        "lang-ja" => include_str!("../../Plugins/lang-ja/1.0.0.json"),
+        "lang-de" => include_str!("../../Plugins/lang-de/1.0.0.json"),
+        "lang-es" => include_str!("../../Plugins/lang-es/1.0.0.json"),
+        _ => return None,
+    }
+    .replace("\r\n", "\n");
+    (sha256(text.as_bytes()) == manifest.sha256).then_some(text)
+}
+
+pub(super) fn site_rules(store: &crate::Store) -> Vec<crate::discovery::SiteRule> {
+    let dir = store.root().join("web-plugins");
+    if !dir.is_dir() {
+        return vec![];
+    }
+    let Ok((_, catalog, _)) = catalog_at(&dir) else {
+        return vec![];
+    };
+    let mut sites = Vec::new();
+    for m in catalog
+        .plugins
+        .into_iter()
+        .filter(|m| m.permission == "site.assets" && m.compatible())
+    {
+        if let Ok(record) = load(&dir.join(format!("pack-{}.json", m.id)))
+            && record.enabled
+            && let Ok((manifest, Content::Site(values))) = record.current.verify(&m.id)
+            && manifest.compatible()
+        {
+            sites.extend(values)
+        }
+    }
+    sites
 }
 
 impl Engine {
@@ -214,8 +329,8 @@ impl Engine {
             )?)
         };
         let (body, signature) = tokio::try_join!(
-            fetch("catalog.json", CATALOG_LIMIT),
-            fetch("catalog.sig", 256)
+            fetch("catalog-v2.json", CATALOG_LIMIT),
+            fetch("catalog-v2.sig", 256)
         )?;
         Ok(Signed { body, signature })
     }
@@ -258,7 +373,7 @@ impl Engine {
                 && (parsed.revision > catalog.revision
                     || (parsed.revision == catalog.revision && next.body == signed.body))
             {
-                write_json(&dir.join("catalog.json"), &next)?;
+                write_json(&dir.join("catalog-v2.json"), &next)?;
                 source = "github";
                 catalog = parsed;
             } else {
@@ -297,25 +412,36 @@ impl Engine {
                             version(&previous.version) <= version(&manifest.version),
                             "plugin downgrade rejected"
                         );
-                        if previous.sha256 == manifest.sha256 {
+                        if previous.sha256 == manifest.sha256
+                            && previous.version == manifest.version
+                        {
                             bail!("already installed");
                         }
+                        ensure!(
+                            version(&previous.version) < version(&manifest.version),
+                            "plugin version must advance"
+                        );
                     }
-                    let scratch = tempfile::tempdir_in(&dir)?;
-                    let file = scratch.path().join("payload.part");
-                    let url = Url::parse(&format!("{BASE}{id}/{}.json", manifest.version))?;
-                    let mut req = DownloadRequest::new(url, file.clone());
-                    req.performance = Performance::UltraFast;
-                    req.expected_sha256 = Some(manifest.sha256.clone());
-                    req.max_bytes = Some(manifest.size);
-                    tokio::time::timeout(
-                        Duration::from_secs(45),
-                        self.transfer.download(&req, &file, cancel, report),
-                    )
-                    .await??;
+                    let payload = if let Some(local) = seed(manifest) {
+                        local
+                    } else {
+                        let scratch = tempfile::tempdir_in(&dir)?;
+                        let file = scratch.path().join("payload.part");
+                        let url = Url::parse(&format!("{BASE}{id}/{}.json", manifest.version))?;
+                        let mut req = DownloadRequest::new(url, file.clone());
+                        req.performance = Performance::UltraFast;
+                        req.expected_sha256 = Some(manifest.sha256.clone());
+                        req.max_bytes = Some(manifest.size);
+                        tokio::time::timeout(
+                            Duration::from_secs(45),
+                            self.transfer.download(&req, &file, cancel, report),
+                        )
+                        .await??;
+                        String::from_utf8(read_bounded(&file, PACK_LIMIT)?)?
+                    };
                     let release = Release {
                         catalog: signed,
-                        payload: String::from_utf8(read_bounded(&file, PACK_LIMIT)?)?,
+                        payload,
                     };
                     release.verify(id)?;
                     ensure!(!cancel.is_cancelled(), "install cancelled");
@@ -349,6 +475,8 @@ impl Engine {
         }
         let mut entries = Vec::new();
         let mut filters = Vec::new();
+        let mut sites = Vec::new();
+        let mut languages = Vec::new();
         if action != "rules" {
             for entry in retired(&dir, &catalog)? {
                 entries.push(json!({"manifest":entry, "installed":entry.version,
@@ -363,12 +491,18 @@ impl Engine {
                 .and_then(|p| p.current.verify(&entry.id).ok());
             let enabled = entry.compatible()
                 && saved.as_ref().is_some_and(|p| p.enabled)
-                && active
-                    .as_ref()
-                    .is_some_and(|(manifest, _)| manifest.compatible());
+                && active.as_ref().is_some_and(|(manifest, _)| {
+                    manifest.compatible() && manifest.permission == entry.permission
+                });
             if action == "rules" {
                 if enabled && let Some((_, rules)) = active {
-                    filters.push(json!({"id":entry.id, "rules":rules}));
+                    match rules {
+                        Content::Web(values) => {
+                            filters.push(json!({"id":entry.id, "rules":values}))
+                        }
+                        Content::Site(values) => sites.extend(values),
+                        Content::Language(lang) => languages.push(lang),
+                    }
                 }
                 continue;
             }
@@ -386,7 +520,7 @@ impl Engine {
         }
         Ok(
             json!({"source":source, "offline":offline, "revision":catalog.revision,
-            "entries":entries,"filters":filters}),
+            "entries":entries,"filters":filters,"sites":sites,"languages":languages}),
         )
     }
 }
@@ -406,9 +540,9 @@ mod tests {
                     .join(format!("{}.json", entry.version)),
             )?
             .replace("\r\n", "\n");
-            assert!(!entry.rules(&bytes)?.is_empty());
-            assert!(entry.rules(&bytes.replacen('a', "b", 1)).is_err());
-            assert_eq!(entry.compatible(), cfg!(windows));
+            entry.rules(&bytes)?;
+            assert!(entry.rules(&(bytes + " ")).is_err());
+            assert_eq!(entry.compatible(), entry.os == "any" || cfg!(windows));
         }
         signed.body.push(' ');
         assert!(signed.verify().is_err());
@@ -420,11 +554,51 @@ mod tests {
         let temp = tempfile::tempdir()?;
         let mut signed = Signed::bundled();
         signed.body = signed.body.replace("adblock", "../test");
-        write_json(&temp.path().join("catalog.json"), &signed)?;
+        write_json(&temp.path().join("catalog-v2.json"), &signed)?;
         assert_eq!(catalog_at(temp.path())?.2, "bundled");
         Ok(())
     }
 
+    #[tokio::test]
+    async fn seeded_packs_have_separate_permissions_and_disable_offline() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = crate::Store::open(dir.path())?;
+        store.accept(crate::storage::POLICY_VERSION)?;
+        let engine = Engine::new(store.clone())?;
+        let cancel = CancellationToken::new();
+        let revision = Signed::bundled().verify()?.revision;
+        for id in [
+            "players",
+            "gallery",
+            "documents",
+            "lang-zh-tw",
+            "lang-de",
+            "lang-es",
+            "lang-ja",
+        ] {
+            engine
+                .web_plugins("install", id, Some(revision), &cancel, |_, _| {})
+                .await?;
+        }
+        let active = engine
+            .web_plugins("rules", "", None, &cancel, |_, _| {})
+            .await?;
+        assert_eq!(active["filters"], json!([]));
+        assert_eq!(active["languages"].as_array().unwrap().len(), 4);
+        assert!(site_rules(&store).iter().any(|s| s.attribute == "data-mp3"));
+        engine
+            .web_plugins("disable", "players", None, &cancel, |_, _| {})
+            .await?;
+        assert!(!site_rules(&store).iter().any(|s| s.attribute == "data-mp3"));
+        engine
+            .web_plugins("remove", "lang-de", None, &cancel, |_, _| {})
+            .await?;
+        let active = engine
+            .web_plugins("rules", "", None, &cancel, |_, _| {})
+            .await?;
+        assert_eq!(active["languages"].as_array().unwrap().len(), 3);
+        Ok(())
+    }
     #[tokio::test]
     async fn installed_state_cannot_supply_rules_without_a_valid_release() -> Result<()> {
         let temp = tempfile::tempdir()?;

@@ -502,7 +502,8 @@
     const sources = ["data-video-url","data-audio-url","data-hls","data-dash","data-manifest",
       "data-hls-url","data-dash-url","data-manifest-url","data-download-url","data-download",
       "data-attachment-url","data-file-url","data-image-url","data-subtitle-url","data-file",
-      "data-href","data-url","data-original","data-original-src","data-lazy-src","data-src","data-srcset"];
+      "data-href","data-url","data-original","data-original-src","data-lazy-src","data-src","data-srcset",
+      ...(globalThis.ufdSiteRules ?? []).map(rule => rule.attribute)];
     const candidates = ["img","video","audio","source","track","picture","a[href]","area[href]",
       "iframe","object","embed","link[as]","model-viewer", ...sources.map(name => "[" + name + "]")].join(",");
     // Keep a bounded set of the most recently changed elements. Only their current

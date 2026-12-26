@@ -33,7 +33,7 @@ internal static class Design
     public static TextBlock Heading(string title, double size)
     {
         var heading = Text(title, size);
-        bool chinese = Language == DefaultLanguage;
+        bool chinese = Language is DefaultLanguage or "zh-TW" or "ja";
         heading.FontFamily = chinese ? ChineseBookFace : LatinBookFace;
         heading.FontWeight = chinese ? FontWeight.SemiBold : FontWeight.Normal;
         heading.LetterSpacing = chinese ? 1.1 : .15;

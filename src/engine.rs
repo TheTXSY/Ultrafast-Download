@@ -12,6 +12,7 @@ use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
+mod components;
 mod delivery;
 mod input;
 mod job;
@@ -161,9 +162,10 @@ impl Engine {
             && matches!(source.scheme(), "http" | "https")
             && source.query().is_none()
             && source.host_str() != Some("drive.google.com");
+        let rules = marketplace::site_rules(&self.store);
         let cache = self.store.root().join("cache").join(format!(
-            "page-v9-{}.json",
-            sha256(source.as_str().as_bytes())
+            "page-v10-{}.json",
+            sha256(&serde_json::to_vec(&(source, &rules))?)
         ));
         if public
             && let Ok(saved) = read_json::<CachedDiscovery>(&cache)
@@ -171,7 +173,8 @@ impl Engine {
         {
             return Ok(LinkResolution::Page(saved.discovery));
         }
-        let resolution = discovery::discover(&self.http, source, allow_private).await?;
+        let resolution =
+            discovery::discover_with_rules(&self.http, source, allow_private, rules).await?;
         if public
             && let LinkResolution::Page(discovery) = &resolution
             && !discovery.assets.is_empty()
@@ -198,7 +201,13 @@ impl Engine {
 
     pub async fn crawl(&self, source: &Url, options: CrawlOptions) -> Result<CrawlResult> {
         self.store.require_consent()?;
-        discovery::crawl(&self.http, source, options).await
+        discovery::crawl(
+            &self.http,
+            source,
+            options,
+            marketplace::site_rules(&self.store),
+        )
+        .await
     }
 
     pub async fn webdav(&self, source: &Url, allow_private: bool) -> Result<Vec<Asset>> {

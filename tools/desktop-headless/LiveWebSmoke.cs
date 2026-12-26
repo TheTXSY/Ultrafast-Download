@@ -48,6 +48,10 @@ public sealed partial class SmokeApp
             if (french)
                 await ClickButton("Français");
             await ClickButton("我同意，开始使用");
+            await ClickButton("插件");
+            await ClickButton("网站适配");
+            await ClickButton("安装");
+            await Find<Button>("停用");
         }
         await ClickButton("设置");
         await ClickButton("外观与存储");
@@ -202,6 +206,13 @@ public sealed partial class SmokeApp
             """);
         await Find<CheckBox>("later.pdf");
         await Find<CheckBox>("after-limit.pdf");
+        await Eval("""
+            const gallery=document.createElement("button");
+            gallery.setAttribute("data-pswp-src","/gallery/original-from-patch");
+            feedTest.append(gallery);
+            """);
+        await Find<CheckBox>("original-from-patch");
+        Console.WriteLine("PASS installed gallery rule discovered a late extensionless image on a long page.");
         var snapshot = await ((LiveWebControl)native).ReadMaterialsAsync(true);
         Require(snapshot?["page"]?["assets"]?.AsArray().Count <= 96 &&
             !snapshot.ToJsonString().Contains("callback.pdf"), "Live handoff overflowed or exposed a sign-in return.");

@@ -16,6 +16,7 @@ internal sealed partial class LiveWebControl : NativeControlHost
         $"{Script("Ufd.PageAssets.js")}\n{Script("Ufd.VisualPicker.js")}");
     private readonly string pickerCode =
         $"globalThis.ufdEmbeddedPicker = true;\nglobalThis.ufdPickerMessages = {ExtensionMessages()};\n{PickerCode.Value}";
+    internal string SiteRules { get; set; } = "[]";
     private readonly string data;
     private readonly Func<bool> allowLocal;
     private readonly TaskCompletionSource handleReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -234,7 +235,7 @@ internal sealed partial class LiveWebControl : NativeControlHost
                 if (ticket != revision || disposed)
                     return;
                 bool initialMotion = ReducedMotion;
-                await Evaluate(web, context, $"globalThis.ufdReducedMotion = {(initialMotion ? "true" : "false")};\n{pickerCode}");
+                await Evaluate(web, context, $"globalThis.ufdSiteRules = {SiteRules};\nglobalThis.ufdReducedMotion = {(initialMotion ? "true" : "false")};\n{pickerCode}");
                 if (ticket == revision && !disposed)
                 {
                     world = context;

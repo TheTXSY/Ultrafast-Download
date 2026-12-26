@@ -1,0 +1,67 @@
+[
+  {
+    "host": "*",
+    "attribute": "data-mp4",
+    "kind": "video"
+  },
+  {
+    "host": "*",
+    "attribute": "data-video-file",
+    "kind": "video"
+  },
+  {
+    "host": "*",
+    "attribute": "data-video-src",
+    "kind": "video"
+  },
+  {
+    "host": "*",
+    "attribute": "data-film-url",
+    "kind": "video"
+  },
+  {
+    "host": "*",
+    "attribute": "data-video-hd",
+    "kind": "video"
+  },
+  {
+    "host": "*",
+    "attribute": "data-mp3",
+    "kind": "audio"
+  },
+  {
+    "host": "*",
+    "attribute": "data-audio-file",
+    "kind": "audio"
+  },
+  {
+    "host": "*",
+    "attribute": "data-audio-src",
+    "kind": "audio"
+  },
+  {
+    "host": "*",
+    "attribute": "data-podcast-url",
+    "kind": "audio"
+  },
+  {
+    "host": "*",
+    "attribute": "data-track-url",
+    "kind": "audio"
+  },
+  {
+    "host": "*",
+    "attribute": "data-m3u8",
+    "kind": "playlist"
+  },
+  {
+    "host": "*",
+    "attribute": "data-hls-src",
+    "kind": "playlist"
+  },
+  {
+    "host": "*",
+    "attribute": "data-dash-src",
+    "kind": "playlist"
+  }
+]

@@ -65,6 +65,8 @@ pub fn policy_digest() -> &'static str {
 #[serde(default)]
 pub struct Settings {
     pub interface_language: InterfaceLanguage,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub patch_language: Option<String>,
     pub performance: Performance,
     pub security: SecurityLevel,
     pub output_directory: Option<PathBuf>,

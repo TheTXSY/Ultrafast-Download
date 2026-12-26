@@ -1,0 +1,124 @@
+[
+  {
+    "id": "gallery",
+    "name": "Gallery",
+    "permission": "site.assets",
+    "ui": {
+      "description": [
+        "相册原图、灯箱与放大图。",
+        "Originals from galleries, lightboxes and magnifiers.",
+        "Originaux des galeries et des visionneuses."
+      ],
+      "examples": [
+        "data-pswp-src",
+        "data-lightbox-src",
+        "data-zoom-src-url"
+      ]
+    },
+    "version": "1.0.0"
+  },
+  {
+    "id": "players",
+    "name": "Player",
+    "permission": "site.assets",
+    "ui": {
+      "description": [
+        "查找自定义播放器的影音地址和播放列表。",
+        "Find audio, video and manifests in custom players.",
+        "Audio, vidéo et listes des lecteurs intégrés."
+      ],
+      "examples": [
+        "data-mp4",
+        "data-film-url",
+        "data-audio-file"
+      ]
+    },
+    "version": "1.0.0"
+  },
+  {
+    "id": "documents",
+    "name": "Library",
+    "permission": "site.assets",
+    "ui": {
+      "description": [
+        "补充电子书、讲义、附件和字幕。",
+        "Find ebooks, course files, attachments and captions.",
+        "Livres, supports de cours, pièces jointes et sous-titres."
+      ],
+      "examples": [
+        "data-pdf-url",
+        "data-attachment-src",
+        "data-file-download"
+      ]
+    },
+    "version": "1.0.0"
+  },
+  {
+    "id": "lang-es",
+    "name": "Español",
+    "permission": "ui.language",
+    "ui": {
+      "description": [
+        "常用界面译文，未涵盖的文字使用英语。",
+        "Common controls, with English for untranslated text.",
+        "Commandes courantes, avec repli en anglais."
+      ],
+      "examples": [
+        "es",
+        "132%"
+      ]
+    },
+    "version": "1.0.0"
+  },
+  {
+    "id": "lang-ja",
+    "name": "日本語",
+    "permission": "ui.language",
+    "ui": {
+      "description": [
+        "常用界面译文，未涵盖的文字使用英语。",
+        "Common controls, with English for untranslated text.",
+        "Commandes courantes, avec repli en anglais."
+      ],
+      "examples": [
+        "ja",
+        "116%"
+      ]
+    },
+    "version": "1.0.0"
+  },
+  {
+    "id": "lang-de",
+    "name": "Deutsch",
+    "permission": "ui.language",
+    "ui": {
+      "description": [
+        "常用界面译文，未涵盖的文字使用英语。",
+        "Common controls, with English for untranslated text.",
+        "Commandes courantes, avec repli en anglais."
+      ],
+      "examples": [
+        "de",
+        "145%"
+      ]
+    },
+    "version": "1.0.0"
+  },
+  {
+    "id": "lang-zh-tw",
+    "name": "繁體中文",
+    "permission": "ui.language",
+    "ui": {
+      "description": [
+        "繁体中文界面，未涵盖的文字使用简体中文。",
+        "Traditional Chinese with Simplified Chinese fallback.",
+        "Chinois traditionnel, avec repli en chinois simplifié."
+      ],
+      "examples": [
+        "zh-TW",
+        "105%"
+      ]
+    },
+    "version": "1.0.0"
+  }
+]

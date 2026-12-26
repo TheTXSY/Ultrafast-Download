@@ -202,6 +202,7 @@ impl Session {
         }
         if op == "language" && !store.accepted() {
             let settings = store.update_settings(|settings| {
+                settings.patch_language = None;
                 settings.interface_language = arg(p, "interface_language")?;
                 Ok(())
             })?;
@@ -215,6 +216,18 @@ impl Session {
         };
         let get_url = || arg::<Url>(p, "url");
         match op {
+            "program-update" => self
+                .engine
+                .components(
+                    p["action"].as_str().unwrap_or("check"),
+                    p["file"].as_str(),
+                    p["digest"].as_str(),
+                    &self.shutdown,
+                    |done, total| {
+                        send(json!({"event":"plugin-progress","value":{"done":done,"total":total}}))
+                    },
+                )
+                .await,
             "web-plugins" => self
                 .engine
                 .web_plugins(
@@ -277,8 +290,25 @@ impl Session {
                 }
             }
             "settings" => {
+                let custom = if let Some(code) = p["patch_language"].as_str() {
+                    let packs = self
+                        .engine
+                        .web_plugins("rules", "", None, &self.shutdown, |_, _| {})
+                        .await?;
+                    let lang = packs["languages"]
+                        .as_array()
+                        .and_then(|values| values.iter().find(|l| l["locale"] == code))
+                        .context("language pack missing or disabled")?;
+                    Some((code.to_owned(), arg::<InterfaceLanguage>(lang, "fallback")?))
+                } else {
+                    None
+                };
                 let s = store.update_settings(|s| {
-                    if p.get("interface_language").is_some() {
+                    if let Some((locale, fallback)) = custom {
+                        s.patch_language = Some(locale);
+                        s.interface_language = fallback;
+                    } else if p.get("interface_language").is_some() {
+                        s.patch_language = None;
                         s.interface_language = arg(p, "interface_language")?;
                     }
                     if let Some(v) = p.get("performance") {

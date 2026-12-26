@@ -44,6 +44,16 @@ The integrated live webpage requires Microsoft Edge WebView2 on Windows. On macO
 
 The picker can only offer assets the page makes accessible. Use **Show on page** in a result’s menu to find it again.
 
+## Pick your patches in UFD 0.6.2
+
+Open **Plugins** and choose a category. Small site and language packs are included for offline installation.
+
+- **Websites** adds rules for original photos, custom audio and video players, lecture notes and captions. Install a pack, then search again or reload the page.
+- **Languages** adds Traditional Chinese and starter translations for Spanish, Japanese and German. Choose **Use language**, then restart. Missing strings fall back to Simplified Chinese or English.
+- **App updates** checks a separate signed manifest. Review how many files will change or open an offline manifest. UFD copies unchanged program files locally and fetches only changed files. Open the new portable folder when it is ready. Keep the previous copy to switch back. Profiles and download history stay in their original location.
+
+The web filters remain optional and only apply to the integrated Windows browser. See [pack formats](Plugins/README.md) and [component updates](Updates/README.md).
+
 ## Save just the part you need with In Focus
 
 1. Click **In Focus** beside a video or audio track. Scroll over the timeline to zoom at the pointer. Hold **Shift** and scroll to pan. Drag the two handles, or open **Captions** and pick a line to set the time range.

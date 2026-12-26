@@ -416,8 +416,7 @@ public partial class MainWindow
                 Button(T("恢复原计划"), () => Do(() => core.Call("power", new { restore = true })), "flat"));
             protectionGroup.Children.Add(Card(Preference(power, powerActions, Language == DefaultLanguage ? 555 : 740)));
         }
-        var language = LanguageChooser(NormalizeLanguage(Str(settings, "interface_language")),
-            code => Save(new { interface_language = code }), restartRequired: true);
+        var language = LanguageChooser(SelectedLocale(), SelectLocale, restartRequired: true);
         var motion = Toggle(T("减少动态效果"), settings?["reduced_motion"]?.GetValue<bool>() == true,
             v => Do(() => Save(new { reduced_motion = v })));
         var motionHint = Text(OperatingSystem.IsWindows() ? T("Windows 关闭动画时，UFD 也会自动减少动效。")

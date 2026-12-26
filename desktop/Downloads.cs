@@ -29,7 +29,7 @@ public partial class MainWindow
         ToolTip.SetTip(link, OperatingSystem.IsMacOS() ? T("定位链接输入框  ⌘L") : T("定位链接输入框  Ctrl+L"));
         link.SizeChanged += (_, e) =>
         {
-            double required = Language switch { "fr" => 320, "en" => 266, _ => 228 };
+            double required = IsPack(Language) ? 245 * LabelScale : Language switch { "fr" => 320, "en" => 266, _ => 228 };
             link.PlaceholderText = e.NewSize.Width < required ? T("粘贴链接") : T("粘贴网页、分享链接或文件地址");
         };
         link.KeyDown += (_, e) => { if (e.Key == Key.Enter && !resolving) { e.Handled = true; Do(() => Inspect(false)); } };

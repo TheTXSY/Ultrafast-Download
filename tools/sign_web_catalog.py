@@ -31,6 +31,7 @@ def main():
     cli = argparse.ArgumentParser()
     cli.add_argument("--init", action="store_true", help="Create a new current-user signing key once")
     cli.add_argument("--revision", type=int, required=True)
+    cli.add_argument("--patches", action="store_true", help="Build the 0.6.2+ catalog with declarative patches")
     args = cli.parse_args()
     if args.init:
         with keyfile.open("xb") as f:
@@ -40,7 +41,7 @@ def main():
     print("Pinned public key", public)
     if not args.init and public not in Path("src/engine/marketplace.rs").read_text("utf-8"):
         raise ValueError("Wrong signing key")
-    catalog = root / "catalog.json"
+    catalog = root / ("catalog-v2.json" if args.patches else "catalog.json")
     if catalog.exists() and json.loads(catalog.read_bytes())["revision"] >= args.revision:
         raise ValueError("Advance the revision")
     entries = []
@@ -52,9 +53,20 @@ def main():
         entries.append(dict(id=name, name=title, version=version, api=1, os="windows", arch="any",
                             minimum="0.6.1", before="1.0.0", permission="web.filter-host",
                             size=len(data), sha256=hashlib.sha256(data).hexdigest()))
-    data = (json.dumps(dict(revision=args.revision, plugins=entries), indent=2) + "\n").encode()
+    if args.patches:
+        for pack in json.loads((root / "packs.json").read_bytes()):
+            if pack["permission"] not in ("site.assets", "ui.language"):
+                raise ValueError("Unsupported patch permission")
+            path = root / pack["id"] / (pack["version"] + ".json")
+            if root.resolve() not in path.resolve().parents:
+                raise ValueError("Unexpected pack path")
+            data = path.read_bytes().replace(b"\r\n", b"\n")
+            json.loads(data)
+            entries.append(dict(**pack, api=1, os="any", arch="any", minimum="0.6.2",
+                                before="1.0.0",size=len(data), sha256=hashlib.sha256(data).hexdigest()))
+    data = (json.dumps(dict(revision=args.revision, plugins=entries), indent=2, ensure_ascii=False) + "\n").encode()
     catalog.write_bytes(data)
-    (root / "catalog.sig").write_bytes(key.sign(data).hex().encode() + b"\n")
+    catalog.with_suffix(".sig").write_bytes(key.sign(data).hex().encode() + b"\n")
 
 
 if __name__ == "__main__":

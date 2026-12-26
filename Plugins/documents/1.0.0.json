@@ -1,0 +1,47 @@
+[
+  {
+    "host": "*",
+    "attribute": "data-pdf-url",
+    "kind": "file"
+  },
+  {
+    "host": "*",
+    "attribute": "data-epub-url",
+    "kind": "file"
+  },
+  {
+    "host": "*",
+    "attribute": "data-document-url",
+    "kind": "file"
+  },
+  {
+    "host": "*",
+    "attribute": "data-attachment-src",
+    "kind": "file"
+  },
+  {
+    "host": "*",
+    "attribute": "data-slides-url",
+    "kind": "file"
+  },
+  {
+    "host": "*",
+    "attribute": "data-caption-url",
+    "kind": "file"
+  },
+  {
+    "host": "*",
+    "attribute": "data-file-download",
+    "kind": "file"
+  },
+  {
+    "host": "*",
+    "attribute": "data-download-href",
+    "kind": "file"
+  },
+  {
+    "host": "*",
+    "attribute": "data-transcript-url",
+    "kind": "file"
+  }
+]

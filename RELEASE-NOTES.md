@@ -1,4 +1,12 @@
-# UFD 0.6.1 · Safe Passage
+# UFD 0.6.2
+
+- **Plugins** now separates web filters, website rules, languages and application updates.
+- **Website patches** add support for galleries, custom players and documents. Install or disable them without rebuilding UFD.
+- **Language packs** add Traditional Chinese converted from Simplified Chinese and partial Spanish, German and Japanese interfaces. Restart after selecting a pack. The original policy texts remain unchanged.
+- **Component updates** verify a signed file inventory, reuse matching files and build a separate portable copy. No background updater runs.
+- **Concurrent settings** retain the slower-write fix from the refreshed 0.6.1 release.
+
+## UFD 0.6.1 · Safe Passage
 
 - On Windows, open a page directly in **Web view**. Choose a private, session-only or remembered profile and sign in on the site.
 - **Live assets** prioritizes newly updated links, including on long pages. Search by name or website, keep your picks as the page changes, then review them in the asset list.

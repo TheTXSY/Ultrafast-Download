@@ -25,6 +25,7 @@ def main():
     parser.add_argument("--stream-video", type=Path, help="fragmented H.264 MP4 for the embedded HLS fixture")
     parser.add_argument("--node", default="node")
     parser.add_argument("--languages", action="store_true", help="exercise both translations and language persistence")
+    parser.add_argument("--patch-locales", action="store_true", help="restart in installed patch languages and exercise compact layouts")
     parser.add_argument("--install-processing", action="store_true",
                         help="Windows x64 only: download the pinned FFmpeg package into the disposable test store")
     args = parser.parse_args()
@@ -255,6 +256,23 @@ def main():
         inspector = cli.with_name("ufd-inspect.exe")
         if cli.suffix == ".exe" and inspector.is_file():
             shutil.copy2(inspector, output / inspector.name)
+        if args.patch_locales:
+            from fixture_policy import accept_fixture_policy
+            from smoke_patches import Session
+            profile=root/"data"
+            args_cli=[str(cli),"--data-dir",str(profile)]
+            accept_fixture_policy(args_cli)
+            for locale in ("de","ja","es","zh-TW"):
+                session=Session(args_cli)
+                try:
+                    revision=session.call()["revision"]
+                    session.call(action="install",plugin="lang-"+locale.lower(),revision=revision)
+                    session.call("settings",patch_language=locale)
+                finally:
+                    session.close()
+                subprocess.run([args.dotnet,str(output/"Ufd.Desktop.Headless.dll"),
+                    "--data-dir",str(profile),"--patch-locale",locale],check=True,timeout=45)
+            return
         if args.install_processing:
             from fixture_policy import accept_fixture_policy
             accept_fixture_policy([str(cli), "--data-dir", str(root / "data")])

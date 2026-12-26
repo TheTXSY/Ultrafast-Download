@@ -135,7 +135,12 @@ impl Engine {
                     cancel,
                     tokio::time::timeout(
                         Duration::from_secs(18),
-                        discovery::discover(&self.http, origin, request.allow_private),
+                        discovery::discover_with_rules(
+                            &self.http,
+                            origin,
+                            request.allow_private,
+                            super::marketplace::site_rules(&self.store),
+                        ),
                     ),
                 )
                 .await?;

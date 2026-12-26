@@ -198,9 +198,9 @@ public partial class MainWindow : Window
 
     private void ResizeTabs(double windowWidth)
     {
-        double fullWidth = Language == DefaultLanguage ? LensBase : 124;
+        double fullWidth = Language == DefaultLanguage ? LensBase : Math.Max(124, Math.Ceiling(106 * LabelScale));
         double room = Math.Floor((windowWidth - 304) / tabs.Count);
-        bool compact = windowWidth > 0 && room < (Language == DefaultLanguage ? 74 : 120);
+        bool compact = windowWidth > 0 && room < (Language == DefaultLanguage ? 74 : fullWidth - 4);
         foreach (var button in WindowControls.Children)
             button.Width = windowWidth is > 0 and < 516 ? 32 : 37;
         double width = compact ? Math.Clamp(Math.Floor((windowWidth - 244) / tabs.Count), 42, 48) : windowWidth == 0 ? fullWidth : Math.Min(fullWidth, room);
@@ -266,7 +266,7 @@ public partial class MainWindow : Window
         SetGlyph(Dismiss, "close", T("关闭"));
         ToolTip.SetTip(Dismiss, T("关闭提示 (Esc)"));
         EngineLabel.Text = T("正在连接");
-        Mode.Text = T("便携版 {0}", typeof(MainWindow).Assembly.GetName().Version?.ToString(3)) + "  ·  Safe Passage";
+        Mode.Text = T("便携版 {0}", typeof(MainWindow).Assembly.GetName().Version?.ToString(3));
         ResizeTabs(Bounds.Width);
     }
 
@@ -278,7 +278,13 @@ public partial class MainWindow : Window
         folder = ShellPath(Str(init, "folder"));
         settings = init["settings"];
         scannerSupport = init["scannerSupport"];
-        SetLanguage(Str(settings, "interface_language"));
+        RegisterPacks(null);
+        if (init["accepted"]?.GetValue<bool>() == true && Directory.Exists(Path.Combine(root, "web-plugins")))
+        {
+            try { RegisterPacks((await core.Call("web-plugins", new { action = "rules" }))?["languages"]); }
+            catch (IOException) { /* Keep the built-in fallback available offline. */ }
+        }
+        SetLanguage(SelectedLocale());
         RefreshLanguage();
         network = new NetworkDashboard();
         mediaSupport = init["mediaSupport"];

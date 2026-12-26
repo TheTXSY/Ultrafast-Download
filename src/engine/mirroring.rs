@@ -32,7 +32,12 @@ impl Engine {
         self.store.require_consent()?;
         let (result, scope) = operation(
             &cancel,
-            discovery::crawl_with_snapshots(&self.http, root, options),
+            discovery::crawl_with_snapshots(
+                &self.http,
+                root,
+                options,
+                super::marketplace::site_rules(&self.store),
+            ),
         )
         .await??;
         self.save_snapshot(
@@ -59,7 +64,13 @@ impl Engine {
         self.store.require_consent()?;
         let (result, scope) = operation(
             &cancel,
-            discovery::rendered_snapshot(&self.http, url, html, allow_private),
+            discovery::rendered_snapshot(
+                &self.http,
+                url,
+                html,
+                allow_private,
+                super::marketplace::site_rules(&self.store),
+            ),
         )
         .await??;
         self.save_snapshot(result, scope, output, allow_private, cancel, handler)

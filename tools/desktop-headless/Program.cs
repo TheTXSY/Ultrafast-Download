@@ -13,6 +13,7 @@ using Avalonia.Interactivity;
 using Avalonia.Media.Imaging;
 using Avalonia.VisualTree;
 using Ufd.Desktop;
+using static Ufd.Desktop.Localization;
 
 namespace Ufd.DesktopSmoke;
 
@@ -45,6 +46,12 @@ public sealed partial class SmokeApp : App
         {
             try
             {
+                if (args.Contains("--patch-locale"))
+                {
+                    await CheckPatchLocale(window, args[Array.IndexOf(args,"--patch-locale") + 1]);
+                    window.Close();
+                    return;
+                }
                 if (args.Contains("--check-policy-decline"))
                 {
                     await CheckPolicyDecline(window, data);
@@ -127,6 +134,36 @@ public sealed partial class SmokeApp : App
         Require(!File.Exists(Path.Combine(data, "consent.json")), "Reading the policy wrote a receipt.");
         await Press("不同意并退出");
         Console.WriteLine("PASS summary, copy, liability, regional terms, compact view and decline.");
+    }
+
+    private static async Task CheckPatchLocale(Window window, string locale)
+    {
+        await Until(() => Language == locale && window.GetVisualDescendants().OfType<TextBlock>()
+            .Any(b => b.Text == T("下载工作台")) ? window : null, "stored locale and dashboard " + locale);
+        Require(T("插件") == (locale switch { "de" => "Erweiterungen", "es" => "Complementos",
+            "ja" => "プラグイン", "zh-TW" => "外掛", _ => "" }), "Language fallback used in place of translation.");
+        Task<Button> Find(string title) => Until(() => window.GetVisualDescendants().OfType<Button>()
+            .FirstOrDefault(b => b.IsEffectivelyVisible && b.IsEffectivelyEnabled &&
+                AutomationProperties.GetName(b) == T(title)), title);
+        await Click(window, await Find("插件"),verifyPaint:false);
+        await Click(window, await Find("语言包"),verifyPaint:false);
+        foreach (int width in new[] { 590, 820, 1160 })
+        {
+            window.Width = width;
+            await Task.Delay(320);
+            foreach (string title in new[]{"网页过滤","网站适配","语言包","程序更新"})
+            {
+                var b=await Find(title);
+                var edge=b.TranslatePoint(new Point(b.Bounds.Width-2,1),window);
+                Require(edge is { } p && new Rect(window.ClientSize).Contains(p), "Clipped: " + T(title));
+            }
+            if (Environment.GetEnvironmentVariable("UFD_TEST_DASHBOARD_CAPTURES") is { Length: > 0 } directory)
+            {
+                using var image = window.CaptureRenderedFrame() ?? throw new InvalidOperationException("Missing patch frame.");
+                image.Save(Path.Combine(directory,$"locale-{locale}-{width}.png"),PngBitmapEncoderOptions.Default);
+            }
+        }
+        Console.WriteLine($"PASS installed {locale}, restart, navigation and responsive patch controls");
     }
 
     private static async Task CheckLanguages(Window window, string fixture, string data, bool restarted)
@@ -603,6 +640,26 @@ public sealed partial class SmokeApp : App
             await Button("卸载");
             await Until(() => !Directory.EnumerateFiles(Path.Combine(data, "web-plugins"), "pack-*.json").Any()
                 ? window : null, "web plugin removal");
+            await Button("网站适配");
+            await CaptureDashboard("patch-sites");
+            await Button("安装");
+            await Find<Button>("停用");
+            await Button("卸载");
+            await Until(() => !Directory.EnumerateFiles(Path.Combine(data,"web-plugins"),"pack-*.json").Any()
+                ? window : null,"site rule removal");
+            await Button("语言包");
+            await Button("安装");
+            await Find<Button>("应用语言");
+            await Button("应用语言");
+            await Find<TextBlock>("语言已保存，下次启动 UFD 时生效。");
+            await CaptureDashboard("patch-languages");
+            await Button("卸载");
+            await Until(() => !Directory.EnumerateFiles(Path.Combine(data,"web-plugins"),"pack-*.json").Any()
+                ? window : null,"language removal");
+            await Button("程序更新");
+            await Find<Button>("打开离线清单");
+            await CaptureDashboard("patch-updates");
+            Console.WriteLine("PASS site packs, language selection, uninstall and independent program updates.");
             await Button("下载");
             await Find<TextBlock>("网络状况");
             Console.WriteLine("PASS install, disable and remove through the plugin tab.");

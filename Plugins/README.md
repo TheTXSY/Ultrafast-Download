@@ -7,7 +7,23 @@ Open **Plugins** in UFD 0.6.1 or later. Choose a compatible pack, review its sco
 | [HyperShield Web · AdBlock](adblock/) | Three strengths for advertising hosts. |
 | [HyperShield Web · Metrics](metrics/) | Optional blocking of third-party measurement services. |
 
-These packs work in the Windows embedded web view. They do not affect your system browser. Sites may break with filters on. Use the site's pause control to diagnose issues. A matched request is not proof of an ad or tracker.
+These filters work in the Windows embedded web view. They do not affect your system browser. Sites may break with filters on. Use the site's pause control to diagnose issues. A matched request is not proof of an ad or tracker.
+
+### Website and language packs in 0.6.2
+
+The [v2 catalog](catalog-v2.json) keeps the original filter packs and adds cross-platform data packs. The original catalog remains available for 0.6.1.
+
+| Pack | Scope |
+| --- | --- |
+| Gallery | Original and high-resolution image attributes, including PhotoSwipe |
+| Player | Media sources, podcasts, HLS and DASH attributes |
+| Library | PDFs, ebooks, attachments, slides, transcripts and captions |
+| 繁體中文 | Converted interface text with a Simplified Chinese fallback |
+| Español, 日本語, Deutsch | Common controls with an English fallback |
+
+Each site rule names a host suffix or `*`, a bounded `data-` attribute and a media kind. The reader uses ordinary URL validation and keeps the site's access restrictions. It does not evaluate scripts from packs. Search again or reload the integrated web view after a change. Language packs contain plain strings keyed by the original labels, a culture name, fallback language and bounded sizing hint. No XAML, commands or executable code are loaded. Policy text uses a built-in language.
+
+To propose a pack, add a versioned JSON file and a localized entry in [packs.json](packs.json). Use a fresh version for any changed payload. Maintainers sign the catalog using `python tools/sign_web_catalog.py --patches --revision N`, with N above the current revision. Only built-in starter versions work without a network download. Program files use an [independent signed manifest](../Updates/README.md).
 
 ## Format and trust
 

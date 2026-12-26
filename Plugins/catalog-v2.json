@@ -1,0 +1,202 @@
+{
+  "revision": 4,
+  "plugins": [
+    {
+      "id": "adblock",
+      "name": "AdBlock",
+      "version": "1.0.0",
+      "api": 1,
+      "os": "windows",
+      "arch": "any",
+      "minimum": "0.6.1",
+      "before": "1.0.0",
+      "permission": "web.filter-host",
+      "size": 443,
+      "sha256": "306765201a3f3e837dff57dc1b456276aa2540e1a793a85acb34795d26ecf188"
+    },
+    {
+      "id": "metrics",
+      "name": "Metrics",
+      "version": "1.0.0",
+      "api": 1,
+      "os": "windows",
+      "arch": "any",
+      "minimum": "0.6.1",
+      "before": "1.0.0",
+      "permission": "web.filter-host",
+      "size": 303,
+      "sha256": "da1873ef0c0eaf853ee45bb14494ff24c7ae9315b2a1ba336ed6cc80e40ea8ee"
+    },
+    {
+      "id": "gallery",
+      "name": "Gallery",
+      "permission": "site.assets",
+      "ui": {
+        "description": [
+          "相册原图、灯箱与放大图。",
+          "Originals from galleries, lightboxes and magnifiers.",
+          "Originaux des galeries et des visionneuses."
+        ],
+        "examples": [
+          "data-pswp-src",
+          "data-lightbox-src",
+          "data-zoom-src-url"
+        ]
+      },
+      "version": "1.0.0",
+      "api": 1,
+      "os": "any",
+      "arch": "any",
+      "minimum": "0.6.2",
+      "before": "1.0.0",
+      "size": 743,
+      "sha256": "1eba7d4a9fcd3ecea332bf098b6499fe2131b49a33d37869e3544d96885d1458"
+    },
+    {
+      "id": "players",
+      "name": "Player",
+      "permission": "site.assets",
+      "ui": {
+        "description": [
+          "查找自定义播放器的影音地址和播放列表。",
+          "Find audio, video and manifests in custom players.",
+          "Audio, vidéo et listes des lecteurs intégrés."
+        ],
+        "examples": [
+          "data-mp4",
+          "data-film-url",
+          "data-audio-file"
+        ]
+      },
+      "version": "1.0.0",
+      "api": 1,
+      "os": "any",
+      "arch": "any",
+      "minimum": "0.6.2",
+      "before": "1.0.0",
+      "size": 1047,
+      "sha256": "fc53e8fbbddda2eb4bac6db1a8dfa59d37532e92e7dad76ef40257525ff18e26"
+    },
+    {
+      "id": "documents",
+      "name": "Library",
+      "permission": "site.assets",
+      "ui": {
+        "description": [
+          "补充电子书、讲义、附件和字幕。",
+          "Find ebooks, course files, attachments and captions.",
+          "Livres, supports de cours, pièces jointes et sous-titres."
+        ],
+        "examples": [
+          "data-pdf-url",
+          "data-attachment-src",
+          "data-file-download"
+        ]
+      },
+      "version": "1.0.0",
+      "api": 1,
+      "os": "any",
+      "arch": "any",
+      "minimum": "0.6.2",
+      "before": "1.0.0",
+      "size": 744,
+      "sha256": "954a839b41f50de5704717115909d78c72528dc2490529934990f70cdd92360e"
+    },
+    {
+      "id": "lang-es",
+      "name": "Español",
+      "permission": "ui.language",
+      "ui": {
+        "description": [
+          "常用界面译文，未涵盖的文字使用英语。",
+          "Common controls, with English for untranslated text.",
+          "Commandes courantes, avec repli en anglais."
+        ],
+        "examples": [
+          "es",
+          "132%"
+        ]
+      },
+      "version": "1.0.0",
+      "api": 1,
+      "os": "any",
+      "arch": "any",
+      "minimum": "0.6.2",
+      "before": "1.0.0",
+      "size": 9073,
+      "sha256": "f846d07e442b435834cec4393aaff71fac61bd97cc9127d5dfe5900d17573e14"
+    },
+    {
+      "id": "lang-ja",
+      "name": "日本語",
+      "permission": "ui.language",
+      "ui": {
+        "description": [
+          "常用界面译文，未涵盖的文字使用英语。",
+          "Common controls, with English for untranslated text.",
+          "Commandes courantes, avec repli en anglais."
+        ],
+        "examples": [
+          "ja",
+          "116%"
+        ]
+      },
+      "version": "1.0.0",
+      "api": 1,
+      "os": "any",
+      "arch": "any",
+      "minimum": "0.6.2",
+      "before": "1.0.0",
+      "size": 10007,
+      "sha256": "7d740e6f898545d5a3741ad21424f66f40c6bc30a376ee1116d437fa4822a304"
+    },
+    {
+      "id": "lang-de",
+      "name": "Deutsch",
+      "permission": "ui.language",
+      "ui": {
+        "description": [
+          "常用界面译文，未涵盖的文字使用英语。",
+          "Common controls, with English for untranslated text.",
+          "Commandes courantes, avec repli en anglais."
+        ],
+        "examples": [
+          "de",
+          "145%"
+        ]
+      },
+      "version": "1.0.0",
+      "api": 1,
+      "os": "any",
+      "arch": "any",
+      "minimum": "0.6.2",
+      "before": "1.0.0",
+      "size": 9175,
+      "sha256": "8d3c16b3ccdde670490501fb9802cd0351f961294597fb3b7d5d985689b30646"
+    },
+    {
+      "id": "lang-zh-tw",
+      "name": "繁體中文",
+      "permission": "ui.language",
+      "ui": {
+        "description": [
+          "繁体中文界面，未涵盖的文字使用简体中文。",
+          "Traditional Chinese with Simplified Chinese fallback.",
+          "Chinois traditionnel, avec repli en chinois simplifié."
+        ],
+        "examples": [
+          "zh-TW",
+          "105%"
+        ]
+      },
+      "version": "1.0.0",
+      "api": 1,
+      "os": "any",
+      "arch": "any",
+      "minimum": "0.6.2",
+      "before": "1.0.0",
+      "size": 48201,
+      "sha256": "f697770540b51a36f71ac379a7ad4b63a747974a17bf620c021a23eb3078e289"
+    }
+  ]
+}

@@ -34,7 +34,7 @@ def main():
                 assert call("list")["source"] == "cache"
                 for item in data["entries"]:
                     name = item["manifest"]["id"]
-                    if not item["compatible"]:
+                    if not item["compatible"] or item["manifest"]["permission"] != "web.filter-host":
                         continue
                     call("install", name, data["revision"] + 1, "catalog changed")
                     assert not call("rules")["filters"]
