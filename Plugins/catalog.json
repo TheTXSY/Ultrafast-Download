@@ -1,0 +1,31 @@
+{
+  "revision": 1,
+  "plugins": [
+    {
+      "id": "adblock",
+      "name": "AdBlock",
+      "version": "1.0.0",
+      "api": 1,
+      "os": "windows",
+      "arch": "any",
+      "minimum": "0.6.1",
+      "before": "1.0.0",
+      "permission": "web.filter-host",
+      "size": 443,
+      "sha256": "306765201a3f3e837dff57dc1b456276aa2540e1a793a85acb34795d26ecf188"
+    },
+    {
+      "id": "metrics",
+      "name": "Metrics",
+      "version": "1.0.0",
+      "api": 1,
+      "os": "windows",
+      "arch": "any",
+      "minimum": "0.6.1",
+      "before": "1.0.0",
+      "permission": "web.filter-host",
+      "size": 303,
+      "sha256": "da1873ef0c0eaf853ee45bb14494ff24c7ae9315b2a1ba336ed6cc80e40ea8ee"
+    }
+  ]
+}
