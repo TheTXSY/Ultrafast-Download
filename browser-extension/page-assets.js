@@ -1,5 +1,5 @@
 // Chrome runs this function in the active tab's isolated world.
-function collectPageAssets(visual, nativeMedia, target) {
+function collectPageAssets(visual, nativeMedia, target, prioritize) {
   const assets = new Map();
   // Keep the picker and Rust discovery suffixes in sync (checked in formats.rs).
   const kinds = {
@@ -40,6 +40,12 @@ function collectPageAssets(visual, nativeMedia, target) {
     try {
       const url = new URL(raw, base);
       if (!/^https?:$/.test(url.protocol) || url.username || url.password || url.href.length > 8192) return null;
+      // Signed media URLs may be valid, but never forward explicit login responses.
+      if (url.search) {
+        const keys = new Set(Array.from(url.searchParams.keys(), key => key.toLowerCase()));
+        if ((keys.has("code") && keys.has("state")) || ["access_token", "id_token", "refresh_token",
+            "oauth_verifier", "samlresponse"].some(key => keys.has(key))) return null;
+      }
       url.hash = "";
       return url;
     } catch { return null; }
@@ -80,6 +86,7 @@ function collectPageAssets(visual, nativeMedia, target) {
     // Hit testing has a separate rectangle budget. The picker applies the
     // transfer limits only after it knows what the user actually selected.
     if (visual) return visual(element, item);
+    if (element && prioritize) prioritize(element, item);
     if (assets.has(url.href)) return true;
     if (assets.size >= 96) return false;
     // Allow three UTF-8 bytes per code unit after JSON escaping.
@@ -165,7 +172,7 @@ function collectPageAssets(visual, nativeMedia, target) {
       add(url, "playlist", player?.name, player?.element);
   }
   const mainPlayer = unresolved.get(document)?.element;
-  if (visual && nativeMedia && mainPlayer?.localName === "video" &&
+  if ((visual || prioritize) && nativeMedia && mainPlayer?.localName === "video" &&
       counts.get(document) === 1 && observed.get(document)?.size === 0)
     add(nativeMedia.url, nativeMedia.kind, nativeMedia.name, mainPlayer);
   const cover = document.querySelector("meta[property='og:image'], meta[property='og:image:secure_url']");

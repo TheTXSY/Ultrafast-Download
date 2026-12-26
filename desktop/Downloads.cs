@@ -102,12 +102,24 @@ public partial class MainWindow
         }
         link.TextChanged += (_, _) => UpdateShortcut();
         UpdateShortcut();
-        var shortcuts = new[] { quickDownload,
+        var shortcuts = new List<Button> { quickDownload,
             Quick("batch", T("批量链接"), () => Navigate(2)), Quick("torrent", T("种子文件"), () => Do(() => Import(true))),
             Quick("folder", T("本地素材"), () => Do(() => Import(false))) };
-        var quick = Columns("*,*,*,*", shortcuts);
+        if (OperatingSystem.IsWindows())
+            shortcuts.Insert(1, Quick("globe", T("内置网页"), () => Do(async () =>
+            {
+                string input = link.Text?.Trim() ?? "";
+                var url = input.Length == 0 ? liveWeb?.Current : WebAddress(AddressFromShare(input));
+                if (url == null)
+                {
+                    link.Focus();
+                    throw new IOException(T("请输入完整的 HTTP 或 HTTPS 地址。"));
+                }
+                await OpenLivePage(url);
+            })));
+        var quick = Columns(string.Join(",", shortcuts.Select(_ => "*")), [.. shortcuts]);
         quick.ColumnSpacing = 0;
-        for (int i = 0; i < shortcuts.Length - 1; i++)
+        for (int i = 0; i < shortcuts.Count - 1; i++)
         {
             var seam = new Border { Background = Edge, Width = 1, Height = 18,
                 HorizontalAlignment = HorizontalAlignment.Right, IsHitTestVisible = false };
@@ -211,7 +223,7 @@ public partial class MainWindow
         bool? lastCompact = null;
         hero.SizeChanged += (_, e) =>
         {
-            bool narrow = e.NewSize.Width < (Language == DefaultLanguage ? 575 : 865);
+            bool narrow = e.NewSize.Width < (Language == DefaultLanguage ? 655 : 955);
             bool compact = e.NewSize.Width < (Language == DefaultLanguage ? 480 : 620);
             arrow.IsVisible = !compact;
             inspectLabel.Text = compact && Language != DefaultLanguage ? T("识别") : T("识别链接");

@@ -1,0 +1,479 @@
+//! Signed, declarative WebView host filters. No plugin code runs in either process.
+use super::Engine;
+use crate::{
+    DownloadRequest, Performance, net,
+    storage::{create_directory, read_bounded, sha256, write_json},
+};
+use anyhow::{Context, Result, bail, ensure};
+use ed25519_dalek::{Signature, VerifyingKey};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{collections::HashSet, path::Path, time::Duration};
+use tokio_util::sync::CancellationToken;
+use url::Url;
+
+const BASE: &str = "https://raw.githubusercontent.com/TheTXSY/Ultrafast-Download/main/Plugins/";
+const KEY: &str = "dc7f0562df152502d6ab53996c264f0142222a81402d6ef4347962e2cfb518d1";
+const CATALOG_LIMIT: usize = 32768;
+const PACK_LIMIT: u64 = 65536;
+const STATE_LIMIT: u64 = 512 * 1024;
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Signed {
+    body: String,
+    signature: String,
+}
+#[derive(Deserialize)]
+struct Catalog {
+    revision: u64,
+    plugins: Vec<Manifest>,
+}
+#[derive(Serialize, Deserialize)]
+struct Manifest {
+    id: String,
+    name: String,
+    version: String,
+    api: u32,
+    os: String,
+    arch: String,
+    minimum: String,
+    before: String,
+    permission: String,
+    size: u64,
+    sha256: String,
+}
+#[derive(Serialize, Deserialize)]
+struct Release {
+    catalog: Signed,
+    payload: String,
+}
+#[derive(Serialize, Deserialize)]
+struct Installed {
+    enabled: bool,
+    current: Release,
+    previous: Option<Release>,
+}
+type Rules = Vec<(String, u8)>;
+
+fn version(value: &str) -> Option<[u32; 3]> {
+    let mut parts = value.split('.');
+    let mut number = [0; 3];
+    for part in &mut number {
+        let field = parts.next()?;
+        if !field.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        *part = field.parse().ok()?;
+    }
+    parts.next().is_none().then_some(number)
+}
+
+impl Manifest {
+    fn compatible(&self) -> bool {
+        let current = version(env!("CARGO_PKG_VERSION"));
+        self.api == 1
+            && self.permission == "web.filter-host"
+            && self.os == "windows"
+            && cfg!(windows)
+            && (self.arch == "any" || self.arch == std::env::consts::ARCH)
+            && version(&self.minimum).is_some_and(|min| Some(min) <= current)
+            && version(&self.before).is_some_and(|max| current < Some(max))
+    }
+
+    fn rules(&self, payload: &str) -> Result<Rules> {
+        ensure!(
+            payload.len() as u64 == self.size && sha256(payload.as_bytes()) == self.sha256,
+            "invalid plugin digest or size"
+        );
+        let rules: Rules = serde_json::from_str(payload)?;
+        ensure!(
+            !rules.is_empty() && rules.len() <= 512,
+            "invalid rule count"
+        );
+        for (host, level) in &rules {
+            ensure!(
+                (1..=3).contains(level)
+                    && host.len() <= 253
+                    && host.contains('.')
+                    && host.split('.').all(|label| (1..=63).contains(&label.len())
+                        && !label.starts_with('-')
+                        && !label.ends_with('-')
+                        && label
+                            .bytes()
+                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')),
+                "invalid host rule"
+            );
+        }
+        Ok(rules)
+    }
+}
+
+impl Signed {
+    fn bundled() -> Self {
+        Self {
+            body: include_str!("../../Plugins/catalog.json").replace("\r\n", "\n"),
+            signature: include_str!("../../Plugins/catalog.sig").trim().to_owned(),
+        }
+    }
+
+    fn verify(&self) -> Result<Catalog> {
+        ensure!(
+            self.body.len() <= CATALOG_LIMIT && self.signature.len() <= 256,
+            "catalog too large"
+        );
+        let key = VerifyingKey::from_bytes(
+            &hex::decode(KEY)?
+                .try_into()
+                .map_err(|_| anyhow::anyhow!("bad public key"))?,
+        )?;
+        key.verify_strict(
+            self.body.as_bytes(),
+            &Signature::from_slice(&hex::decode(self.signature.trim())?)?,
+        )?;
+        let catalog: Catalog = serde_json::from_str(&self.body)?;
+        let mut ids = HashSet::new();
+        ensure!(catalog.plugins.len() <= 24, "too many plugins");
+        for item in &catalog.plugins {
+            ensure!(
+                (1..=48).contains(&item.id.len())
+                    && ids.insert(&item.id)
+                    && item
+                        .id
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                    && version(&item.version).is_some()
+                    && (1..=PACK_LIMIT).contains(&item.size),
+                "invalid plugin manifest"
+            );
+        }
+        Ok(catalog)
+    }
+}
+
+impl Release {
+    fn verify(&self, id: &str) -> Result<(Manifest, Rules)> {
+        let entry = self
+            .catalog
+            .verify()?
+            .plugins
+            .into_iter()
+            .find(|e| e.id == id)
+            .context("plugin missing from its signed catalog")?;
+        let rules = entry.rules(&self.payload)?;
+        Ok((entry, rules))
+    }
+}
+
+fn load(path: &Path) -> Result<Installed> {
+    Ok(serde_json::from_slice(&read_bounded(path, STATE_LIMIT)?)?)
+}
+
+// A signed catalog can withdraw a pack. Never run its rules again, but leave
+// the verified, locally stored record accessible for an explicit uninstall.
+fn retired(dir: &Path, catalog: &Catalog) -> Result<Vec<Manifest>> {
+    let mut missing = Vec::new();
+    for file in std::fs::read_dir(dir)?.take(128) {
+        let file = file?;
+        let name = file.file_name();
+        if let Some(id) = name
+            .to_str()
+            .and_then(|s| s.strip_prefix("pack-"))
+            .and_then(|s| s.strip_suffix(".json"))
+            && !catalog.plugins.iter().any(|e| e.id == id)
+            && let Ok(record) = load(&file.path())
+            && let Ok((manifest, _)) = record.current.verify(id)
+        {
+            missing.push(manifest);
+        }
+    }
+    Ok(missing)
+}
+
+fn catalog_at(dir: &Path) -> Result<(Signed, Catalog, &'static str)> {
+    let bundled = Signed::bundled();
+    let baseline = bundled.verify()?;
+    if let Ok(bytes) = read_bounded(&dir.join("catalog.json"), 2 * CATALOG_LIMIT as u64)
+        && let Ok(saved) = serde_json::from_slice::<Signed>(&bytes)
+        && let Ok(catalog) = saved.verify()
+        && catalog.revision >= baseline.revision
+    {
+        return Ok((saved, catalog, "cache"));
+    }
+    Ok((bundled, baseline, "bundled"))
+}
+
+impl Engine {
+    async fn remote_catalog(&self) -> Result<Signed> {
+        let fetch = async |file: &str, limit| -> Result<String> {
+            let response = self
+                .http
+                .get(&Url::parse(&format!("{BASE}{file}"))?, false)
+                .await?;
+            Ok(String::from_utf8(
+                net::bounded_body(net::checked(response)?, limit).await?,
+            )?)
+        };
+        let (body, signature) = tokio::try_join!(
+            fetch("catalog.json", CATALOG_LIMIT),
+            fetch("catalog.sig", 256)
+        )?;
+        Ok(Signed { body, signature })
+    }
+
+    /// Internal desktop commands. Only an explicit refresh or install uses the network.
+    pub async fn web_plugins(
+        &self,
+        action: &str,
+        id: &str,
+        expected_revision: Option<u64>,
+        cancel: &CancellationToken,
+        report: impl FnMut(u64, Option<u64>) + Send,
+    ) -> Result<Value> {
+        self.store.require_consent()?;
+        let dir = self.store.root().join("web-plugins");
+        create_directory(&dir)?;
+        // A slow catalog request must not prevent an offline disable or uninstall.
+        // Re-read the revision under the writer lock after the network wait.
+        let update = if action == "refresh" {
+            tokio::select! {
+                _ = cancel.cancelled() => bail!("refresh cancelled"),
+                result = tokio::time::timeout(Duration::from_secs(8), self.remote_catalog()) => result.ok().and_then(Result::ok),
+            }
+        } else {
+            None
+        };
+        let _lock = if matches!(action, "list" | "rules") {
+            None
+        } else if action == "refresh" {
+            self.store.task_lock(&sha256(b"ufd-web-plugins")).ok()
+        } else {
+            Some(self.store.task_lock(&sha256(b"ufd-web-plugins"))?)
+        };
+        let (signed, mut catalog, mut source) = catalog_at(&dir)?;
+        let mut offline = false;
+        if action == "refresh" {
+            if let Some(next) = update
+                && _lock.is_some()
+                && let Ok(parsed) = next.verify()
+                && (parsed.revision > catalog.revision
+                    || (parsed.revision == catalog.revision && next.body == signed.body))
+            {
+                write_json(&dir.join("catalog.json"), &next)?;
+                source = "github";
+                catalog = parsed;
+            } else {
+                offline = true;
+            }
+        } else if !matches!(action, "list" | "rules") {
+            let withdrawn = if action == "remove" {
+                retired(&dir, &catalog)?
+            } else {
+                Vec::new()
+            };
+            let manifest = catalog
+                .plugins
+                .iter()
+                .chain(&withdrawn)
+                .find(|entry| entry.id == id)
+                .context("unknown plugin")?;
+            let path = dir.join(format!("pack-{id}.json"));
+            match action {
+                "remove" => {
+                    if path.try_exists()? {
+                        crate::storage::ensure_regular_file(&path)?;
+                        std::fs::remove_file(&path)?;
+                    }
+                }
+                "install" => {
+                    ensure!(
+                        expected_revision == Some(catalog.revision),
+                        "plugin catalog changed; refresh and review the selected version"
+                    );
+                    ensure!(manifest.compatible(), "incompatible plugin");
+                    let old = load(&path).ok().filter(|p| p.current.verify(id).is_ok());
+                    if let Some(prior) = &old {
+                        let (previous, _) = prior.current.verify(id)?;
+                        ensure!(
+                            version(&previous.version) <= version(&manifest.version),
+                            "plugin downgrade rejected"
+                        );
+                        if previous.sha256 == manifest.sha256 {
+                            bail!("already installed");
+                        }
+                    }
+                    let scratch = tempfile::tempdir_in(&dir)?;
+                    let file = scratch.path().join("payload.part");
+                    let url = Url::parse(&format!("{BASE}{id}/{}.json", manifest.version))?;
+                    let mut req = DownloadRequest::new(url, file.clone());
+                    req.performance = Performance::UltraFast;
+                    req.expected_sha256 = Some(manifest.sha256.clone());
+                    req.max_bytes = Some(manifest.size);
+                    tokio::time::timeout(
+                        Duration::from_secs(45),
+                        self.transfer.download(&req, &file, cancel, report),
+                    )
+                    .await??;
+                    let release = Release {
+                        catalog: signed,
+                        payload: String::from_utf8(read_bounded(&file, PACK_LIMIT)?)?,
+                    };
+                    release.verify(id)?;
+                    ensure!(!cancel.is_cancelled(), "install cancelled");
+                    write_json(
+                        &path,
+                        &Installed {
+                            enabled: old.as_ref().is_none_or(|p| p.enabled),
+                            previous: old.map(|p| p.current),
+                            current: release,
+                        },
+                    )?;
+                }
+                "rollback" | "enable" | "disable" => {
+                    let mut installed = load(&path)?;
+                    if action == "rollback" {
+                        installed.current =
+                            installed.previous.take().context("no previous release")?;
+                    } else {
+                        installed.enabled = action == "enable";
+                    }
+                    if installed.enabled || action == "rollback" {
+                        ensure!(
+                            installed.current.verify(id)?.0.compatible(),
+                            "incompatible plugin"
+                        );
+                    }
+                    write_json(&path, &installed)?;
+                }
+                _ => bail!("unknown plugin action"),
+            }
+        }
+        let mut entries = Vec::new();
+        let mut filters = Vec::new();
+        if action != "rules" {
+            for entry in retired(&dir, &catalog)? {
+                entries.push(json!({"manifest":entry, "installed":entry.version,
+                    "compatible":false, "damaged":false, "enabled":false, "withdrawn":true}));
+            }
+        }
+        for entry in catalog.plugins {
+            let path = dir.join(format!("pack-{}.json", entry.id));
+            let saved = load(&path).ok();
+            let active = saved
+                .as_ref()
+                .and_then(|p| p.current.verify(&entry.id).ok());
+            let enabled = entry.compatible()
+                && saved.as_ref().is_some_and(|p| p.enabled)
+                && active
+                    .as_ref()
+                    .is_some_and(|(manifest, _)| manifest.compatible());
+            if action == "rules" {
+                if enabled && let Some((_, rules)) = active {
+                    filters.push(json!({"id":entry.id, "rules":rules}));
+                }
+                continue;
+            }
+            let previous = saved
+                .and_then(|p| p.previous)
+                .and_then(|p| p.verify(&entry.id).ok())
+                .filter(|(m, _)| m.compatible());
+            entries.push(json!({
+                "manifest":entry, "compatible":entry.compatible(),
+                "installed":active.as_ref().map(|(m,_)|&m.version),
+                "enabled":enabled, "damaged":path.exists() && active.is_none(),
+                "update":active.is_some_and(|(m,_)| version(&m.version) < version(&entry.version)),
+                "previous":previous.map(|(m,_)|m.version)
+            }));
+        }
+        Ok(
+            json!({"source":source, "offline":offline, "revision":catalog.revision,
+            "entries":entries,"filters":filters}),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn authentic_catalog_and_immutable_payloads() -> Result<()> {
+        let mut signed = Signed::bundled();
+        let catalog = signed.verify()?;
+        for entry in catalog.plugins {
+            let bytes = std::fs::read_to_string(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("Plugins")
+                    .join(&entry.id)
+                    .join(format!("{}.json", entry.version)),
+            )?
+            .replace("\r\n", "\n");
+            assert!(!entry.rules(&bytes)?.is_empty());
+            assert!(entry.rules(&bytes.replacen('a', "b", 1)).is_err());
+            assert_eq!(entry.compatible(), cfg!(windows));
+        }
+        signed.body.push(' ');
+        assert!(signed.verify().is_err());
+        assert!(version("../0.1.0").is_none());
+        Ok(())
+    }
+    #[test]
+    fn corrupted_cache_does_not_override_trust() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mut signed = Signed::bundled();
+        signed.body = signed.body.replace("adblock", "../test");
+        write_json(&temp.path().join("catalog.json"), &signed)?;
+        assert_eq!(catalog_at(temp.path())?.2, "bundled");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn installed_state_cannot_supply_rules_without_a_valid_release() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let store = crate::Store::open(temp.path())?;
+        let engine = Engine::new(store.clone())?;
+        let cancel = CancellationToken::new();
+        let invoke = |action| engine.web_plugins(action, "adblock", None, &cancel, |_, _| {});
+        assert!(invoke("list").await.is_err());
+        store.accept(crate::storage::POLICY_VERSION)?;
+        assert!(
+            invoke("install")
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("catalog changed")
+        );
+        let dir = temp.path().join("web-plugins");
+        create_directory(&dir)?;
+        let path = dir.join("pack-adblock.json");
+        let release = || Release {
+            catalog: Signed::bundled(),
+            payload: include_str!("../../Plugins/adblock/1.0.0.json").replace("\r\n", "\n"),
+        };
+        let mut record = Installed {
+            enabled: true,
+            current: release(),
+            previous: Some(release()),
+        };
+        write_json(&path, &record)?;
+        let empty = Catalog {
+            revision: 2,
+            plugins: vec![],
+        };
+        assert_eq!(retired(&dir, &empty)?[0].id, "adblock");
+        assert_eq!(
+            invoke("rules").await?["filters"].as_array().unwrap().len(),
+            usize::from(cfg!(windows))
+        );
+        record.current.payload.push(' ');
+        write_json(&path, &record)?;
+        assert_eq!(invoke("rules").await?["filters"], json!([]));
+        assert!(invoke("enable").await.is_err());
+        if cfg!(windows) {
+            invoke("rollback").await?;
+            assert!(invoke("rollback").await.is_err());
+            assert!(load(&path)?.current.verify("adblock").is_ok());
+        }
+        invoke("remove").await?;
+        assert!(!path.exists());
+        Ok(())
+    }
+}

@@ -1,4 +1,13 @@
-# UFD 0.6.0 · In Focus
+# UFD 0.6.1 · Safe Passage
+
+- On Windows, open a page directly in **Web view**. Choose a private, session-only or remembered profile and sign in on the site.
+- **Live assets** prioritizes newly updated links, including on long pages. Search by name or website, keep your picks as the page changes, then review them in the asset list.
+- **HyperShield Web** adds tracking controls, site data management and optional request filtering.
+- **Plugins** checks compatibility and installs signed AdBlock and Metrics host lists through the UltraFast core. Disable, update or remove them at any time.
+
+Browser sign-in does not grant the download engine access to restricted media. Web view requires WebView2 on Windows. On macOS and Linux, use the browser extension or the asset list.
+
+## UFD 0.6.0 · In Focus
 
 Clip a video, crop a picture, or take a passage from a document. Collect selections in the basket and save them together.
 

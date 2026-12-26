@@ -69,7 +69,7 @@ public partial class MainWindow : Window
         Lens.RenderTransform = lensTransform;
         FolderIcon.Content = Icon("folder", Teal, 16);
         PageHost.RenderTransform = pagePosition;
-        string[] icons = ["download", "assets", "batch", "settings"];
+        string[] icons = ["download", "assets", "batch", "plugins", "settings"];
         for (int i = 0; i < icons.Length; i++)
         {
             int index = i;
@@ -161,7 +161,7 @@ public partial class MainWindow : Window
             CloseLivePage();
             try
             {
-                await core.Close();
+                await Task.WhenAll(core.Close(), webProfiles?.FinishAsync() ?? Task.CompletedTask);
             }
             finally { mayClose = true; Close(); }
         };
@@ -199,10 +199,12 @@ public partial class MainWindow : Window
     private void ResizeTabs(double windowWidth)
     {
         double fullWidth = Language == DefaultLanguage ? LensBase : 124;
-        double room = Math.Floor((windowWidth - 288) / 4);
+        double room = Math.Floor((windowWidth - 304) / tabs.Count);
         bool compact = windowWidth > 0 && room < (Language == DefaultLanguage ? 74 : 120);
-        double width = compact ? 48 : windowWidth == 0 ? fullWidth : Math.Min(fullWidth, room);
-        // Match the rounded width of each button before accumulating four offsets.
+        foreach (var button in WindowControls.Children)
+            button.Width = windowWidth is > 0 and < 516 ? 32 : 37;
+        double width = compact ? Math.Clamp(Math.Floor((windowWidth - 244) / tabs.Count), 42, 48) : windowWidth == 0 ? fullWidth : Math.Min(fullWidth, room);
+        // Match the rounded width of each button before accumulating tab offsets.
         width = Math.Round(width * RenderScaling) / RenderScaling;
         Wordmark.IsVisible = windowWidth == 0 || windowWidth >= 520;
         bool shortWindow = Bounds.Height is > 0 and < 735;
@@ -242,7 +244,7 @@ public partial class MainWindow : Window
         FontFamily = Language == DefaultLanguage
             ? new FontFamily("Noto Sans SC, PingFang SC, Noto Sans CJK SC, Microsoft YaHei UI, Segoe UI, sans-serif")
             : new FontFamily("Segoe UI Variable Text, Segoe UI, Noto Sans SC, PingFang SC, Noto Sans CJK SC, Microsoft YaHei UI, sans-serif");
-        string[] labels = [T("下载"), T("素材"), T("采集"), T("设置")];
+        string[] labels = [T("下载"), T("素材"), T("采集"), T("插件"), T("设置")];
         for (int i = 0; i < tabs.Count; i++)
         {
             tabLabels[i].Light.Text = tabLabels[i].Dark.Text = labels[i];
@@ -264,7 +266,7 @@ public partial class MainWindow : Window
         SetGlyph(Dismiss, "close", T("关闭"));
         ToolTip.SetTip(Dismiss, T("关闭提示 (Esc)"));
         EngineLabel.Text = T("正在连接");
-        Mode.Text = T("便携版 {0}", typeof(MainWindow).Assembly.GetName().Version?.ToString(3)) + "  ·  Beyond Safety";
+        Mode.Text = T("便携版 {0}", typeof(MainWindow).Assembly.GetName().Version?.ToString(3)) + "  ·  Safe Passage";
         ResizeTabs(Bounds.Width);
     }
 
@@ -303,7 +305,7 @@ public partial class MainWindow : Window
         if (!accepted || !ready)
             return;
         var old = page;
-        if (old == next && animate)
+        if (old == next && animate && !LiveHost.IsVisible)
             return;
         SetLiveVisible(false);
         page = next;
@@ -321,6 +323,7 @@ public partial class MainWindow : Window
             0 => dashboard ??= BuildDashboard(),
             1 => BuildAssets(),
             2 => collectPage ??= BuildCollect(),
+            3 => BuildPlugins(),
             _ => BuildSettings()
         };
         if (next == 0)
@@ -428,6 +431,9 @@ public partial class MainWindow : Window
                 break;
             case "job-removed":
                 RemoveJob(value.ToString());
+                break;
+            case "plugin-progress":
+                PluginProgress(value);
                 break;
             case "media-install":
                 UpdateInstallProgress(value);

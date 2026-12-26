@@ -281,6 +281,7 @@
     marks.replaceChildren(...outlines);
   }
   function report(message, error = false) {
+    if (embedded) globalThis.ufdLivePicker?.signal?.();
     if (!message && pending && !browsing)
       message = isPlayer(pending) ? tr("playerPending", "已框住播放器，暂未确定来源。可先播放或查看素材列表")
         : tr("surfaceSelected", "已框住画面，未找到可直接下载的文件");
@@ -487,8 +488,111 @@
     };
   }
   if (embedded) {
+    // Only a dirty bit crosses this isolated-world binding. No form data or page messages.
+    let dirtyTimer, lastSignal = 0, enabled = true;
+    function signal() {
+      if (!enabled || dirtyTimer || typeof globalThis.ufdAssetsChanged !== "function") return;
+      dirtyTimer = setTimeout(() => {
+        dirtyTimer = undefined;
+        if (!enabled) return;
+        lastSignal = performance.now();
+        globalThis.ufdAssetsChanged("");
+      }, Math.max(240, 1100 - (performance.now() - lastSignal)));
+    }
+    const sources = ["data-video-url","data-audio-url","data-hls","data-dash","data-manifest",
+      "data-hls-url","data-dash-url","data-manifest-url","data-download-url","data-download",
+      "data-attachment-url","data-file-url","data-image-url","data-subtitle-url","data-file",
+      "data-href","data-url","data-original","data-original-src","data-lazy-src","data-src","data-srcset"];
+    const candidates = ["img","video","audio","source","track","picture","a[href]","area[href]",
+      "iframe","object","embed","link[as]","model-viewer", ...sources.map(name => "[" + name + "]")].join(",");
+    // Keep a bounded set of the most recently changed elements. Only their current
+    // URLs are used on the next scan, so a recycled feed row cannot keep a stale URL.
+    const recent = new Set();
+    function touch(node) {
+      if (node.nodeType !== 1 || node === host) return false;
+      recent.delete(node);
+      recent.add(node);
+      if (recent.size > 32) recent.delete(recent.values().next().value);
+      return true;
+    }
+    const changes = new MutationObserver(records => {
+      if (!enabled) return;
+      let dirty = records.length > 64;
+      for (let i = Math.max(0, records.length - 64); i < records.length; ++i) {
+        const r = records[i];
+        if (r.type === "attributes") {
+          if (r.attributeName.startsWith("data-") || r.target.matches(candidates) || r.target.localName === "a")
+            dirty = touch(r.target) || dirty;
+          continue;
+        }
+        for (const nodes of [r.addedNodes, r.removedNodes]) {
+          if (nodes.length > 32) dirty = true;
+          for (let j = Math.max(0, nodes.length - 32); j < nodes.length; ++j) {
+            const node = nodes[j];
+            if (node.nodeType !== 1 || node === host) continue;
+            if (node.matches(candidates)) {
+              if (node.isConnected) touch(node);
+              dirty = true;
+            } else if (!dirty && node.querySelector(candidates)) dirty = true;
+          }
+        }
+      }
+      if (dirty) signal();
+    });
+    function observe(value) {
+      enabled = value;
+      changes.disconnect();
+      if (!enabled) recent.clear();
+      if (enabled) {
+        changes.observe(document, {subtree:true, childList:true,
+          attributeFilter:["src","href","poster","srcset","download","data","data-filename","type",...sources]});
+        signal();
+      }
+    }
+    for (const event of ["loadedmetadata","play","scrollend","pageshow","popstate"])
+      document.addEventListener(event, signal, {capture:true, signal:lifetime.signal});
+    observe(true);
     globalThis.ufdLivePicker = {
       read,
+      signal, observe,
+      live(additional = []) {
+        for (const node of recent) if (!node.isConnected) recent.delete(node);
+        const updated = new Map();
+        const page = collectPageAssets(undefined, nativeMedia, undefined, (element, item) => {
+          if (recent.has(element) && updated.size < 32 && !updated.has(item.url)) updated.set(item.url, item);
+        });
+        const unique = new Map();
+        let bytes = 53000;
+        for (const item of [...selected.values(), ...additional, ...updated.values(), ...page.assets]) {
+          if (unique.size === limit) break;
+          if (unique.has(item.url)) continue;
+          const size = 3 * JSON.stringify(item).length + 1;
+          if (size > bytes) continue;
+          bytes -= size;
+          unique.set(item.url, item);
+        }
+        page.assets = [...unique.values()];
+        return {page, selected:page.assets.flatMap((item, i) => selected.has(item.url) ? [i] : [])};
+      },
+      toggle(asset, value) {
+        if (!value) {
+          selected.delete(asset.url);
+          formats.delete(asset.url);
+          if (mediaFocus === asset.url) mediaFocus = undefined;
+        } else if (!choose(asset)) return false;
+        refresh();
+        report();
+        return true;
+      },
+      resetPage() {
+        recent.clear();
+        located = nativeMedia = area = mediaFocus = undefined;
+        waitForSource();
+        selected.clear();
+        formats.clear();
+        refresh();
+        report();
+      },
       locate(url) {
         let match;
         collectPageAssets((element, asset) => {

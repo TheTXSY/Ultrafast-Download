@@ -92,7 +92,7 @@ public partial class MainWindow
             link.Focus();
             link.SelectAll();
         }
-        else if (e.KeyModifiers == KeyModifiers.Alt && e.Key >= Key.D1 && e.Key <= Key.D4)
+        else if (e.KeyModifiers == KeyModifiers.Alt && e.Key >= Key.D1 && e.Key <= Key.D5)
         {
             int index = (int)e.Key - (int)Key.D1;
             Navigate(index);

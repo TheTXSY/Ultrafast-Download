@@ -4,6 +4,7 @@ using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.Input.Platform;
 using Avalonia.Platform.Storage;
 using Microsoft.Web.WebView2.Core;
 using SkiaSharp;
@@ -13,6 +14,7 @@ namespace Ufd.Desktop;
 
 public partial class MainWindow
 {
+    private WebProfiles? webProfiles;
     private LiveWebControl? liveWeb;
     private (Uri Page, Uri Target)? locate;
     private Uri? liveMaterialSource;
@@ -35,11 +37,18 @@ public partial class MainWindow
     {
         if (!OperatingSystem.IsWindows())
             throw new IOException(T("实时网页预览目前支持 Windows。"));
+        var fresh = liveWeb == null;
         var browser = liveWeb ??= BuildLiveWorkspace();
         bool samePage = address.Equals(WebAddress(browser.Web?.Source));
         try
         {
             SetLiveVisible(true);
+            if (fresh)
+            {
+                await LoadWebFilters(browser);
+                if (browser != liveWeb)
+                    return;
+            }
             if (samePage && browser.PickerReady)
                 await SeedLivePicker(browser);
             if (!samePage)
@@ -47,7 +56,7 @@ public partial class MainWindow
         }
         catch
         {
-            if (browser.Web == null)
+            if (browser == liveWeb && browser.Web == null)
                 CloseLivePage();
             throw;
         }
@@ -55,14 +64,25 @@ public partial class MainWindow
 
     private LiveWebControl BuildLiveWorkspace()
     {
-        var web = new LiveWebControl(Path.Combine(root, "Web Preview"), () => local) { ReducedMotion = reduceMotion };
+        var profiles = webProfiles ??= new WebProfiles(ShellPath(root));
+        var web = new LiveWebControl(profiles, () => local) { ReducedMotion = reduceMotion };
         AutomationProperties.SetName(web, T("UFD 实时网页"));
         var address = new TextBox { PlaceholderText = T("网页地址") };
+        string displayedSource = "";
         AutomationProperties.SetName(address, T("实时网页地址"));
         var status = Text(T("正在启动网页预览…"), 12, Muted);
         var back = Button(T("后退"), () => { if (web.Web?.CanGoBack == true) web.Web.GoBack(); }, "flat");
         var forward = Button(T("前进"), () => { if (web.Web?.CanGoForward == true) web.Web.GoForward(); }, "flat");
-        var refresh = Button(T("刷新"), () => web.Web?.Reload(), "flat");
+        var refresh = Button(T("刷新"), () => { if (web.Busy) web.Web?.Stop(); else web.Web?.Reload(); }, "flat");
+        var copy = BusyButton(T("复制网址"), T("正在复制…"), async () =>
+        {
+            if (web.Current is { } current && Clipboard is { } clipboard)
+            {
+                await clipboard.SetTextAsync(current.AbsoluteUri);
+                status.Text = T("已复制网址。");
+            }
+        }, "flat");
+        SetGlyph(copy, "link", T("复制网址"));
         var go = Button(T("打开"), () => Do(Go), "surface");
         SetGlyph(back, "back", T("后退"));
         SetGlyph(forward, "arrow", T("前进"));
@@ -90,12 +110,18 @@ public partial class MainWindow
         list.Content = Row(7, Icon("assets", Avalonia.Media.Brushes.White), Text(T("素材列表"), 14, Avalonia.Media.Brushes.White, true));
         void Update(string? message)
         {
-            if (web.Web?.Source is { } current && WebAddress(current) != null && !address.IsFocused)
-                address.Text = current;
+            if (web.Web?.Source is { } current && WebAddress(current) != null && displayedSource != current)
+                address.Text = displayedSource = current;
             back.IsEnabled = web.Web?.CanGoBack == true;
             forward.IsEnabled = web.Web?.CanGoForward == true;
             refresh.IsEnabled = web.Web != null;
-            list.IsEnabled = web.PickerReady;
+            copy.IsEnabled = web.Current != null;
+            if (web.Busy != refresh.Classes.Contains("loading"))
+            {
+                refresh.Classes.Set("loading", web.Busy);
+                SetGlyph(refresh, web.Busy ? "close" : "refresh", web.Busy ? T("停止载入") : T("刷新"));
+            }
+            list.IsEnabled = web.PickerReady && !web.SigningIn;
             save.IsEnabled = web.PickerReady;
             if (message != null)
                 status.Text = message;
@@ -104,19 +130,22 @@ public partial class MainWindow
         web.PickerLoaded += () => Do(() => SeedLivePicker(web));
         Update(null);
 
-        var bar = Columns("Auto,*,Auto,Auto", Row(1, back, forward, refresh), address, go, close);
+        var bar = Columns("Auto,*,Auto,Auto,Auto", Row(1, back, forward, refresh), address, copy, go, close);
         bar.ColumnSpacing = 7;
         var note = new ScrollViewer { Content = status, MaxHeight = 50, VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center };
         var commands = AdaptivePair(note, Actions(save, list), Language == DefaultLanguage ? 580 : 740);
         var frame = new Border { Background = Avalonia.Media.Brush.Parse("#EAF1F0"), BorderBrush = Edge,
             BorderThickness = new Thickness(1), Child = web };
-        var content = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto"), RowSpacing = 10 };
+        var workspace = WebWorkspace(web, profiles, frame, out var ribbon);
+        var content = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,*,Auto"), RowSpacing = 6 };
         var addressBar = Card(bar, 6);
         addressBar.CornerRadius = new CornerRadius(14);
         content.Children.Add(addressBar);
-        Grid.SetRow(frame, 1);
-        content.Children.Add(frame);
-        Grid.SetRow(commands, 2);
+        Grid.SetRow(ribbon, 1);
+        content.Children.Add(ribbon);
+        Grid.SetRow(workspace, 2);
+        content.Children.Add(workspace);
+        Grid.SetRow(commands, 3);
         content.Children.Add(commands);
         LiveHost.Content = content;
         PositionChanged += LiveParentMoved;
@@ -150,7 +179,7 @@ public partial class MainWindow
     private async Task SeedLivePicker(LiveWebControl browser)
     {
         var result = discovery;
-        if (!browser.PickerReady || result?["assets"] is not JsonArray assets ||
+        if (!browser.PickerReady || browser.SigningIn || result?["assets"] is not JsonArray assets ||
             WebAddress(source)?.Equals(WebAddress(browser.Web?.Source)) != true)
             return;
         static object PickerAsset(JsonNode? asset) =>
@@ -182,6 +211,7 @@ public partial class MainWindow
 
     private async Task ReadLiveMaterials(LiveWebControl browser)
     {
+        var revision = browser.Revision;
         var packet = await browser.ReadMaterialsAsync() ?? throw new IOException(T("没有读到网页素材。"));
         if (packet["page"] is not JsonObject rendered ||
             WebAddress(Str(rendered, "url")) is not { } address)
@@ -189,7 +219,7 @@ public partial class MainWindow
         var validated = await core.Call("rendered-assets", new { page = rendered });
         var catalog = validated?["page"];
         if (catalog?["assets"] is not JsonArray incoming || validated?["indices"] is not JsonArray mapped ||
-            browser != liveWeb || !LiveHost.IsVisible ||
+            browser != liveWeb || revision != browser.Revision || !LiveHost.IsVisible ||
             !address.Equals(WebAddress(browser.Web?.Source)))
             return;
         ++lookup;

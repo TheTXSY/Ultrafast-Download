@@ -87,7 +87,7 @@ public partial class MainWindow
             bool youtube = url.Host is "youtu.be" or "youtube.com" || url.Host.EndsWith(".youtube.com", StringComparison.OrdinalIgnoreCase);
             offerInstall = url.Scheme == "https" && Capability("installable") && (!Capability("resolver") || (youtube && !Capability("javascript")));
             if (offerInstall && hasMedia)
-                Option(T("扩展站点支持"), () => { settingsSection = 2; Navigate(3); });
+                Option(T("扩展站点支持"), () => { settingsSection = 2; Navigate(4); });
             var scan = BusyButton(T("图形化查找素材"), T("正在打开…"), () => OpenLivePage(url), "task");
             var scanText = Row(8, Icon("scan"), Text(T("图形化查找素材"), 14, Teal, true));
             var scanIcon = Icon("scan");
@@ -113,7 +113,7 @@ public partial class MainWindow
         RefreshBasketControls();
         if (assets.Count == 0 && visualCapture == null)
         {
-            summary.Children.Add(Button(T("浏览器配对与解析组件"), () => { settingsSection = 2; Navigate(3); }, "surface"));
+            summary.Children.Add(Button(T("浏览器配对与解析组件"), () => { settingsSection = 2; Navigate(4); }, "surface"));
             pageContent.Children.Insert(1, Card(summary));
             return pageContent;
         }

@@ -57,7 +57,7 @@ public sealed partial class SmokeApp : App
                 else if (args.Contains("--in-focus"))
                     await CheckFocus(desktop, window, fixture, data);
                 else if (args.Contains("--live-native"))
-                    await CheckLiveNative(window, fixture, data, args.Contains("--live-stream"), args.Contains("--check-languages"));
+                    await CheckLiveNative(window, fixture, data, args.Contains("--live-stream"), args.Contains("--check-languages"), args.Contains("--web-reopen"));
                 else if (args.Contains("--check-removed-job"))
                     await CheckRemovedJob(window, data);
                 else if (args.Contains("--check-languages"))
@@ -367,7 +367,7 @@ public sealed partial class SmokeApp : App
         var lens = window.FindControl<Border>("Lens")!;
         var original = window.ClientSize;
         double originalScale = window.RenderScaling;
-        ((Button)nav.Children[3]).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        ((Button)nav.Children[4]).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         foreach (double scale in new[] { 1.25, 1.5, 1.75, 2 })
         {
             window.SetRenderScaling(scale);
@@ -377,7 +377,7 @@ public sealed partial class SmokeApp : App
                 AvaloniaHeadlessPlatform.ForceRenderTimerTick(1);
                 if (Math.Abs(window.ClientSize.Width - 645) > 1)
                     return null;
-                var last = nav.Children[3];
+                var last = nav.Children[4];
                 var center = lens.TranslatePoint(new Point(lens.Bounds.Width / 2, lens.Bounds.Height / 2), last);
                 if (center == null || Math.Abs(center.Value.X - last.Bounds.Width / 2) * scale > 1)
                     return null;
@@ -404,7 +404,7 @@ public sealed partial class SmokeApp : App
         ((Button)nav.Children[0]).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         await Until(() => window.ClientSize == original && lens.TranslatePoint(default, nav)?.X == 6 ? nav : null,
             "original scale and home tab after DPI changes");
-        Console.WriteLine("PASS navigation ink, hit targets and fourth-tab alignment at 125%, 150%, 175% and 200%.");
+        Console.WriteLine("PASS navigation ink, hit targets and fifth-tab alignment at 125%, 150%, 175% and 200%.");
     }
 
     private static async Task CheckNoticeMotion(Window window)
@@ -590,6 +590,23 @@ public sealed partial class SmokeApp : App
         Require(Meter("ufd-speed") == "0 B/s" && Meter("ufd-network-peak") == "0 B/s" &&
             Meter("ufd-network-downloads") == "0 项", "The dashboard did not start idle.");
         await CaptureDashboard("network-idle");
+        if (Environment.GetEnvironmentVariable("UFD_TEST_WEB_PLUGINS") == "1")
+        {
+            await Button("插件");
+            await Until(() => window.GetVisualDescendants().OfType<Button>().FirstOrDefault(
+                b => b.IsEffectivelyVisible && b.IsEffectivelyEnabled && Equals(b.Content, "安装")), "verified plugin options");
+            await CaptureDashboard("plugin-market");
+            await Button("安装");
+            await Find<Button>("停用");
+            await Button("停用");
+            await Find<Button>("启用");
+            await Button("卸载");
+            await Until(() => !Directory.EnumerateFiles(Path.Combine(data, "web-plugins"), "pack-*.json").Any()
+                ? window : null, "web plugin removal");
+            await Button("下载");
+            await Find<TextBlock>("网络状况");
+            Console.WriteLine("PASS install, disable and remove through the plugin tab.");
+        }
         var idlePlot = Readout("ufd-network-trend").Bounds.Size;
         var queue = Readout("ufd-queue");
         var network = Readout("ufd-network-trend").GetVisualAncestors().OfType<Border>()

@@ -50,6 +50,7 @@ def main():
     attachment_path = "/export-session?item=notes"
     attachment_bytes = b"UFD compatibility fixture, delivered by a generated attachment.\n"
     if args.live_video:
+        responses["/"] = ("text/html", b"<title>Session test</title><p>UFD</p>")
         live = b"""<!doctype html><meta charset="utf-8"><title>Live web fixture</title>
         <style>body{font:18px sans-serif;margin:18px} #stage{margin-top:650px;min-height:600px}
         video{width:280px;height:154px;background:#24484b;display:block} button{margin-bottom:12px}</style>
@@ -276,6 +277,9 @@ def main():
                     subprocess.run(command, check=True, timeout=140)
                     assert (root / "data" / "Downloads" / "meeting-notes.txt").read_bytes() == attachment_bytes
                     assert (root / "data" / "Downloads" / "crawler-only.mp4").read_bytes() == args.live_video.read_bytes()
+                    assert not list((root / "data" / "web").glob("run-*")), "temporary browser profile was not cleaned up"
+                    subprocess.run([*command, "--web-reopen"], check=True, timeout=60)
+                    assert not list((root / "data" / "web").glob("run-*")), "session residue after second exit"
                     if args.stream_video:
                         assert (root / "data" / "Downloads" / "Nested live stream.mp4").read_bytes() == fragmented
                     return

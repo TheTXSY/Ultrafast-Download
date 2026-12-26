@@ -256,7 +256,7 @@ public partial class MainWindow
         }
         catch
         {
-            if (page == 3)
+            if (page == 4)
                 PageHost.Content = BuildSettings();
             throw;
         }
@@ -362,7 +362,7 @@ public partial class MainWindow
             if (Clipboard == null)
                 throw new IOException(T("剪贴板暂时不可用，请重新复制配对码。"));
             await Clipboard.SetTextAsync(pairToken);
-            if (page == 3)
+            if (page == 4)
                 PageHost.Content = BuildSettings();
             Alert(T("配对码已复制，可以粘贴到 UFD 浏览器扩展。"), false);
         }));
@@ -370,7 +370,7 @@ public partial class MainWindow
         {
             await core.Call("pair", new { stop = true });
             pairToken = "";
-            if (page == 3)
+            if (page == 4)
                 PageHost.Content = BuildSettings();
         }
         var disconnect = Button(T("断开"), () => Do(DisconnectBrowser), "flat");

@@ -34,9 +34,13 @@ For antivirus scans on Windows, select Microsoft Defender or ESET in **Settings 
 
 The integrated live webpage requires Microsoft Edge WebView2 on Windows. On macOS and Linux, use the asset list or the browser extension.
 
-1. In the results, click **Find assets on the page** to open the live webpage inside UFD.
+1. Paste a link and choose **Web view** on Windows, or click **Find assets on the page** in the results. Open **Live assets** to see new items and search by name or website without losing your picks.
 2. Use **Browse** to scroll or play media. Switch to **Select area** and drag a box around a video or a row of cover images. For a video, choose **Full video**, **Original audio**, or **Video clip**.
 3. Open **Asset list**. A single **Video clip** opens the editor. For other selections, review the list and choose **Download selected**.
+
+**Need to sign in?** Check the address, choose **Private**, **This session** or **Stay signed in**, then sign in on the website. Switching profiles opens the site’s home page. UFD keeps the browser’s sign-in separate from the downloader. Some sites restrict embedded sign-in or require cookies for downloads.
+
+**Want to filter ads or analytics?** Open **Plugins** in the top bar and install a [signed rule pack](https://github.com/TheTXSY/Ultrafast-Download/tree/main/Plugins). Click the shield in Web view to tune or pause filtering for a site. You can disable or uninstall packs from **Plugins**.
 
 The picker can only offer assets the page makes accessible. Use **Show on page** in a result’s menu to find it again.
 

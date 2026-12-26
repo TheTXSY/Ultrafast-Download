@@ -15,6 +15,7 @@ use url::Url;
 mod delivery;
 mod input;
 mod job;
+mod marketplace;
 mod mirroring;
 mod preview;
 mod progress;

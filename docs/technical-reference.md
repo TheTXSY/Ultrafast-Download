@@ -1,6 +1,6 @@
 # UFD technical reference
 
-This guide covers UFD 0.6.0 · In Focus. For the desktop quick start, see the [project README](../README.md).
+This guide covers UFD 0.6.1 · Safe Passage. For the desktop quick start, see the [project README](../README.md).
 
 ## Downloads and protocols
 
@@ -105,6 +105,16 @@ Opening an item reads a complete inspected snapshot, up to 32 MiB. Text and XML 
 Each queued selection records the source SHA-256 and coordinates. Immediate export can reuse a matching remote snapshot. A later download must match the digest before extraction. The queue checks the output before delivery.
 
 ## Web assets and optional components
+
+On Windows, **Web view** uses the installed WebView2 runtime on demand. The address bar shows the current site. User-initiated HTTP(S) pop-ups open in the same view. Websites that depend on a separate opener window may fail. UFD does not automate authentication, save passwords, export the cookie jar or pass signed-in browser sessions to downloads. Media URLs may themselves grant temporary access. Treat your task history accordingly.
+
+**Private** uses an InPrivate profile per view. **This session** reopens a dedicated profile until UFD exits. **Stay signed in** uses a persistent profile under `UFD Files/web/remember`. Websites control cookie expiry. Closing the web view ends private browsing. Switching tabs only hides the view. Disposable profile folders are cleaned on exit, with a retry on the next use after an interrupted exit. Clear the current origin or profile from the shield panel. Clearing an origin may leave accounts on other sign-in domains intact.
+
+**Live assets** observes page changes in an isolated script world. It groups updates and prioritizes selected items, attachments and recently changed links. Each snapshot passes at most 96 candidates to the Rust validator. Searching by name or host preserves checked items. The picker pauses handoff on recognized login callbacks. Virtualized lists, cross-origin frames and unsupported players can limit discovery. Manual selection remains available.
+
+**HyperShield Web** selects the WebView2 tracking prevention level, denies permission requests and routes supported attachments to the material list for confirmation. Optional [plugins](../Plugins/) match host suffixes on secondary requests. They cannot execute code. Filters are independent of tracking prevention. The shield counts matched requests only. Shared domains and inline advertising limit accuracy.
+
+The Plugins tab retrieves an Ed25519-signed catalog from GitHub on demand. UFD can display a previously verified or bundled catalog offline. The Rust UltraFast transfer engine fetches versioned datasets with a byte cap, SHA-256 check and schema validation. Updates retain the last verified pack for manual rollback. Disabling unloads rules and uninstalling removes the installed pack and its rollback copy. The maintainer utility `tools/sign_web_catalog.py` requires Python with cryptography on Windows. Use a strictly increasing revision and the original account’s DPAPI-protected signing key. Keep that key outside releases and version control.
 
 The Rust engine reads media tags, structured data, player configurations, and feed attachments. The Windows WebView2 picker and the browser extension can also collect assets from a live page. The extension can save an offline snapshot of rendered content, including open shadow roots. Offline copies retain native HTML controls. Site scripts, cross-origin embeds, and files requiring a signed-in session remain subject to browser and service permissions.
 

@@ -215,6 +215,18 @@ impl Session {
         };
         let get_url = || arg::<Url>(p, "url");
         match op {
+            "web-plugins" => self
+                .engine
+                .web_plugins(
+                    p["action"].as_str().unwrap_or("list"),
+                    p["plugin"].as_str().unwrap_or(""),
+                    p["revision"].as_u64(),
+                    &self.shutdown,
+                    |done, total| {
+                        send(json!({"event":"plugin-progress","value":{"done":done,"total":total}}))
+                    },
+                )
+                .await,
             "rendered-assets" => {
                 let (page, indices) = discover_rendered_page_indexed(arg(p, "page")?)?;
                 Ok(json!({"page":page,"indices":indices}))

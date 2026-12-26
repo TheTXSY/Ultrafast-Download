@@ -10,7 +10,7 @@ using Microsoft.Web.WebView2.Core;
 
 namespace Ufd.Desktop;
 
-internal sealed class LiveWebControl : NativeControlHost
+internal sealed partial class LiveWebControl : NativeControlHost
 {
     private static readonly Lazy<string> PickerCode = new(() =>
         $"{Script("Ufd.PageAssets.js")}\n{Script("Ufd.VisualPicker.js")}");
@@ -27,9 +27,11 @@ internal sealed class LiveWebControl : NativeControlHost
     private ulong navigation;
     private bool disposed, resizeQueued;
 
-    public LiveWebControl(string data, Func<bool> allowLocal)
+    public LiveWebControl(WebProfiles profiles, Func<bool> allowLocal)
     {
-        this.data = data;
+        this.profiles = profiles;
+        data = profiles.NewProfile();
+        lifetime = profiles.Preferences.Lifetime;
         this.allowLocal = allowLocal;
         LayoutUpdated += (_, _) =>
         {
@@ -53,6 +55,7 @@ internal sealed class LiveWebControl : NativeControlHost
     public CoreWebView2? Web => controller?.CoreWebView2;
     public bool ReducedMotion { get; set; }
     public bool PickerReady => world != 0;
+    public int Revision => revision;
     public event Action<string?>? Changed;
     public event Action? PickerLoaded;
 
@@ -101,7 +104,7 @@ internal sealed class LiveWebControl : NativeControlHost
         if (disposed)
             return;
         var options = environment.CreateCoreWebView2ControllerOptions();
-        options.IsInPrivateModeEnabled = true;
+        options.IsInPrivateModeEnabled = lifetime == WebLifetime.Temporary;
         var view = await environment.CreateCoreWebView2ControllerAsync(native, options);
         if (disposed)
         {
@@ -109,6 +112,9 @@ internal sealed class LiveWebControl : NativeControlHost
             return;
         }
         controller = view;
+        var exited = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        profiles.Track(exited.Task, data, lifetime);
+        environment.BrowserProcessExited += (_, _) => exited.TrySetResult();
         if (GetClientRect(native, out var rect))
             view.Bounds = new Rectangle(0, 0, rect.Right, rect.Bottom);
         view.IsVisible = IsEffectivelyVisible;
@@ -122,13 +128,16 @@ internal sealed class LiveWebControl : NativeControlHost
         settings.IsStatusBarEnabled = false;
         settings.IsGeneralAutofillEnabled = false;
         settings.IsPasswordAutosaveEnabled = false;
-        web.PermissionRequested += (_, e) => e.State = CoreWebView2PermissionState.Deny;
+        ConfigureWeb(web);
+        await BindSignals(web);
+        if (disposed)
+            return;
         web.DownloadStarting += (_, e) =>
         {
             e.Cancel = true;
             e.Handled = true;
             var url = e.DownloadOperation.Uri;
-            if (disposed || world == 0 || url.Length > 8192 || !CanNavigate(url))
+            if (disposed || world == 0 || SigningIn || url.Length > 8192 || !CanNavigate(url) || LoginReturn(new Uri(url)))
             {
                 Changed?.Invoke(T("当前附件没有可单独保存的网页地址。"));
                 return;
@@ -137,6 +146,7 @@ internal sealed class LiveWebControl : NativeControlHost
                 attachments.Remove(attachments.Keys.First());
             var name = Path.GetFileName(e.ResultFilePath);
             attachments[url] = (name ?? "").Trim();
+            MaterialsChanged?.Invoke();
             Changed?.Invoke(T("网页附件已找到，可在「素材列表」中选择。"));
         };
         web.LaunchingExternalUriScheme += (_, e) => e.Cancel = true;
@@ -145,6 +155,11 @@ internal sealed class LiveWebControl : NativeControlHost
             e.Handled = true;
             if (e.IsUserInitiated && CanNavigate(e.Uri))
                 web.Navigate(e.Uri);
+            else
+            {
+                Denied++;
+                Changed?.Invoke(T("已拦截网页弹窗。"));
+            }
         };
         web.NavigationStarting += (_, e) =>
         {
@@ -155,6 +170,7 @@ internal sealed class LiveWebControl : NativeControlHost
                 return;
             }
             navigation = e.NavigationId;
+            Busy = true;
             Changed?.Invoke(T("正在载入网页…"));
         };
         web.SourceChanged += (_, e) =>
@@ -165,8 +181,29 @@ internal sealed class LiveWebControl : NativeControlHost
                 ++revision;
                 world = 0;
                 attachments.Clear();
+                Blocked = Denied = 0;
+                PageChanged?.Invoke();
             }
-            Changed?.Invoke(null);
+            else if (world != 0 && !string.Equals(web.Source, pageSource, StringComparison.Ordinal))
+            {
+                ++revision;
+                attachments.Clear();
+                PageChanged?.Invoke();
+                _ = ResetRoute();
+            }
+            pageSource = web.Source;
+            var previousLogin = SigningIn;
+            SigningIn = LoginReturn(Current);
+            if (PickerReady && previousLogin != SigningIn)
+                _ = ObserveAsync(workspaceVisible && !SigningIn);
+            if (Uri.TryCreate(pageSource, UriKind.Absolute, out var location))
+            {
+                if (activeHost != location.IdnHost)
+                    Paused = false;
+                activeHost = location.IdnHost;
+                ApplyProtection();
+            }
+            Changed?.Invoke(SigningIn ? T("登录回调期间暂停素材识别。") : null);
         };
         web.HistoryChanged += (_, _) => Changed?.Invoke(null);
         web.NavigationCompleted += async (_, e) =>
@@ -174,6 +211,7 @@ internal sealed class LiveWebControl : NativeControlHost
             int ticket = revision;
             if (disposed || e.NavigationId != navigation || !CanNavigate(web.Source))
                 return;
+            Busy = false;
             if (!e.IsSuccess)
             {
                 if (e.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled)
@@ -204,8 +242,13 @@ internal sealed class LiveWebControl : NativeControlHost
                         await SyncMotionAsync();
                     if (ticket != revision || disposed)
                         return;
-                    Changed?.Invoke(T("网页已打开"));
+                    if (!workspaceVisible || SigningIn)
+                        await ObserveAsync(false);
+                    if (disposed || ticket != revision)
+                        return;
+                    Changed?.Invoke(SigningIn ? T("登录回调期间暂停素材识别。") : T("网页已打开"));
                     PickerLoaded?.Invoke();
+                    MaterialsChanged?.Invoke();
                 }
             }
             catch (Exception error)
@@ -218,6 +261,9 @@ internal sealed class LiveWebControl : NativeControlHost
         {
             ++revision;
             world = 0;
+            Busy = false;
+            attachments.Clear();
+            PageChanged?.Invoke();
             Changed?.Invoke(T("网页进程已停止，可刷新或关闭预览后重试。"));
         };
     }
@@ -252,15 +298,21 @@ internal sealed class LiveWebControl : NativeControlHost
         return result;
     }
 
-    public Task<JsonNode?> ReadMaterialsAsync()
+    public async Task<JsonNode?> ReadMaterialsAsync(bool live = false)
     {
+        if (SigningIn)
+            return null;
         var found = attachments.Select(entry => new
         {
             url = entry.Key,
             kind = "file",
             name = entry.Value[..Math.Min(240, entry.Value.Length)]
         });
-        return PickerAsync($"read({JsonSerializer.Serialize(found)})");
+        var packet = await PickerAsync($"{(live ? "live" : "read")}({JsonSerializer.Serialize(found)})");
+        if (SigningIn || !Uri.TryCreate(packet?["page"]?["url"]?.ToString(), UriKind.Absolute, out var source)
+            || LoginReturn(source))
+            return null;
+        return packet;
     }
 
     private static async Task<JsonNode?> Evaluate(CoreWebView2 web, int contextId, string expression)
@@ -298,15 +350,24 @@ internal sealed class LiveWebControl : NativeControlHost
 
     public void SetBrowserVisible(bool visible)
     {
+        workspaceVisible = visible;
         if (controller is { } view)
-            view.IsVisible = visible;
+        {
+            view.IsVisible = visible && IsEffectivelyVisible;
+            if (PickerReady)
+                _ = ObserveAsync(visible && !SigningIn);
+        }
     }
 
     public void ParentMoved() => controller?.NotifyParentWindowPositionChanged();
 
     public void CloseBrowser()
     {
+        if (disposed)
+            return;
         disposed = true;
+        if (receiver != null)
+            receiver.DevToolsProtocolEventReceived -= OnSignal;
         ++revision;
         world = 0;
         controller?.Close();
