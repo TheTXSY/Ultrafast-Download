@@ -169,6 +169,8 @@ impl Store {
     // Short, synchronous critical sections only. Never hold across a transfer,
     // scanner run, hash or asynchronous await. Independent releases may overlap.
     fn settings_lock(&self, exclusive: bool) -> Result<File> {
+        use std::time::{Duration, Instant};
+
         let path = self.root.join("tasks/settings.lock");
         if path.try_exists()? {
             ensure_regular_file(&path)?;
@@ -179,7 +181,11 @@ impl Store {
             .create(true)
             .truncate(false)
             .open(path)?;
-        let mut delay = 1;
+        // A competing atomic write can spend hundreds of milliseconds in
+        // sync_all or rename retries. Bound the total wait separately from
+        // the polling interval so a stalled peer cannot block us forever.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut delay = Duration::from_millis(1);
         loop {
             let lock = if exclusive {
                 file.try_lock()
@@ -188,9 +194,11 @@ impl Store {
             };
             match lock {
                 Ok(()) => return Ok(file),
-                Err(fs::TryLockError::WouldBlock) if delay <= 64 => {
-                    std::thread::sleep(std::time::Duration::from_millis(delay));
-                    delay *= 2;
+                Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                    std::thread::sleep(
+                        delay.min(deadline.saturating_duration_since(Instant::now())),
+                    );
+                    delay = (delay * 2).min(Duration::from_millis(32));
                 }
                 Err(error) => return Err(error).context("设置正在更新，请重试"),
             }
@@ -705,6 +713,38 @@ fn basket_category_stays_under_output() -> Result<()> {
         std::os::unix::fs::symlink(&output, output.join("loop"))?;
         assert!(store.collection_destination(&target, "loop").is_err());
     }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn settings_writer_waits_for_slow_commit_and_merges_changes() -> Result<()> {
+    use std::{sync::mpsc, thread, time::Duration};
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    let other = Store::open(dir.path())?;
+    let (tx, rx) = mpsc::sync_channel(0);
+    thread::scope(|scope| -> Result<()> {
+        let writer = scope.spawn(move || {
+            other.update_settings(|s| {
+                s.security = SecurityLevel::Enhanced;
+                tx.send(())?;
+                // Simulate a slow durable write while the exclusive lock is held.
+                thread::sleep(Duration::from_millis(350));
+                Ok(())
+            })
+        });
+        rx.recv()?;
+        store.update_settings(|s| {
+            s.performance = Performance::Lite;
+            Ok(())
+        })?;
+        writer.join().unwrap()?;
+        Ok(())
+    })?;
+    let saved = store.settings()?;
+    assert_eq!(saved.security, SecurityLevel::Enhanced);
+    assert_eq!(saved.performance, Performance::Lite);
     Ok(())
 }
 
