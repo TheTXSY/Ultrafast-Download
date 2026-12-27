@@ -54,8 +54,23 @@ fn candidates(mut srcset: &str, push: Emit<'_>) {
 }
 
 pub(super) fn extract(doc: &Document, base: &Url, push: Emit<'_>) {
+    for node in doc
+        .select("link[rel~=preload][as=image][imagesrcset]")
+        .nodes()
+        .iter()
+        .take(100)
+    {
+        if let Some(raw) = node.attr("imagesrcset") {
+            candidates(&raw, push);
+        }
+    }
     let photos = doc.select("img,picture source,svg image,input[type=image]");
     for node in photos.nodes().iter().take(1200) {
+        if node.node_name().as_deref() != Some("img")
+            && let Some(src) = node.attr("data-src")
+        {
+            push(&src, None, Some(AssetKind::Image));
+        }
         for name in [
             "data-original",
             "data-original-src",

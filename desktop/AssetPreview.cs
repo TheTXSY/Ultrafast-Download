@@ -42,7 +42,7 @@ public partial class MainWindow
             or ".xml" or ".geojson" or ".sha256" or ".sha512" or ".rs" or ".css" or ".diff";
     }
 
-    private static (Bitmap Image, int Width, int Height) SampleBitmap(string encoded)
+    private static (Bitmap Image, int Width, int Height) SampleBitmap(string encoded, int maxEdge = 1600)
     {
         byte[] data = Convert.FromBase64String(encoded);
         using var source = new MemoryStream(data, writable: false);
@@ -56,7 +56,7 @@ public partial class MainWindow
                 throw new InvalidDataException(T("图片尺寸过大，请保存原文件查看。"));
         }
         using var stream = new MemoryStream(data, writable: false);
-        int scaled = Math.Max(1, (int)(w * Math.Min(1.0, 1600d / Math.Max(w, h))));
+        int scaled = Math.Max(1, (int)(w * Math.Min(1.0, (double)maxEdge / Math.Max(w, h))));
         var picture = Bitmap.DecodeToWidth(stream, scaled);
         return (picture, w, h);
     }

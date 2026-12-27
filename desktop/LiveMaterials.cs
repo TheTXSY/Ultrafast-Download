@@ -267,6 +267,8 @@ public partial class MainWindow
                 && Str(entry, "kind") is "original-audio" or "clip")
                 visualFormats[i] = Str(entry, "kind");
         visualMode = false;
+        // A list filter from the earlier visit must not hide the new web selection.
+        if (chosen.Count > 0) { category = "all"; assetSearch = ""; }
         ReleaseClip();
         viewingBasket = false;
         Navigate(1, false);

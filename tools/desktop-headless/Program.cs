@@ -57,7 +57,11 @@ public sealed partial class SmokeApp : App
                     await CheckPolicyDecline(window, data);
                     return;
                 }
-                if (args.Contains("--check-install"))
+                if (args.Contains("--footprint"))
+                    await Footprint(window,fixture);
+                else if (args.Contains("--review"))
+                    await CheckReview(window,fixture,data);
+                else if (args.Contains("--check-install"))
                     await CheckInstall(window, data);
                 else if (args.Contains("--focus-assets"))
                     await CheckAssetEditor(window, fixture, data);
@@ -775,6 +779,24 @@ public sealed partial class SmokeApp : App
             """)!.AsArray(),JsonNode.Parse("""
             [{"url":"https://example.org/a","sha256":"new"},{"url":"https://example.org/b"},{"url":"https://example.org/c"}]
             """)!.AsArray()) == 2, "Collection additions and changes were not counted correctly");
+        var beforeRefresh = JsonNode.Parse("""
+            [{"url":"https://example.org/movie.mp4?sig=a","kind":"video","title":"movie","refresh_key":"movie","bytes":50},
+             {"url":"https://example.org/document.pdf","kind":"file","sha256":"original"},
+             {"url":"https://example.org/audio?sig=old","kind":"audio","refresh_key":"audio"}]
+            """)!.AsArray();
+        var afterRefresh = JsonNode.Parse("""
+            [{"url":"https://example.org/document.pdf","kind":"file","sha256":"edited"},
+             {"url":"https://example.org/audio?sig=1","kind":"audio","refresh_key":"audio"},
+             {"url":"https://example.org/movie.mp4?sig=b","kind":"video","title":"movie","refresh_key":"movie","bytes":50},
+             {"url":"https://example.org/audio?sig=2","kind":"audio","refresh_key":"audio"}]
+            """)!.AsArray();
+        var matched = MainWindow.MatchMaterials(beforeRefresh, afterRefresh);
+        Require(matched.Count == 1 && matched[0] == 2 &&
+            MainWindow.CountCollectionChanges(beforeRefresh, afterRefresh) == 3,
+            "Rotating signatures, changed files or ambiguous tracks were misidentified.");
+        afterRefresh[2]!["bytes"] = 49;
+        Require(MainWindow.MatchMaterials(beforeRefresh, afterRefresh).Count == 0, "A different size must require confirmation.");
+        Console.WriteLine("PASS selection and collection matching across reorder, signatures, changed content and ambiguous tracks.");
         await Button("智能合集");
         await Find<CheckBox>("按原始顺序编号");
         await CaptureDashboard("collection-options");
@@ -801,6 +823,18 @@ public sealed partial class SmokeApp : App
             .FirstOrDefault(item => item.IsEffectivelyVisible && item != song && AutomationProperties.GetName(item) == "theme.wav"),
             "refreshed audio row");
         Require(refreshed.IsChecked == true, "Refreshing the same webpage cleared its selection.");
+        Require(!window.GetVisualDescendants().OfType<CheckBox>().Any(c => AutomationProperties.GetName(c) == "notes.txt"),
+            "Refresh lost the audio category.");
+        await Button("已选");
+        var review = await Find<CheckBox>("theme.wav");
+        Require(review.IsChecked == true && !window.GetVisualDescendants().OfType<CheckBox>()
+            .Any(c => AutomationProperties.GetName(c) == "notes.txt"), "Review includes an unselected asset.");
+        await CaptureDashboard("only-selected");
+        await Click(window, review);
+        await Find<TextBlock>("还没有勾选素材");
+        await Button("音频");
+        await Click(window, await Find<CheckBox>("theme.wav"));
+        Console.WriteLine("PASS selected-only review and deselection without losing the current category on refresh.");
         await Button("全部");
         Require((await Find<CheckBox>("theme.wav")).IsChecked == true, "Switching filters lost the user's selection.");
         await Button("下载所选");
@@ -834,7 +868,7 @@ public sealed partial class SmokeApp : App
             var inset = (island.Bounds.Height - lens.Bounds.Height) / 2;
             if (compact)
             {
-                var glyph = first.GetVisualDescendants().OfType<Viewbox>().First();
+                var glyph = first.GetVisualDescendants().OfType<Ufd.Desktop.Design.Glyph>().First();
                 var center = glyph.TranslatePoint(new Point(glyph.Bounds.Width / 2, glyph.Bounds.Height / 2), lens)!.Value;
                 Require(Math.Abs(center.X - lens.Bounds.Width / 2) <= 1 && Math.Abs(center.Y - lens.Bounds.Height / 2) <= 1,
                     $"Compact navigation glyph is off-center at {center} in {lens.Bounds}.");
@@ -906,7 +940,7 @@ public sealed partial class SmokeApp : App
         var first = scroll.GetVisualDescendants().OfType<CheckBox>().First(b => b.Classes.Contains("asset") && b.IsEffectivelyVisible);
         var firstTop = first.TranslatePoint(default, scroll)!.Value.Y;
         Require(firstTop >= 0 && firstTop + first.Bounds.Height <= scroll.Viewport.Height + 1,
-            "The first material is clipped at minimum size.");
+            $"The first material is clipped at minimum size ({firstTop}+{first.Bounds.Height} vs {scroll.Viewport.Height}).");
         Require(start.Y >= viewportEnd && new Rect(window.ClientSize).Contains(new Rect(start, submit.Bounds.Size)),
             "The asset action overlaps the viewport or is clipped.");
         scroll.Offset = new Vector(0, scroll.Extent.Height);

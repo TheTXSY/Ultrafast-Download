@@ -4,7 +4,6 @@ using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Controls.Shapes;
-using ShapePath = Avalonia.Controls.Shapes.Path;
 
 namespace Ufd.Desktop;
 
@@ -28,7 +27,7 @@ internal static class Design
         VerticalAlignment = VerticalAlignment.Center,
         TextWrapping = TextWrapping.Wrap
     };
-    private static readonly FontFamily ChineseBookFace = new("Noto Serif SC, Songti SC, Noto Serif CJK SC, SimSun, serif");
+    private static readonly FontFamily ChineseBookFace = new("Songti SC, SimSun, Noto Serif CJK SC, Noto Serif SC, serif");
     private static readonly FontFamily LatinBookFace = new("Baskerville Old Face, Baskerville, Georgia, Liberation Serif, serif");
     public static TextBlock Heading(string title, double size)
     {
@@ -174,6 +173,10 @@ internal static class Design
     {
         string path = name switch
         {
+            "top" => "M4 4H20 M12 20V8 M6 14L12 8L18 14",
+            "search" => "M18 10.5A7.5 7.5 0 1 1 3 10.5A7.5 7.5 0 1 1 18 10.5 M16 16L21 21",
+            "tiles" => "M3 3H10V10H3Z M14 3H21V10H14Z M3 14H10V21H3Z M14 14H21V21H14Z",
+            "lines" => "M4 6H6 M10 6H20 M4 12H6 M10 12H20 M4 18H6 M10 18H20",
             "play" => "M7 4L20 12L7 20Z",
             "focusStill" => "M9 4H5Q3 4 3 6V10M15 4H19Q21 4 21 6V10M3 14V18Q3 20 5 20H9M21 14V18Q21 20 19 20H15M7 9H17V15H7Z",
             "previous" => "M15 5L8 12L15 19",
@@ -230,18 +233,25 @@ internal static class Design
             "close" => "M6 6L18 18 M18 6L6 18",
             _ => "M3 8H21 M3 12H21 M3 16H21"
         };
-        // Fixed view box keeps differently shaped glyphs at the same optical scale.
-        var canvas = new Canvas { Width = 24, Height = 24 };
-        canvas.Children.Add(new ShapePath
-        {
-            Data = Geometry.Parse(path),
-            Stroke = ink ?? Teal,
-            StrokeThickness = 1.8,
-            StrokeLineCap = PenLineCap.Round,
-            StrokeJoin = PenLineJoin.Round
-        });
-        return new Viewbox { Width = size, Height = size, Child = canvas, IsHitTestVisible = false };
+        // Keys are restricted to the literals above, never material names or URLs.
+        if (!Paths.TryGetValue(path, out var geometry)) Paths[path] = geometry = Geometry.Parse(path);
+        return new Glyph(geometry, ink ?? Teal) { Width = size, Height = size, IsHitTestVisible = false };
     }
+
+    private static readonly Dictionary<string, Geometry> Paths = [];
+
+    internal sealed class Glyph(Geometry shape, IBrush stroke) : Control
+    {
+        private readonly Pen pen = new(stroke, 1.8, lineCap: PenLineCap.Round, lineJoin: PenLineJoin.Round);
+        public override void Render(DrawingContext context)
+        {
+            double scale = Math.Min(Bounds.Width, Bounds.Height) / 24;
+            if (scale <= 0) return;
+            using var transform = context.PushTransform(Matrix.CreateScale(scale, scale));
+            context.DrawGeometry(null, pen, shape);
+        }
+    }
+
     public static Border IconWell(string icon, string fill = "#E7F1EA", double size = 36) => new()
     {
         Width = size,

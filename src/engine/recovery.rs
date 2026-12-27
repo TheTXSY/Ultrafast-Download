@@ -51,6 +51,53 @@ fn stable_url(url: &Url) -> (Url, Vec<(String, String)>) {
     (stable, keys)
 }
 
+impl Asset {
+    /// Session-only identity for reconciling two snapshots of the same page.
+    /// Neither the downloader's resume key nor the URL used for a transfer
+    /// is replaced. Keep both tracks, kind and all non-expiry parameters.
+    pub fn refresh_key(&self) -> Option<String> {
+        let signed = |url: &Url| -> Option<_> {
+            if !matches!(url.scheme(), "http" | "https") {
+                return None;
+            }
+            let key = stable_url(url);
+            let rotates = key.1.len() != url.query_pairs().count();
+            // Opaque tokens on generic endpoints can name entirely different items.
+            if rotates
+                && !discovery::direct_extension(url.path())
+                && !key.1.iter().any(|(k, v)| {
+                    !v.is_empty()
+                        && matches!(
+                            k.as_str(),
+                            "id" | "file" | "file_id" | "asset_id" | "video_id" | "track_id"
+                        )
+                })
+            {
+                return None;
+            }
+            Some((key, rotates))
+        };
+        if self.url.query().is_none()
+            && self
+                .companion_audio
+                .as_ref()
+                .is_none_or(|a| a.query().is_none())
+        {
+            return None;
+        }
+        let video = signed(&self.url)?;
+        let audio = match &self.companion_audio {
+            Some(a) => Some(signed(a)?),
+            None => None,
+        };
+        if !video.1 && !audio.as_ref().is_some_and(|a| a.1) {
+            return None;
+        }
+        let key = serde_json::to_vec(&(self.kind, video, audio)).ok()?;
+        Some(crate::storage::sha256(&key))
+    }
+}
+
 fn replacement(request: &DownloadRequest, assets: &[Asset]) -> Option<Url> {
     let original = &request.source;
     let key = stable_url(original);
@@ -176,6 +223,49 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn page_keys_keep_both_tracks_and_variant_identity() -> Result<()> {
+        let mut old = discovery::asset(
+            Url::parse("https://example.org/film.mp4?quality=4&tag=a&tag=b&sig=old")?,
+            None,
+        );
+        let mut updated = old.clone();
+        updated.url.set_query(Some("quality=4&tag=a&tag=b&sig=new"));
+        assert!(old.refresh_key().is_some());
+        assert_eq!(old.refresh_key(), updated.refresh_key());
+        for key in [
+            "quality=3&tag=a&tag=b&sig=new",
+            "quality=4&tag=b&tag=a&sig=new",
+            "quality=4&tag=a&tag=b&other=1&sig=new",
+        ] {
+            let mut different = updated.clone();
+            different.url.set_query(Some(key));
+            assert_ne!(old.refresh_key(), different.refresh_key());
+        }
+        old.companion_audio = Some(Url::parse(
+            "https://example.org/audio.m4a?lang=fr&token=old",
+        )?);
+        assert_ne!(old.refresh_key(), updated.refresh_key());
+        updated.companion_audio = Some(Url::parse(
+            "https://example.org/audio.m4a?lang=fr&token=new",
+        )?);
+        assert_eq!(old.refresh_key(), updated.refresh_key());
+        updated.companion_audio = Some(Url::parse(
+            "https://example.org/audio.m4a?lang=en&token=new",
+        )?);
+        assert_ne!(old.refresh_key(), updated.refresh_key());
+        assert!(
+            discovery::asset(Url::parse("https://example.org/get?token=secret")?, None)
+                .refresh_key()
+                .is_none()
+        );
+        assert!(
+            discovery::asset(Url::parse("https://example.org/a.mp4")?, None)
+                .refresh_key()
+                .is_none()
+        );
+        Ok(())
+    }
     #[test]
     fn refresh_is_bound_to_media_identity_and_origin() -> Result<()> {
         let url = Url::parse("https://example.org/v?quality=4&id=5&token=expired")?;

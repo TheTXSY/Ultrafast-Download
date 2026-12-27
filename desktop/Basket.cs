@@ -27,6 +27,7 @@ public partial class MainWindow
         public string PartName = "";
         public string? SourceJob;
         public bool Selected = true;
+        public string? Failure;
         public MaterialSet Copy()
         {
             var copy = (MaterialSet)MemberwiseClone();
@@ -148,7 +149,7 @@ public partial class MainWindow
         back.Content = Row(7, Icon("back"), Text(T("返回素材"), 14, Teal));
         var heading = Heading(T("素材篮"), 28);
         var list = Stack(0);
-        var submit = Button(T("下载所选"), () => Do(SubmitBasket), "primary");
+        var submit = Button(T("下载所选"), () => Do(() => SubmitBasket()), "primary");
         var all = Button(T("全选"), () =>
         {
             bool next = !basket.All(b => b.Selected);
@@ -166,6 +167,10 @@ public partial class MainWindow
         Count();
         var intro = Stack(5, AdaptivePair(heading, back, 370),
             Text(T("跨网页收集，退出 UFD 后清空。移除素材不会删除文件。"), 13, Muted));
+        if (basket.Any(item => item.Failure != null))
+            intro.Children.Add(Button(T("仅重试失败项"), () => Do(() => SubmitBasket(true)), "task"));
+        if (basket.Any(item => item.Format == "audio" || item.Cuts.Length > 0) && !Capability("processing"))
+            intro.Children.Add(MediaInstallPanel("processing"));
         if (basket.Count == 0)
         {
             var hint = Text(T("在素材列表中勾选后，点击「加入素材篮」。"), 15, Muted);
@@ -208,6 +213,7 @@ public partial class MainWindow
             group.TextChanged += (_, _) => item.Collection = group.Text?.Trim() ?? "";
             var fields = Columns("3*,2*", filename, group);
             var line = Stack(7, title, fields);
+            if (item.Failure is { } reason) line.Children.Add(Failure(reason,item.Origin));
             line.Margin = new Thickness(0, 9, 0, 14);
             line.SizeChanged += (_, e) =>
             {
@@ -227,11 +233,12 @@ public partial class MainWindow
         return Stack(12, intro, Card(list, 16));
     }
 
-    private async Task SubmitBasket()
+    private async Task SubmitBasket(bool failedOnly = false)
     {
         if (savingBasket) return;
         savingBasket = true;
-        var snapshot = basket.Where(b => b.Selected).ToArray();
+        var snapshot = basket.Where(b => b.Selected && (!failedOnly || b.Failure != null)).ToArray();
+        var pages = new Dictionary<string,Task<JsonArray>>();
         ShowBasket(true);
         int done = 0;
         string? firstError = null;
@@ -242,11 +249,19 @@ public partial class MainWindow
                 if (closing) break;
                 try
                 {
-                    await QueueMaterial(item);
+                    var prior = item.Format == "subtitles" && item.Subtitle != null ? item.Subtitle : item.Asset;
+                    var input = prior;
+                    if (Expired(prior))
+                    {
+                        string key = item.Origin ?? "";
+                        if (!pages.TryGetValue(key, out var lookup)) pages[key] = lookup = RefreshExpired(item.Origin);
+                        input = Renewed(prior, await lookup);
+                    }
+                    await QueueMaterial(item, input);
                     basket.Remove(item);
                     done++;
                 }
-                catch (Exception error) { firstError ??= EngineMessage(error.Message); }
+                catch (Exception error) { item.Failure = EngineMessage(error.Message); firstError ??= item.Failure; }
             }
         }
         finally
@@ -259,16 +274,18 @@ public partial class MainWindow
             firstError != null, done > 0);
     }
 
-    private async Task QueueMaterial(MaterialSet item)
+    private async Task QueueMaterial(MaterialSet item, JsonNode? input = null)
     {
+        input ??= item.Format == "subtitles" && item.Subtitle != null ? item.Subtitle : item.Asset;
+        if (Expired(input)) input = Renewed(input, await RefreshExpired(item.Origin));
         if (item.Excerpt is { } excerpt)
         {
-            await Download(item.Asset, excerpt.Action, item.Origin, item.Name, item.Collection);
+            await Download(input, excerpt.Action, item.Origin, item.Name, item.Collection);
             return;
         }
         if (item.Cuts.Length == 0)
         {
-            await Download(item.Asset, item.Format == "original-audio" ? new { kind = item.Format } : null,
+            await Download(input, item.Format == "original-audio" ? new { kind = item.Format } : null,
                 item.Origin, item.Name, item.Collection);
             return;
         }
@@ -283,7 +300,6 @@ public partial class MainWindow
                 if (char.IsHighSurrogate(name[max - 1])) --max;
                 name = $"{name[..max]}-{item.QueuedCuts + 1:00}";
             }
-            var input = item.Format == "subtitles" && item.Subtitle != null ? item.Subtitle : item.Asset;
             await Download(input, new { kind = "focus", start = cut.Start, end = cut.End, format = item.Format },
                 item.Origin, name, item.Collection);
             item.Cuts = original[(i + 1)..];

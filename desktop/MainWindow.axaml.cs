@@ -135,6 +135,8 @@ public partial class MainWindow : Window
         ShowQueue.Click += (_, _) =>
         {
             queueFilter = "all";
+            queuePage = 0;
+            ToggleQueueSearch(false);
             Navigate(0, false);
             queueTabs[0].Focus(NavigationMethod.Tab);
             Dispatcher.UIThread.Post(() =>
@@ -170,7 +172,7 @@ public partial class MainWindow : Window
     private static StackPanel NavigationLabel(string icon, IBrush ink, out TextBlock name)
     {
         name = Text("", 14, ink);
-        name.FontWeight = FontWeight.Medium;
+        name.FontWeight = FontWeight.SemiBold;
         var label = Row(7, Icon(icon, ink, 18), name);
         label.HorizontalAlignment = HorizontalAlignment.Center;
         return label;
@@ -292,6 +294,8 @@ public partial class MainWindow : Window
         foreach (var record in (init["jobs"]?.AsArray() ?? []).Reverse())
             if (record != null)
                 PutJob(record);
+        // Child nodes in settings and capabilities point back to this packet.
+        init.AsObject().Remove("jobs");
         ready = true;
         accepted = init["accepted"]?.GetValue<bool>() == true;
         policyText = Str(init, "policy");
@@ -477,38 +481,47 @@ public partial class MainWindow : Window
     {
         if (result == null)
             return;
-        var previous = new Dictionary<(string Url, string Audio), string?>();
-        if (visual == null && visualCapture == null && WebAddress(url)?.Equals(WebAddress(source)) == true &&
-            discovery?["assets"] is JsonArray oldAssets)
-            foreach (int i in chosen.Where(i => (uint)i < (uint)oldAssets.Count))
-                previous.TryAdd(MaterialIdentity(oldAssets[i]), visualFormats.GetValueOrDefault(i));
+        materialErrors.Clear();
+        var restored = new Dictionary<int, string?>();
+        bool samePage = visual == null && visualCapture == null && WebAddress(url) is Uri address &&
+            address.AbsoluteUri == WebAddress(source)?.AbsoluteUri;
+        int lost = 0;
+        if (samePage && discovery?["assets"] is JsonArray oldAssets && result["assets"] is JsonArray incoming)
+        {
+            var matches = MatchMaterials(oldAssets, incoming);
+            foreach (int index in chosen)
+                if (matches.TryGetValue(index, out int item)) restored.TryAdd(item, visualFormats.GetValueOrDefault(index));
+                else lost++;
+        }
         ReleaseClip();
         viewingBasket = false;
-        if (visual != null || visualCapture != null || WebAddress(url)?.Equals(WebAddress(source)) != true)
+        if (!samePage)
+        {
             ResetCollection(result);
+            category = "all";
+            assetSearch = "";
+        }
         discovery = result;
         source = url;
-        category = "all";
         chosen.Clear();
         visualFormats.Clear();
         visualCapture = visual;
         visualMode = visual != null;
-        if (previous.Count > 0 && result["assets"] is JsonArray assets)
-            for (int i = 0; i < assets.Count; i++)
-                if (previous.Remove(MaterialIdentity(assets[i]), out var format))
-                {
-                    chosen.Add(i);
-                    if (format != null && (Str(assets[i], "kind") is "video" or "playlist"))
-                        visualFormats[i] = format;
-                }
+        foreach (var (index, format) in restored)
+        {
+            chosen.Add(index);
+            if (format != null && Str(result["assets"]?[index], "kind") is "video" or "playlist")
+                visualFormats[index] = format;
+        }
         if (visual?["selected"] is JsonArray selected)
             foreach (var index in selected)
                 chosen.Add(index!.GetValue<int>());
         if (visual?["formats"] is JsonArray formats)
             foreach (var format in formats)
                 visualFormats[format!["index"]!.GetValue<int>()] = Str(format, "kind");
-        visibleLimit = 60;
         Navigate(1, page != 1);
+        if (lost > 0)
+            Alert(T("刷新后有 {0} 项已选素材无法确认，请重新选择。", lost), false);
     }
     private void ReleaseClip()
     {

@@ -76,7 +76,7 @@ function collectPageAssets(visual, nativeMedia, target, prioritize, attach) {
       : hint === "audio" && detected === "video" ? "audio" : detected === "file" ? hint ?? detected : detected ?? hint;
     if (!kind) return false;
     const item = { url: url.href, kind, name: name?.slice(0, 240) };
-    const owner = element?.closest?.("video,audio");
+    const owner = element?.closest?.(playerSelector);
     const player = owner && playerIds.get(owner);
     const region = element?.closest?.("[class*=recommend i], [class*=related i], [data-section=recommended i]");
     const episode = element?.closest?.("[class*=episode i], [class*=collection i], [class*=playlist i]");
@@ -84,7 +84,11 @@ function collectPageAssets(visual, nativeMedia, target, prioritize, attach) {
       : kind === "image" && owner ? "cover" : episode ? "collection"
       : kind === "audio" ? "audio" : player && (kind === "video" || kind === "playlist")
         ? owner === primary ? "main" : "collection" : null;
-    if (role) item.context = {role, player, detail: element?.getAttribute?.("srclang")?.slice(0, 32)};
+    if (role) {
+      const detail = ["label","srclang","data-quality","res","size","data-res","data-height"]
+        .map(key => element?.getAttribute?.(key)).find(Boolean)?.slice(0, 48);
+      item.context = {role, player, detail};
+    }
     // Hit testing has a separate rectangle budget. The picker applies the
     // transfer limits only after it knows what the user actually selected.
     if (sidecar) { if (owner) attach(owner, item); return false; }
@@ -101,9 +105,20 @@ function collectPageAssets(visual, nativeMedia, target, prioritize, attach) {
   }
 
   const players = [...elements("video, audio", 200)];
-  const playerIds = new Map(players.map((p, i) => [p, i + 1]));
-  const primary = players.find(p => p.localName === "video" &&
-    !p.closest?.("[class*=recommend i], [class*=related i], [class*=episode i], [class*=collection i]"));
+  const custom = [...elements("video-js,amp-video,amp-audio,mux-player,media-player", 200)];
+  const playerSelector = "video,audio,video-js,amp-video,amp-audio,mux-player,media-player";
+  const playerIds = new Map([...players,...custom].map((p, i) => [p, i + 1]));
+  let primary, best = -Infinity;
+  for (const p of playerIds.keys()) {
+    if (p.localName.endsWith("audio") || p.closest?.("[class*=recommend i],[class*=related i],[class*=episode i],[class*=collection i],[class*=playlist i]")) continue;
+    const width = Number(p.getAttribute("width"));
+    const score = (p.closest?.("article,main") ? 5 : 0) - (p.closest?.("aside,nav,footer") ? 8 : 0)
+      + (p.hasAttribute("controls") ? 3 : 0) + (p.hasAttribute("poster") ? 1 : 0)
+      - (p.hidden || p.getAttribute("aria-hidden") === "true" ? 16 : 0)
+      - (p.hasAttribute("muted") && p.hasAttribute("loop") ? 4 : 0)
+      + (width >= 640 ? 3 : width > 0 && width <= 240 ? -5 : 0);
+    if (score > best) { best = score; primary = p; }
+  }
   // Only the trusted host sets these in WebView2's isolated world.
   const packs = globalThis.ufdSiteRules ?? [];
   if (packs.length) {
@@ -140,10 +155,11 @@ function collectPageAssets(visual, nativeMedia, target, prioritize, attach) {
           offer(node, fields.get((link ? "link:" : "meta:") + k), node.getAttribute(link ? "href" : "content"));
       }
       let budget = 32768, bytes = 1024 * 1024;
+      const protectedConfig = obj => obj && typeof obj === "object" &&
+        ["drm","drmInfo","licenseUrl","keySystem","keySystems","keySystemOptions","protection","protectionData","contentProtection","isPrivate","requiresAuth"]
+          .some(k => obj[k] != null && obj[k] !== false);
       function scan(node, obj, depth) {
-        if (depth > 48 || !obj || typeof obj !== "object") return;
-        if (["drm","drmInfo","licenseUrl","keySystem","keySystems","keySystemOptions","protection","protectionData","contentProtection","isPrivate","requiresAuth"]
-            .some(k => obj[k] != null && obj[k] !== false)) return;
+        if (depth > 48 || !obj || typeof obj !== "object" || protectedConfig(obj)) return;
         for (const key of Object.keys(obj)) {
           if (--budget < 0) return;
           const rule = fields.get("json:" + key);
@@ -157,12 +173,16 @@ function collectPageAssets(visual, nativeMedia, target, prioritize, attach) {
       const selector = ['script[type^="application/json" i]', 'script[type^="application/ld+json" i]', ...attrs.map(a => "["+a+"]")].join(",");
       for (const node of elements(selector, 48)) {
         if (budget <= 0 || bytes <= 0) break;
-        const attr = attrs.find(a => node.hasAttribute(a));
-        if (!attr && !/^application\/(ld\+)?json\s*(;|$)/i.test(node.type)) continue;
-        const text = attr ? node.getAttribute(attr) : node.textContent;
-        if (!text || text.length > 512 * 1024 || text.length > bytes) continue;
-        bytes -= text.length;
-        try { scan(node, JSON.parse(text), 0); } catch { /* not JSON */ }
+        const inputs = attrs.map(a => node.getAttribute(a));
+        if (node.localName === "script" && /^application\/(ld\+)?json\s*(;|$)/i.test(node.type))
+          inputs.push(node.textContent);
+        const configs = [];
+        for (const text of inputs) {
+          if (!text || text.length > 512 * 1024 || text.length > bytes) continue;
+          bytes -= text.length;
+          try { configs.push(JSON.parse(text.replace(/^\uFEFF/, ""))); } catch { /* ignore this field */ }
+        }
+        if (!configs.some(protectedConfig)) for (const config of configs) scan(node, config, 0);
       }
     }
   }
@@ -203,6 +223,24 @@ function collectPageAssets(visual, nativeMedia, target, prioritize, attach) {
   }
   const unresolved = new Map();
   const counts = new Map();
+  const sourceAttrs = ["src","data-src","data-lazy-src","data-original"];
+  function alternatives(element, kind, name, readable) {
+    for (const source of Array.from(element.querySelectorAll("source")).slice(0, 20)) {
+      for (const attr of sourceAttrs) {
+        const raw = source.getAttribute(attr);
+        if (!raw) continue;
+        // In visual mode a <source> has no geometry. Attach it to its rendered player.
+        const added = add(raw, mimeKind(source.type) ?? kind, name, visual ? element : source, !readable);
+        readable ||= added;
+      }
+    }
+    for (const track of Array.from(element.querySelectorAll("track")).slice(0, 20)) {
+      for (const attr of sourceAttrs) {
+        const raw = track.getAttribute(attr);
+        if (raw) add(raw, "file", track.label || undefined, track, false);
+      }
+    }
+  }
   for (const element of players) {
     const doc = element.ownerDocument;
     counts.set(doc, (counts.get(doc) ?? 0) + 1);
@@ -211,18 +249,13 @@ function collectPageAssets(visual, nativeMedia, target, prioritize, attach) {
     const name = element.getAttribute("aria-label") || element.title || undefined;
     const current = address(element.currentSrc, element.baseURI);
     let readable = add(current?.href, observed.get(doc)?.has(current?.href) ? "playlist" : kind, name, element);
-    for (const attribute of ["src", "data-src"]) {
+    for (const attribute of sourceAttrs) {
       const added = add(element.getAttribute(attribute), kind, name, element, !readable);
       readable ||= added;
     }
     if (!readable || !visual) readable = declaredMedia(element, element, name, kind) || readable;
-    for (const source of Array.from(element.querySelectorAll("source")).slice(0, 20)) {
-      const added = add(source.getAttribute("src") || source.getAttribute("data-src"), mimeKind(source.type) ?? kind, name, element, !readable);
-      readable ||= added;
-    }
-    for (const track of Array.from(element.querySelectorAll("track[src]")).slice(0, 20)) {
-      add(track.src, "file", track.label || undefined, track, false);
-    }
+    alternatives(element, kind, name, readable);
+    add(element.getAttribute("data-poster"), "image", undefined, element, false);
     if (!readable && !element.mediaKeys) {
       const wrapper = element.parentElement?.closest(declaredSelector);
       if (wrapper && wrapper.querySelectorAll("video,audio").length === 1)
@@ -261,6 +294,16 @@ function collectPageAssets(visual, nativeMedia, target, prioritize, attach) {
       add(raw, hint, element.getAttribute("data-filename") || element.getAttribute("aria-label") || undefined, element);
     }
   }
+  for (const player of custom) {
+    const kind = player.localName === "amp-audio" ? "audio" : "video";
+    let shown = false;
+    for (const attr of sourceAttrs) {
+      const added = add(player.getAttribute(attr), kind, undefined, player, !shown);
+      shown ||= added;
+    }
+    alternatives(player, kind, undefined, shown);
+    for (const attr of ["poster","data-poster"]) add(player.getAttribute(attr), "image", undefined, player, false);
+  }
   for (const model of elements("model-viewer", 100)) {
     const shown = add(model.getAttribute("src"), "file", undefined, model);
     add(model.getAttribute("ios-src"), "file", undefined, model, !shown);
@@ -274,7 +317,8 @@ function collectPageAssets(visual, nativeMedia, target, prioritize, attach) {
   }
   for (const frame of elements("iframe", 100)) {
     if (!frame.contentDocument) target?.(frame, "iframe");
-    add(frame.getAttribute("src"), undefined, frame.title || undefined, frame);
+    const shown = add(frame.getAttribute("src"), undefined, frame.title || undefined, frame);
+    add(frame.getAttribute("data-src"), undefined, frame.title || undefined, frame, !shown);
   }
   if (target) {
     for (const canvas of elements("canvas", 300)) target(canvas, "canvas");
@@ -298,8 +342,9 @@ function collectPageAssets(visual, nativeMedia, target, prioritize, attach) {
     }
   }
   if (!visual) {
-    for (const node of elements("img,picture source", 1000)) {
-      for (const key of ["srcset","data-srcset","data-lazy-srcset"]) {
+    for (const node of elements("img,picture source,link[rel~=preload][as=image][imagesrcset]", 1000)) {
+      if (node.localName === "source") add(node.getAttribute("data-src"), "image", undefined, node);
+      for (const key of ["srcset","data-srcset","data-lazy-srcset","imagesrcset"]) {
         let rest = node.getAttribute(key) || "";
         for (let n = 0; rest && n < 16; n++) {
           const m = rest.match(/^[,\s]*([^\s]+)/);

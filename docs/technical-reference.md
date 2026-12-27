@@ -1,6 +1,6 @@
 # UFD technical reference
 
-This guide covers UFD 0.7.0. For the desktop quick start, see the [project README](../README.md).
+This guide covers UFD 0.7.3. For the desktop quick start, see the [project README](../README.md).
 
 ## Downloads and protocols
 
@@ -191,7 +191,21 @@ For agent use, see the [Codex skill setup](../skills/ufd/SKILL.md).
 
 ## Beyond Links
 
-Use the [discovery pack guide](../Plugins/AUTHORING.md) for the offline parser comparison, permission model and CLI examples. Website rules and discovery packs participate in the page cache key. An explicit refresh bypasses the cached page. Embedded players inherit enabled rules, matched against each document’s own host. The native parser follows up to three declared player or feed references per level for two levels. It reads static data-sources, data-plyr-config and data-player-config JSON without running page scripts. The integrated view runs in a separate session. Image group selection uses visible siblings inside a gallery container. The player shortcut only offers declared captions and posters.
+Use the [discovery pack guide](../Plugins/AUTHORING.md) for the offline parser comparison, permission model and CLI examples. Website rules and discovery packs participate in the page cache key. An explicit refresh bypasses the cached page. Embedded players inherit enabled rules, matched against each document’s own host. The native parser follows up to three declared player or feed references per level for two levels. It reads static data-sources, data-plyr-config and data-player-config JSON without running page scripts. The integrated view runs in a separate session. When the live page is hidden, UFD requests a lower WebView2 memory target if the installed runtime supports it. Returning restores the normal target without requiring a page reload. Image group selection uses visible siblings inside a gallery container. The player shortcut only offers declared captions and posters.
+
+When a frame is missing a source, the native parser can read static player declarations from scripts on that frame's own origin. The entire frame tree shares a budget of two additional script requests. A direct media response is classified by its headers. The parser does not run the scripts.
+
+On a same-page refresh the desktop first matches the exact asset and companion URLs. For recognized temporary signatures it can also match a unique pair by stable address, other query parameters, media type and title. Opaque signed endpoints without a recognized extension or object ID are excluded from this fallback. Conflicting sizes or a lost or changed known digest require another selection. The match only restores a checkmark. Transfers still use the refreshed URL and follow the usual integrity checks.
+
+Native page discovery returns up to 1,024 assets. Concurrent reads share the same in-flight native resolution only for matching URLs, rule sets, network permissions and refresh modes. Signed query links stay out of the five-minute disk cache. A fresh request after completion resolves them again.
+
+The desktop builds list rows and thumbnail bands near the viewport and opens save menus on demand. Groups, search, range selection and download actions use the original asset indices. The selection survives scrolling and switching layouts. Choosing the thumbnail grid can fetch visible images and video posters. Hovering in the list requests a still after a short delay. One inspected image request runs at a time, limited to 4 MiB, and new previews yield to active jobs. A missing poster keeps its type icon. Size totals separate known source bytes from unknown lengths and converted or paired tracks.
+
+The desktop checks explicit Unix expiry timestamps and dated Amazon and Google URL lifetimes. Expiry is a hint to refresh the original page, never a reason to grant access. When a file has already entered the queue its job is retried separately. Batch retry excludes files held for inspection, quarantined items and jobs that require webpage selection.
+
+The task queue keeps progress for every job and builds up to 12 job cards per page. Search matches file names within the active filter. Network totals and batch actions cover all eligible jobs across pages. Use Ctrl+F (⌘F on macOS) to focus search in Downloads or Assets and Esc to clear it.
+
+For a repeatable desktop memory check, run `python tools/smoke_headless.py PATH_TO_CLI --dotnet PATH_TO_DOTNET --footprint` after restoring the headless test project. This uses the current desktop source with a temporary profile and a 1,000-item loopback page. It reports working set, private memory, managed heap, cumulative allocations and control counts for the offscreen test process. The core process is separate. Only the final retained-memory diagnostic forces collection. Leave screenshot capture off for memory comparisons.
 
 Desktop collections preserve up to 16 directory levels from recognized GitHub raw, Hugging Face resolve and Internet Archive file routes. Numbered model parts are grouped by host, directory, model stem, format and expected count. The count is a filename check, not proof that the model can run. An existing unverified file blocks that collection item. Choose a different folder for new revisions. The optional page watch compares URLs, byte sizes and published SHA-256 digests. It runs while the current collection view is open and never queues downloads.
 

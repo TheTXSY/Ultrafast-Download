@@ -7,7 +7,11 @@ use crate::{
 };
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{Arc, Mutex, Weak},
+};
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 use url::Url;
@@ -26,6 +30,10 @@ mod recovery;
 pub use mirroring::MirrorResult;
 pub use preview::AssetSample;
 
+// Only concurrent readers share a result. A completed flight has no strong
+// owner in this table, so a signed URL never becomes an in-memory page cache.
+type PageFlights = Mutex<HashMap<String, Weak<tokio::sync::OnceCell<LinkResolution>>>>;
+
 /// One engine can serve the GUI, CLI and integrations with a shared connection budget.
 #[derive(Clone)]
 pub struct Engine {
@@ -34,6 +42,7 @@ pub struct Engine {
     transfer: Transfer,
     slots: Arc<Semaphore>,
     resolver_slots: Arc<Semaphore>,
+    page_flights: Arc<PageFlights>,
     inspector: Option<Arc<crate::security::Inspector>>,
     // Only the clone running an immediate export retains its inspected source.
     document: Option<Arc<crate::FocusDocument>>,
@@ -49,6 +58,7 @@ impl Engine {
             transfer,
             slots: Arc::new(Semaphore::new(8)),
             resolver_slots: Arc::new(Semaphore::new(2)),
+            page_flights: Default::default(),
             inspector: None,
             document: None,
         })
@@ -197,10 +207,12 @@ impl Engine {
             && source.query().is_none()
             && source.host_str() != Some("drive.google.com");
         let rules = marketplace::site_rules(&self.store);
-        let cache = self.store.root().join("cache").join(format!(
-            "page-v11-{}.json",
-            sha256(&serde_json::to_vec(&(source, &rules))?)
-        ));
+        let key = sha256(&serde_json::to_vec(&(source, &rules, allow_private))?);
+        let cache = self
+            .store
+            .root()
+            .join("cache")
+            .join(format!("page-v12-{key}.json"));
         if public
             && !fresh
             && let Ok(saved) = read_json::<CachedDiscovery>(&cache)
@@ -208,30 +220,47 @@ impl Engine {
         {
             return Ok(LinkResolution::Page(saved.discovery));
         }
-        let resolution =
-            discovery::discover_with_rules(&self.http, source, allow_private, rules).await?;
-        if public
-            && let LinkResolution::Page(discovery) = &resolution
-            && !discovery.assets.is_empty()
-            && discovery.assets.iter().all(|asset| {
-                asset.url.query().is_none()
-                    && asset
-                        .companion_audio
-                        .as_ref()
-                        .is_none_or(|a| a.query().is_none())
+        let flight = {
+            let mut pages = self.page_flights.lock().unwrap();
+            pages.retain(|_, slot| slot.strong_count() != 0);
+            let entry = pages.entry(format!("{fresh}-{key}")).or_default();
+            entry.upgrade().unwrap_or_else(|| {
+                let slot = Arc::new(tokio::sync::OnceCell::new());
+                *entry = Arc::downgrade(&slot);
+                slot
             })
-            && self
-                .store
-                .cache_bytes()
-                .is_ok_and(|bytes| bytes < 24 * 1024 * 1024)
-        {
-            let saved = CachedDiscovery {
-                saved_at: unix_time(),
-                discovery: discovery.clone(),
-            };
-            let _ = write_json(&cache, &saved);
-        }
-        Ok(resolution)
+        };
+        // If the initiating caller cancels, a waiter can still initialize the cell.
+        let resolution = flight
+            .get_or_try_init(|| async {
+                let resolution =
+                    discovery::discover_with_rules(&self.http, source, allow_private, rules)
+                        .await?;
+                if public
+                    && let LinkResolution::Page(discovery) = &resolution
+                    && !discovery.assets.is_empty()
+                    && discovery.assets.iter().all(|asset| {
+                        asset.url.query().is_none()
+                            && asset
+                                .companion_audio
+                                .as_ref()
+                                .is_none_or(|a| a.query().is_none())
+                    })
+                    && self
+                        .store
+                        .cache_bytes()
+                        .is_ok_and(|bytes| bytes < 24 * 1024 * 1024)
+                {
+                    let saved = CachedDiscovery {
+                        saved_at: unix_time(),
+                        discovery: discovery.clone(),
+                    };
+                    let _ = write_json(&cache, &saved);
+                }
+                Ok::<_, anyhow::Error>(resolution)
+            })
+            .await?;
+        Ok(resolution.clone())
     }
 
     pub async fn crawl(&self, source: &Url, options: CrawlOptions) -> Result<CrawlResult> {

@@ -222,7 +222,16 @@ public sealed partial class SmokeApp
             feedTest.append(nestedPlayer);
             """);
         await Find<CheckBox>("rule-from-player.mp4");
-        Console.WriteLine("PASS a signed rule matched the video element itself without interrupting discovery.");
+        await Eval("""
+            const combo = document.createElement("section");
+            combo.setAttribute("data-setup","{}");
+            combo.setAttribute("data-player-config",JSON.stringify({mp4Url:"/video/second-config.mp4"}));
+            feedTest.append(combo);
+            """);
+        await Find<CheckBox>("second-config.mp4");
+        await Eval("""combo.setAttribute("data-player-config",JSON.stringify({mp4Url:"/video/updated-config.mp4"}))""");
+        await Find<CheckBox>("updated-config.mp4");
+        Console.WriteLine("PASS player rules on media elements, secondary JSON fields and in-place updates.");
         var snapshot = await ((LiveWebControl)native).ReadMaterialsAsync(true);
         Require(snapshot?["page"]?["assets"]?.AsArray().Count <= 96 &&
             !snapshot.ToJsonString().Contains("callback.pdf"), "Live handoff overflowed or exposed a sign-in return.");
@@ -399,13 +408,16 @@ public sealed partial class SmokeApp
         var audio = await Find<Button>("原声");
         Require(film.IsChecked == true && audio.Classes.Contains("selected"),
             $"The live selection or video choice was lost. Checked {film.IsChecked}, audio {audio.Classes.Contains("selected")}.");
+        var memoryTarget = web.GetType().GetProperty("MemoryUsageTargetLevel");
+        Require(memoryTarget?.GetValue(web)?.ToString() == "Low", "Hidden web view kept its foreground memory target.");
         var slides = await Find<CheckBox>("slides.pdf");
         Require(slides.IsChecked == false, "A file outside the box was selected.");
         // Exercise the real action on a previously unselected, offscreen file.
         // Raising the menu action avoids opening a separate native popup window.
-        var locate = ((Grid)slides.Parent!).Children.OfType<Button>()
-            .Select(button => button.Flyout).OfType<MenuFlyout>()
-            .SelectMany(menu => menu.ItemsSource!.Cast<MenuItem>())
+        var saveMenu = ((Grid)slides.Parent!).Children.OfType<Button>()
+            .Select(button => button.Flyout).OfType<MainWindow.MaterialMenu>().Single();
+        saveMenu.Prepare();
+        var locate = saveMenu.ItemsSource!.Cast<MenuItem>()
             .Single(entry => Equals(entry.Header, Label("在网页中定位")));
         locate.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
         await Wait(async () => (await Eval("scrollY"))!.GetValue<int>() < 25 &&
@@ -417,6 +429,8 @@ public sealed partial class SmokeApp
         Console.WriteLine("PASS list-to-page location without silently selecting the located file.");
         slides.IsChecked = true;
         await ClickButton("图形化查找素材");
+        Require(memoryTarget?.GetValue(web)?.ToString() == "Normal", "Visible web view kept its low memory target.");
+        Console.WriteLine("PASS hidden and restored WebView2 memory targets.");
         await Eval($"window.scrollTo(0, {position})");
         Require((await Eval("scrollY"))!.GetValue<int>() == position && ReferenceEquals(native.GetType().GetProperty("Web")!.GetValue(native), web),
             "Returning to the live webpage reloaded it.");

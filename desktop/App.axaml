@@ -103,6 +103,13 @@
     <Style Selector="Button.choice.selected:pointerover /template/ ContentPresenter"><Setter Property="Background" Value="#CBE7DF"/><Setter Property="BorderBrush" Value="#85B8AC"/></Style>
     <Style Selector="Button.choice:pressed /template/ ContentPresenter"><Setter Property="Background" Value="#B6D8CE"/><Setter Property="BorderBrush" Value="#70A99D"/></Style>
     <Style Selector="Button.choice:disabled /template/ ContentPresenter"><Setter Property="Opacity" Value=".65"/></Style>
+    <Style Selector="Button.sectionTab.selected /template/ Border#Relief">
+      <Setter Property="BoxShadow" Value="0 2 4 0 #141F443D, inset 0 1 1 0 #FFFFFFFF"/>
+    </Style>
+    <Style Selector="Button.flat.selected">
+      <Setter Property="Background" Value="#DBEEE7"/>
+      <Setter Property="Foreground" Value="#185F55"/>
+    </Style>
     <Style Selector="Button.task">
       <Setter Property="MinHeight" Value="34"/><Setter Property="CornerRadius" Value="8"/>
       <Setter Property="Padding" Value="11,5"/><Setter Property="FontSize" Value="13"/>

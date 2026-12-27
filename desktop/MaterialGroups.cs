@@ -12,11 +12,12 @@ public partial class MainWindow
 {
     private enum Section
     {
-        Selected, Main, Audio, Subtitles, Pictures, Collection, Related, Documents,
-        Fonts, Graphics, Models, Data, Archives, Software, Source, Files
+        Selected, Main, Audio, Subtitles, Pictures, Collection, Documents,
+        Fonts, Graphics, Models, Data, Archives, Software, Source, Files, Related, Decoration
     }
     private static Section Role(JsonNode? asset)
     {
+        if (IsDecoration(asset)) return Section.Decoration;
         var role = Str(asset?["context"], "role");
         return role switch
         {
@@ -51,6 +52,7 @@ public partial class MainWindow
         Section.Subtitles => T("字幕"),
         Section.Pictures => T("封面与图片"),
         Section.Collection => T("分集与合集"),
+        Section.Decoration => T("页面装饰"),
         Section.Related => T("推荐内容"),
         Section.Documents => T("文档与电子书"),
         Section.Fonts => T("字体"),
@@ -86,9 +88,11 @@ public partial class MainWindow
 
     private void FocusRow(int index)
     {
+        var owner = assetRows;
+        if (!checks.ContainsKey(index)) revealMaterial?.Invoke(index);
         Dispatcher.UIThread.Post(() =>
         {
-            if (page != 1 || !checks.TryGetValue(index, out var row) || !row.IsEffectivelyVisible) return;
+            if (page != 1 || owner != assetRows || !checks.TryGetValue(index, out var row) || !row.IsEffectivelyVisible) return;
             row.BringIntoView();
             row.Focus();
             Reveal(row, 4, horizontal: true);

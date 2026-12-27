@@ -86,7 +86,30 @@ public partial class MainWindow
         if (!ready || !accepted || closing)
             return;
         var command = OperatingSystem.IsMacOS() ? KeyModifiers.Meta : KeyModifiers.Control;
-        if (e.Key == Key.L && e.KeyModifiers == command)
+        if (e.Key == Key.F && e.KeyModifiers == command && !LiveHost.IsVisible)
+        {
+            if (page == 0) ToggleQueueSearch(true);
+            else if (page == 1 && materialSearch is { } search && search.Parent is Control { IsEffectivelyVisible: true })
+            {
+                search.IsVisible = true;
+                Scroll.Offset = default;
+                search.Focus();
+                search.SelectAll();
+                Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+                {
+                    if (search == materialSearch && search.IsVisible) search.BringIntoView();
+                }, Avalonia.Threading.DispatcherPriority.Loaded);
+            }
+            else return;
+        }
+        else if (e.Key == Key.Escape && e.KeyModifiers == KeyModifiers.None && page == 0 && queueSearch.IsVisible)
+        {
+            ToggleQueueSearch(false);
+            searchToggle?.Focus(NavigationMethod.Tab);
+        }
+        else if (e.Key == Key.Escape && page == 1 && materialSearch is { IsFocused: true } field && !string.IsNullOrEmpty(field.Text))
+            field.Text = "";
+        else if (e.Key == Key.L && e.KeyModifiers == command)
         {
             Navigate(0);
             link.Focus();

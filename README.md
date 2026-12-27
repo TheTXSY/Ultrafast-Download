@@ -44,7 +44,15 @@ The integrated live webpage requires Microsoft Edge WebView2 on Windows. On macO
 
 The picker can only offer assets the page makes accessible. Use **Show on page** in a result’s menu to find it again.
 
-## Beyond Links in UFD 0.7.0
+## Beyond Links in UFD 0.7.3
+
+**Looking for one file?** Press **Ctrl+F** (**⌘F** on Mac) in Downloads to search the queue by file name. In Assets, use the same shortcut to find a name, format or source. Press **Esc** to clear your search.
+
+**Several versions of one video?** Look for the player heading. Pick a quality and use **Select companion files** to check its linked captions, cover or audio. Switch to **Thumbnail view** to see available posters and images. Use Shift to select a range or use the arrow keys and Space.
+
+**Only part of a batch worked?** Check the reason beside each item. Use **Retry failed items** in the asset list or basket. For transfers that have already started, open **Batch actions** in the queue.
+
+**Reviewing a long list?** Choose **Selected** to see just the items you checked. If a link expires, refresh the assets on the same page. UFD keeps selections it can match and tells you how many need another look.
 
 **Missing a file?** Open **Plugins → Discovery**, install a matching pack and search again. Try Developer+ for a GitHub folder, Academic+ for a paper, or Gallery+ for originals. Media+, Cloud+ and Archive+ cover player data, file shares and public archives. All six starter packs install offline.
 

@@ -1,4 +1,27 @@
-# UFD 0.7.0 · Beyond Links
+# UFD 0.7.3 · Beyond Links
+
+- Scroll through long lists and thumbnail grids without loading every card. Selections stay with their files as you scroll, resize or change views.
+- Use **Ctrl+F** or **⌘F** to search assets and tasks. Press **Esc** to clear the search. Use **Back to top** in long asset lists.
+- Browse download history in pages of 12. Progress tracking, network totals and batch actions still cover the whole queue.
+- Clear a pasted link in one click. Find collection options alongside the page title and move between settings sections with the arrow keys.
+- Reduce desktop allocations with shared vector icons, fewer font variants, on-demand save menus and task cards. Ask WebView2 to lower its memory target when you leave the live page and restore it when you return.
+
+## UFD 0.7.2 · Beyond Links
+
+- Find the main player more reliably on pages with looping teasers. Review versions together and select linked captions, audio and artwork.
+- Switch between rows and a thumbnail grid. Review known sizes, select ranges with Shift and navigate with the keyboard.
+- Recheck recognized expired links before queueing. Ambiguous matches stay unqueued for review.
+- See individual submission errors and retry just the failed selections. The queue can pause active jobs, resume paused transfers or retry eligible failures.
+- Share overlapping native page requests while keeping an explicit refresh independent. Recognize more lazy media sources and posters.
+
+## UFD 0.7.1 · Beyond Links
+
+- Choose **Selected** to review checked assets together before starting a download.
+- Keep the current search, filter and matching selections when refreshing a page. UFD uses the new links and asks you to reselect items it cannot match confidently.
+- Find more video and audio sources inside embedded players, including sources declared in a second configuration field. Read lazy media tags and responsive image hints.
+- Recognize media returned directly by an embedded player and avoid extra probes for declared media files.
+
+## UFD 0.7.0 · Beyond Links
 
 - Add six optional [discovery packs](Plugins/README.md) to the signed catalog with offline copies and CLI support.
 - Look for missing player sources even when background audio is present. Refresh a page explicitly to bypass the five-minute cache.

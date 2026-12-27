@@ -120,6 +120,7 @@ internal sealed partial class LiveWebControl : NativeControlHost
             view.Bounds = new Rectangle(0, 0, rect.Right, rect.Bottom);
         view.IsVisible = IsEffectivelyVisible;
         var web = view.CoreWebView2;
+        if (!workspaceVisible) SetMemoryTarget(web, false);
         var settings = web.Settings;
         settings.IsWebMessageEnabled = false;
         settings.AreHostObjectsAllowed = false;
@@ -349,11 +350,25 @@ internal sealed partial class LiveWebControl : NativeControlHost
                 && (bytes[0] & 0xFE) != 0xFC;
     }
 
+    // Keep page state and in-flight sign-in alive while the user reviews files.
+    // This hint is optional on older WebView2 runtimes.
+    private static void SetMemoryTarget(CoreWebView2 web, bool foreground)
+    {
+        try
+        {
+            web.MemoryUsageTargetLevel = foreground
+                ? CoreWebView2MemoryUsageTargetLevel.Normal : CoreWebView2MemoryUsageTargetLevel.Low;
+        }
+        catch (Exception e) when (e is NotImplementedException or NotSupportedException or
+            COMException or InvalidOperationException) { }
+    }
+
     public void SetBrowserVisible(bool visible)
     {
         workspaceVisible = visible;
         if (controller is { } view)
         {
+            SetMemoryTarget(view.CoreWebView2, visible);
             view.IsVisible = visible && IsEffectivelyVisible;
             if (PickerReady)
                 _ = ObserveAsync(visible && !SigningIn);

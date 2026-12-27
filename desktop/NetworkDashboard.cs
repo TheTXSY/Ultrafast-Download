@@ -18,6 +18,8 @@ internal sealed class NetworkDashboard : Border
     private readonly TextBlock countLabel = Text(T("下载中的任务"), 13, Muted);
     private readonly TextBlock state = Text(T("当前空闲"), 13, Muted);
     private readonly SpeedDial dial = new() { Width = 94, Height = 62 };
+    private static readonly IBrush Quiet = Brush.Parse("#EDF3EF"), Receiving = Brush.Parse("#DBF2E9");
+    private readonly Border activity;
     private readonly Border indicator = new() { Width = 6, Height = 6, CornerRadius = new(3) };
     private readonly NetworkTrend trend = new() { IsHitTestVisible = false };
     private readonly Grid heading, metrics, stats, chart, axis;
@@ -34,7 +36,12 @@ internal sealed class NetworkDashboard : Border
         AutomationProperties.SetAutomationId(count, "ufd-network-downloads");
         AutomationProperties.SetAutomationId(trend, "ufd-network-trend");
 
-        heading = Columns("*,Auto", SectionTitle(T("网络状况"), "pulse"), Row(7, indicator, state));
+        activity = new Border
+        {
+            Child = Row(7, indicator, state), Background = Quiet, CornerRadius = new CornerRadius(14),
+            Padding = new Thickness(10, 5), VerticalAlignment = VerticalAlignment.Center
+        };
+        heading = Columns("*,Auto", SectionTitle(T("网络状况"), "pulse"), activity);
         rule = Divider();
         reading = new Viewbox { Child = rate, HorizontalAlignment = HorizontalAlignment.Left,
             StretchDirection = StretchDirection.DownOnly };
@@ -110,6 +117,8 @@ internal sealed class NetworkDashboard : Border
         if (!heading.IsVisible)
             rateLabel.Text = state.Text;
         indicator.Background = speed > 0 ? Teal : Idle;
+        activity.Background = speed > 0 ? Receiving : Quiet;
+        state.Foreground = speed > 0 ? Teal : Muted;
         return maximum > 0;
     }
 
@@ -118,7 +127,7 @@ internal sealed class NetworkDashboard : Border
         var label = Text(value, size, Ink, true);
         label.TextWrapping = TextWrapping.NoWrap;
         label.FontFamily = MeterFace;
-        label.FontWeight = FontWeight.Medium;
+        label.FontWeight = FontWeight.SemiBold;
         return label;
     }
 }
@@ -183,7 +192,9 @@ internal sealed class NetworkTrend : Control
     private double peak, plottedCeiling = 1, shift, departing;
     private readonly double[] plotted = new double[Seconds + 1];
     private readonly double[] origins = new double[Seconds + 1];
-    private static readonly Pen GridLine = new(Brush.Parse("#234F7161"), 1);
+    private static readonly IBrush Well = Brush.Parse("#F0F7F3");
+    private static readonly Pen GridLine = new(Brush.Parse("#21548074"), 1);
+    private static readonly Pen Zero = new(Brush.Parse("#78A9A0"), 1.45, lineCap: PenLineCap.Round);
     private static readonly Pen Trace = new(
         new LinearGradientBrush
         {
@@ -274,11 +285,13 @@ internal sealed class NetworkTrend : Control
         if (width < 2 || height < 2)
             return;
         double bottom = height + inset;
+        context.DrawRectangle(Well, null, new Rect(Bounds.Size), 11, 11);
         context.DrawLine(GridLine, new Point(inset, bottom), new Point(inset + width, bottom));
         for (int i = 0; i <= 3; i++)
         {
             double x = inset + width * i / 3;
-            context.DrawLine(GridLine, new Point(x, bottom), new Point(x, bottom + 3));
+            if (i is 1 or 2)
+                context.DrawLine(GridLine, new Point(x, inset), new Point(x, bottom));
         }
         for (int i = 1; i <= 2; i++)
         {
@@ -286,7 +299,13 @@ internal sealed class NetworkTrend : Control
             context.DrawLine(GridLine, new Point(inset, y), new Point(inset + width, y));
         }
         if (peak == 0)
+        {
+            var restingPoint = new Point(inset + width - 1, bottom);
+            context.DrawLine(Zero, new Point(inset, bottom), restingPoint);
+            context.DrawEllipse(Halo, null, restingPoint, 5, 5);
+            context.DrawEllipse(Teal, null, restingPoint, 2.5, 2.5);
             return;
+        }
 
         Point At(int i)
         {

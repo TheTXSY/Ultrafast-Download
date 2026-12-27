@@ -2,6 +2,7 @@ using System.Text.Json.Nodes;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
+using Avalonia.Input;
 using Avalonia.Input.Platform;
 using Avalonia.Media;
 using static Ufd.Desktop.Design;
@@ -30,6 +31,9 @@ public partial class MainWindow
             for (int j = 0; j < buttons.Count; j++)
             {
                 SelectChoice(buttons[j], j == index);
+                var label = (TextBlock)((StackPanel)buttons[j].Content!).Children[1];
+                label.FontWeight = j == index ? FontWeight.SemiBold : FontWeight.Normal;
+                label.Foreground = j == index ? Teal : Ink;
             }
             panel.Content = null;
             panel.Content = sections[index].Content();
@@ -39,7 +43,24 @@ public partial class MainWindow
         {
             var b = Button(item.Name, () => Select(index), "choice");
             b.HorizontalAlignment = HorizontalAlignment.Stretch;
-            b.MinHeight = 42;
+            b.MinHeight = 44;
+            b.Classes.Add("sectionTab");
+            b.KeyDown += (_, e) =>
+            {
+                if (e.KeyModifiers != KeyModifiers.None) return;
+                int stride = Math.Max(1, strip.ColumnDefinitions.Count);
+                int target = e.Key switch
+                {
+                    Key.Home => 0, Key.End => buttons.Count - 1,
+                    Key.Up => index - stride, Key.Down => index + stride,
+                    Key.Left => index - 1, Key.Right => index + 1,
+                    _ => index
+                };
+                if (target == index || (uint)target >= buttons.Count) return;
+                Select(target);
+                buttons[target].Focus(NavigationMethod.Tab);
+                e.Handled = true;
+            };
             var symbol = Icon(item.Icon, Teal, 18);
             symbols.Add(symbol);
             b.Content = Row(9, symbol, Text(item.Name, 14, Ink));

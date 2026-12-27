@@ -24,6 +24,8 @@ def main():
     parser.add_argument("--live-video", type=Path, help="synthetic video for an offscreen native WebView2 run")
     parser.add_argument("--stream-video", type=Path, help="fragmented H.264 MP4 for the embedded HLS fixture")
     parser.add_argument("--node", default="node")
+    parser.add_argument("--footprint",action="store_true",help="profile memory for repeated gallery and page navigation")
+    parser.add_argument("--review", action="store_true", help="check a long gallery and a partially expired batch")
     parser.add_argument("--languages", action="store_true", help="exercise both translations and language persistence")
     parser.add_argument("--patch-locales", action="store_true", help="restart in installed patch languages and exercise compact layouts")
     parser.add_argument("--install-processing", action="store_true",
@@ -48,6 +50,20 @@ def main():
         "/notes.txt": ("text/plain", b"Keep this item unchecked."),
         "/slow.bin": ("application/octet-stream", b"UFD-offscreen-test" * 65536),
     }
+    if args.review or args.footprint:
+        picture = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+        responses["/art.png"] = ("image/png", picture)
+        responses["/jobs.html"] = ("text/html", b'<a download href="/first.bin">one</a><a download href="/second.bin">two</a><a download href="/offline.txt">three</a>')
+        for name in ("first","second"):
+            responses["/"+name+".bin"] = ("application/octet-stream", name.encode()*65536)
+        responses["/offline.txt"] = ("text/plain", b"restored")
+        responses["/ready.txt"] = ("text/plain",b"ready")
+        responses["/late.txt?sig=c&expires=4102444800"] = ("text/plain",b"renewed")
+        responses["/gallery.html"] = ("text/html", (
+            '<title>Gallery</title><main><video poster="/art.png" controls>'
+            '<source data-src="/hd.mp4" data-quality="1080p"><source data-src="/sd.mp4" data-quality="720p">'
+            '<track src="/fr.vtt" srclang="fr"></video></main>' +
+            "".join(f'<a download href="/asset-{i:04}.txt">item</a>' for i in range(996))).encode())
     attachment_path = "/export-session?item=notes"
     attachment_bytes = b"UFD compatibility fixture, delivered by a generated attachment.\n"
     if args.live_video:
@@ -180,6 +196,10 @@ def main():
             responses["/opening.ts"] = responses["/trailing.ts"] = ("video/mp2t", segment)
         responses["/index.html"] = (media_type, page)
 
+    rotate_links = not (args.languages or args.patch_locales or args.live_video or args.visual_browser or args.video)
+    revision = 0
+    received = []
+    review_requests = []
     class Fixture(http.server.BaseHTTPRequestHandler):
         def log_message(self, *_args):
             pass
@@ -191,10 +211,33 @@ def main():
                 pass
 
         def do_GET(self):
+            nonlocal revision
+            if args.review:
+                review_requests.append(self.path)
+                if self.path == "/offline.txt" and not (root/"data"/"retry-now").exists():
+                    self.send_error(404)
+                    return
+                if self.path == "/batch.html":
+                    n = review_requests.count(self.path)
+                    urls = ["a&expires=1700000000"] if n == 1 else (
+                        ["b&expires=4102444800","b2&expires=4102444800"] if n == 2 else ["c&expires=4102444800"])
+                    responses[self.path] = ("text/html", ('<a download href="/ready.txt">Ready</a>' +
+                        "".join(f'<a download href="/late.txt?sig={sig}">Later</a>' for sig in urls)).encode())
+            if rotate_links and self.path == "/index.html":
+                revision += 1
+                link = f"/theme.wav?quality=source&sig=rev{revision}"
+                responses[link] = responses["/theme.wav"]
+            if rotate_links and self.path.startswith("/theme.wav"):
+                if self.path != f"/theme.wav?quality=source&sig=rev{revision}":
+                    self.send_error(403)
+                    return
+                received.append(revision)
             if self.path not in responses:
                 self.send_error(404)
                 return
             media_type, body = responses[self.path]
+            if rotate_links and self.path == "/index.html":
+                body = body.replace(b'theme.wav',link.encode())
             if self.path == "/long-preview.mp4":
                 if self.headers.get("Range") != f"bytes=0-{opening_limit - 1}":
                     self.send_error(416)
@@ -229,7 +272,14 @@ def main():
                 if end > start:
                     range_body.set()
             self.end_headers()
-            if self.path == "/slow.bin":
+            if self.path in ("/first.bin","/second.bin") and args.review and end > start:
+                self.wfile.write(body[:32])
+                for _ in range(250):
+                    if (root/"data"/"retry-now").exists():
+                        break
+                    time.sleep(.05)
+                self.wfile.write(body[32:])
+            elif self.path == "/slow.bin":
                 for offset in range(start, end + 1, 16384):
                     self.wfile.write(body[offset:min(offset + 16384, end + 1)])
                     time.sleep(.035)
@@ -286,13 +336,33 @@ def main():
             try:
                 command = [args.dotnet, str(output / "Ufd.Desktop.Headless.dll"), "--data-dir", str(root / "data"),
                            "--fixture-url", f"http://127.0.0.1:{server.server_port}/index.html"]
+                if args.footprint:
+                    subprocess.run([*command,"--footprint"],check=True,timeout=140)
+                    return
+                if args.review:
+                    subprocess.run([*command,"--review"],check=True,timeout=100)
+                    files = root/"data"/"Downloads"
+                    assert {f.name:f.read_bytes() for f in files.iterdir()}=={
+                        "ready.txt":b"ready","late.txt":b"renewed","offline.txt": b"restored",
+                        "first.bin":responses["/first.bin"][1],"second.bin":responses["/second.bin"][1]}
+                    assert review_requests.count("/batch.html")==3, review_requests[:25]
+                    assert not any(path.startswith("/late.txt") and "sig=c&" not in path for path in review_requests)
+                    assert review_requests.count("/art.png") == 1, review_requests[:25]
+                    print("PASS fresh unique URL only, no duplicate files, inspected thumbnail and bounded gallery.")
+                    return
                 if args.live_video:
                     command.append("--live-native")
                     if args.languages:
                         command.append("--check-languages")
                     if args.stream_video:
                         command.append("--live-stream")
-                    subprocess.run(command, check=True, timeout=140)
+                    try:
+                        subprocess.run(command, check=True, timeout=140)
+                    except subprocess.SubprocessError:
+                        # After a failed assertion the WebView2 child can briefly hold profile locks.
+                        # Preserve the original failure while allowing the temp profile to close.
+                        time.sleep(2)
+                        raise
                     assert (root / "data" / "Downloads" / "meeting-notes.txt").read_bytes() == attachment_bytes
                     assert (root / "data" / "Downloads" / "crawler-only.mp4").read_bytes() == args.live_video.read_bytes()
                     assert not list((root / "data" / "web").glob("run-*")), "temporary browser profile was not cleaned up"
@@ -336,6 +406,9 @@ def main():
                     raise
                 subprocess.run([*command, "--check-removed-job"], check=True, timeout=30)
                 assert (root / "data" / "Downloads" / "theme.wav").read_bytes() == wave
+                if rotate_links:
+                    assert received and min(received) >= 2, "The refreshed selection did not use the new signed URL"
+                    print("PASS refreshed selection fetched the new signed URL and saved the expected bytes.")
                 assert range_body.is_set(), "The packaged core did not request the download in ranges."
                 assert (root / "data" / "Downloads" / "slow.bin").read_bytes() == responses["/slow.bin"][1]
                 if args.visual_browser:

@@ -36,7 +36,7 @@ pub(crate) use repository::file_url as repository_file;
 mod structured;
 
 const PAGE_LIMIT: usize = 2 * 1024 * 1024;
-const ASSETS_LIMIT: usize = 512;
+const ASSETS_LIMIT: usize = 1024;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 pub struct CrawlOptions {
@@ -184,11 +184,12 @@ pub(crate) async fn discover_with_rules(
             )
             .await;
             if let Some(scripts) = scripts.filter(|s| s.needed(&assets)) {
-                let mut found = scripts.resolve(http, allow_private).await;
+                let found = scripts.resolve(http, allow_private).await;
                 if !found.is_empty() {
                     let mut seen: HashSet<_> = assets.iter().map(|a| a.url.clone()).collect();
-                    found.retain(|a| seen.insert(a.url.clone()));
-                    assets.extend(found);
+                    for item in found {
+                        merge_asset(&mut assets, &mut seen, item);
+                    }
                     assets.sort_by_key(|a| !primary_media(a));
                     assets.truncate(ASSETS_LIMIT);
                 }
@@ -463,7 +464,7 @@ async fn crawl_pages(
     let mut wave_depth = 0;
     let mut snapshot_bytes = 0usize;
     let mut result_link_bytes = 0usize;
-    let asset_limit = options.pages.saturating_mul(16).clamp(ASSETS_LIMIT, 4096);
+    let asset_limit = options.pages.saturating_mul(16).clamp(512, 4096);
     let mut next_request = tokio::time::Instant::now();
     loop {
         while batch.len() < options.concurrency && visited.len() < options.pages {
@@ -606,6 +607,18 @@ pub(crate) fn is_media(a: &Asset) -> bool {
     )
 }
 
+// A generic <a download> may precede an extensionless player source.
+// Preserve order and upgrade that row when better type information arrives.
+fn merge_asset(assets: &mut Vec<Asset>, seen: &mut HashSet<Url>, item: Asset) {
+    if seen.insert(item.url.clone()) {
+        assets.push(item);
+    } else if let Some(old) = assets.iter_mut().find(|old| {
+        old.url == item.url && !is_media(old) && (is_media(&item) || old.context.is_none())
+    }) {
+        *old = item;
+    }
+}
+
 async fn related_media(
     http: &Http,
     root: &Url,
@@ -617,6 +630,10 @@ async fn related_media(
     if targets.is_empty() {
         return;
     }
+    // The entire frame tree shares two same-origin fallback script requests.
+    // Resolve them only after page permits have been dropped.
+    let mut fallbacks = Vec::new();
+    let mut script_budget = 2usize;
     let mut player_offset = 0u16;
     let mut visited = HashSet::from([root.clone()]);
     let mut seen: HashSet<_> = assets.iter().map(|a| a.url.clone()).collect();
@@ -648,7 +665,7 @@ async fn related_media(
                     permit.observe(&response);
                     let response = checked(response)?;
                     let final_url = response.url().clone();
-                    read_document(response, final_url, sites).await
+                    read_embedded(response, final_url, sites).await
                 };
                 (
                     order,
@@ -663,7 +680,13 @@ async fn related_media(
             }
         }
         results.sort_by_key(|(order, _)| *order);
-        for (_, (page, found, links)) in results {
+        for (_, ((page, found, links), scripts)) in results {
+            if script_budget > 0
+                && let Some(mut scripts) = scripts.filter(|s| s.needed(&found))
+            {
+                script_budget -= scripts.limit(script_budget);
+                fallbacks.push((scripts, allow_private && page.url.origin() == root.origin()));
+            }
             visited.insert(page.url.clone());
             targets.extend(links.into_iter().filter(|link| {
                 page.url.origin() == root.origin() || link.origin() == page.url.origin()
@@ -684,17 +707,28 @@ async fn related_media(
                 {
                     *player += player_offset;
                 }
-                if seen.insert(a.url.clone()) {
-                    assets.push(a);
-                } else if let Some(old) = assets.iter_mut().find(|old| {
-                    old.url == a.url && !is_media(old) && (is_media(&a) || old.context.is_none())
-                }) {
-                    *old = a;
-                }
+                merge_asset(assets, &mut seen, a);
             }
         }
         if targets.is_empty() {
             break;
+        }
+    }
+    let mut pending = JoinSet::new();
+    for (order, (scripts, local)) in fallbacks.into_iter().enumerate() {
+        let http = http.clone();
+        pending.spawn(async move { (order, scripts.resolve(&http, local).await) });
+    }
+    let mut results = Vec::new();
+    while let Some(result) = pending.join_next().await {
+        if let Ok(group) = result {
+            results.push(group);
+        }
+    }
+    results.sort_by_key(|(order, _)| *order);
+    for (_, group) in results {
+        for a in group.into_iter().filter(is_media) {
+            merge_asset(assets, &mut seen, a);
         }
     }
     assets.sort_by_key(|a| !is_media(a));
@@ -765,6 +799,48 @@ fn parse_syndication(url: Url, bytes: &[u8], sites: &[SiteRule]) -> Option<Parse
         snapshot: None,
     };
     Some((page, feed.assets, Vec::new()))
+}
+
+// A declared frame may respond with media directly. Use its headers only,
+// and never treat a non-media attachment as an executable player document.
+async fn read_embedded(
+    response: Response,
+    url: Url,
+    sites: Arc<[SiteRule]>,
+) -> Result<(ParsedPage, Option<external::PlayerScripts>)> {
+    ensure!(
+        page_link(&url, url.as_str()).is_some(),
+        "invalid embedded redirect"
+    );
+    if inline_html(response.headers()) {
+        return read_entry_page(response, url, true, sites).await;
+    }
+    let mime = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if let Some(kind @ (AssetKind::Video | AssetKind::Audio | AssetKind::Playlist)) =
+        mime_kind(mime)
+    {
+        let name = structured::media_name(url.as_str(), Some(mime), None, None);
+        let mut item = asset(url.clone(), name.as_deref());
+        item.kind = kind;
+        if crate::net::identity_encoded(response.headers()) {
+            item.bytes = response.content_length();
+        }
+        let page = CrawledPage {
+            url: url.clone(),
+            title: item.title.clone(),
+            text: String::new(),
+            links: Vec::new(),
+            assets: vec![url],
+            snapshot: None,
+        };
+        return Ok(((page, vec![item], Vec::new()), None));
+    }
+    ensure!(!html_type(mime), "embedded HTML attachment");
+    Ok((read_document(response, url, sites).await?, None))
 }
 
 async fn read_document(
@@ -961,6 +1037,7 @@ fn parse_html(
         ("object[data]", "data"),
         ("embed[src]", "src"),
         ("iframe[src]", "src"),
+        ("iframe[data-src]", "data-src"),
     ] {
         for node in doc.select(selector).nodes().iter().take(150) {
             if let Some(raw) = node.attr(current) {
@@ -989,20 +1066,28 @@ fn parse_html(
     }
     for (selectors, attribute, kind) in [
         (
-            "video[src], video[data-src], video source, video-js[src], video-js source, amp-video[src], amp-video source, mux-player[src], media-player[src]",
+            "video, video source, video-js, video-js source, amp-video, amp-video source, mux-player, mux-player source, media-player, media-player source",
             "src",
             Some(AssetKind::Video),
         ),
         (
-            "audio[src], audio[data-src], audio source, amp-audio[src], amp-audio source",
+            "audio, audio source, amp-audio, amp-audio source",
             "src",
             Some(AssetKind::Audio),
         ),
         ("img[src], img[data-src]", "src", Some(AssetKind::Image)),
-        ("video[poster]", "poster", Some(AssetKind::Image)),
-        ("track[src]", "src", Some(AssetKind::File)),
+        (
+            "video[poster], video[data-poster], video-js[poster], video-js[data-poster], amp-video[poster], amp-video[data-poster], mux-player[poster], mux-player[data-poster], media-player[poster], media-player[data-poster]",
+            "poster",
+            Some(AssetKind::Image),
+        ),
+        (
+            "track[src], track[data-src], track[data-lazy-src]",
+            "src",
+            Some(AssetKind::File),
+        ),
     ] {
-        for node in doc.select(selectors).nodes().iter().take(1000) {
+        for node in doc.select(selectors).nodes().iter().take(ASSETS_LIMIT) {
             if let Some(value) = node.attr(attribute) {
                 let kind = node.attr("type").as_deref().and_then(mime_kind).or(kind);
                 let name = node
@@ -1010,14 +1095,20 @@ fn parse_html(
                     .and_then(|mime| structured::media_name(&value, Some(&mime), None, None));
                 push(&value, name, kind);
             }
-            if attribute == "src"
-                && let Some(value) = node.attr("data-src")
-            {
-                push(
-                    &value,
-                    None,
-                    node.attr("type").as_deref().and_then(mime_kind).or(kind),
-                );
+            let extras: &[&str] = match attribute {
+                "poster" => &["data-poster"],
+                "src" if node.node_name().as_deref() == Some("img") => &["data-src"],
+                "src" => &["data-src", "data-lazy-src", "data-original"],
+                _ => &[],
+            };
+            for key in extras {
+                if let Some(value) = node.attr(key) {
+                    push(
+                        &value,
+                        None,
+                        node.attr("type").as_deref().and_then(mime_kind).or(kind),
+                    );
+                }
             }
         }
     }
@@ -1033,50 +1124,44 @@ fn parse_html(
         "data-player-config",
         "data-plyr-config",
     ];
+    let mut json_budget = PAGE_LIMIT;
     for node in doc
         .select("script[type], [data-setup], [data-jwplayer], [data-sources], [data-player-config], [data-plyr-config]")
         .nodes()
         .iter()
-        .filter(|n| {
-            configs.iter().any(|key| n.attr(key).is_some())
-                || n.attr("type").is_some_and(|t| {
-                    matches!(
-                        t.split(';')
-                            .next()
-                            .unwrap_or("")
-                            .trim()
-                            .to_ascii_lowercase()
-                            .as_str(),
-                        "application/ld+json" | "application/json"
-                    )
-                })
-        })
+        .filter(|n| configs.iter().any(|key| n.attr(key).is_some()) ||
+            n.attr("type").is_some_and(|t| t.to_ascii_lowercase().contains("json")))
         .take(48)
     {
-        let config = configs.iter().find_map(|key| node.attr(key));
-        let is_config = config.is_some();
-        let text = config.unwrap_or_else(|| node.text());
-        if text.len() <= 512 * 1024
-            && let Ok(value) = serde_json::from_str::<serde_json::Value>(&text)
-        {
-            if is_config {
+        let ty = node.attr("type").unwrap_or_default();
+        let mime = ty.split(';').next().unwrap_or_default().trim();
+        let schema = mime.eq_ignore_ascii_case("application/ld+json");
+        let script = node.node_name().as_deref() == Some("script")
+            && (schema || mime.eq_ignore_ascii_case("application/json"));
+        let inputs = configs.iter().filter_map(|key| node.attr(key).map(|text| (true, text)))
+            .chain(script.then(|| (false, node.text())));
+        let mut values = Vec::new();
+        for (is_config, text) in inputs {
+            if text.len() > json_budget || text.len() > 512 * 1024 { continue; }
+            json_budget -= text.len();
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{feff}')) {
+                values.push((is_config, value));
+            }
+        }
+        // Protections can be declared separately from the list of sources.
+        if values.iter().any(|(_, value)| value.as_object().is_some_and(structured::blocked)) {
+            continue;
+        }
+        for (is_config, value) in values {
+            if is_config && (value.is_object() || value.is_array()) {
                 let hint = match node.node_name().as_deref() {
                     Some("video" | "video-js" | "amp-video") => Some(AssetKind::Video),
                     Some("audio" | "amp-audio") => Some(AssetKind::Audio),
                     _ => None,
                 };
-                if value.is_object() || value.is_array() {
-                    structured::player(&value, hint, &mut push);
-                }
+                structured::player(&value, hint, &mut push);
             }
-            let schema = node.attr("type").is_some_and(|t| {
-                t.split(';')
-                    .next()
-                    .unwrap_or("")
-                    .trim()
-                    .eq_ignore_ascii_case("application/ld+json")
-            });
-            structured::json(&value, schema, &mut push);
+            structured::json(&value, !is_config && schema, &mut push);
             fields.json(&base, &value, &mut push);
         }
     }
@@ -1134,6 +1219,12 @@ fn parse_html(
             None
         };
         if let Some(next) = raw.and_then(|r| page_link(&base, &r))
+            && !(node.node_name().as_deref() == Some("iframe")
+                && direct_extension(next.path())
+                && !effective_feed_path(&next)
+                && !next.path().rsplit_once('.').is_some_and(|(_, ext)| {
+                    ext.eq_ignore_ascii_case("json") || ext.eq_ignore_ascii_case("xml")
+                }))
             && (next.origin() == url.origin()
                 || (next.scheme() == "https"
                     && validate_url(&next, false).is_ok()

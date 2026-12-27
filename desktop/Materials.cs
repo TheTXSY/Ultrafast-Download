@@ -2,7 +2,10 @@ using System.Diagnostics;
 using System.Text.Json.Nodes;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Templates;
 using Avalonia.Layout;
+using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.Media;
 using static Ufd.Desktop.Design;
 
@@ -10,26 +13,61 @@ namespace Ufd.Desktop;
 
 public partial class MainWindow
 {
-    private int visibleLimit = 60;
+    private Action<int>? revealMaterial;
+    private TextBox? materialSearch;
+    private string assetSearch = "";
+    private Action? refreshSelectedRows;
     private StackPanel? assetRows;
     private readonly Dictionary<int, CheckBox> checks = [];
     private readonly Dictionary<int, (TextBlock Label, string? Base)> formatLabels = [];
     private bool submitting, reflectingChecks;
+    // The window-level scroll presenter lives beyond any one asset page.
+    // Unregister realized presenters while they are still in the visual tree.
+    private void ClearRows()
+    {
+        if (assetRows == null) return;
+        foreach (var list in assetRows.Children.OfType<ItemsControl>())
+        {
+            foreach (var presenter in list.GetRealizedContainers())
+                Scroll.UnregisterAnchorCandidate(presenter);
+            list.ItemsSource = null;
+        }
+        assetRows.Children.Clear();
+        checks.Clear();
+        formatLabels.Clear();
+        revealMaterial = null;
+    }
+
     private void ClearAssetView()
     {
         // The model keeps the selection across tabs. Detached controls and their
         // callbacks should not retain thousands of material rows in the background.
         visualSurface = null;
         updateVisualFormats = null;
-        checks.Clear();
-        formatLabels.Clear();
+        ClearRows();
         assetRows = null;
+        materialSearch = null;
         collectSelection = openBasket = null;
         selectedButton = null;
+        selectedSize = null;
         updateCollection = null;
+        refreshSelectedRows = null;
         SelectionTray.IsVisible = false;
         SelectionTray.Content = null;
     }
+    internal sealed class MaterialMenu : MenuFlyout
+    {
+        private readonly Func<IEnumerable<MenuItem>> options;
+        public MaterialMenu(Func<IEnumerable<MenuItem>> options)
+        {
+            this.options = options;
+            Opening += (_, _) => Prepare();
+        }
+        internal void Prepare() => ItemsSource ??= options();
+    }
+
+    private sealed record MaterialBand(int Start, int End);
+
     private Control BuildAssets()
     {
         ClearAssetView();
@@ -102,7 +140,15 @@ public partial class MainWindow
             more.Flyout = new MenuFlyout { ItemsSource = options };
             tools.Children.Add(more);
         }
-        var summary = Stack(12, AdaptivePair(origin, tools, Language == DefaultLanguage ? 725 : 905));
+        var mode = Button("", () => { }, "flat");
+        mode.Height = mode.Width = 40;
+        mode.IsVisible = assets.Count != 0;
+        var collection = Button(T("智能合集"), () => { }, "choice");
+        collection.Content = Row(6, Icon("assets", Teal, 16), Text(T("智能合集"), 13, Teal, true));
+        collection.MinHeight = 40;
+        collection.IsVisible = false;
+        var summary = Stack(12, AdaptivePair(Columns("*,Auto", origin, Row(4, collection, mode)), tools,
+            Language == DefaultLanguage ? 750 : 955, minFirstWidth: 280));
         if (Str(discovery, "note") is { Length: > 0 } note)
             summary.Children.Add(Text(T(note), 13, Muted));
         if (offerInstall && !hasMedia)
@@ -121,27 +167,53 @@ public partial class MainWindow
             return pageContent;
         }
         var collectionMenu = new MenuItem { Header = T("智能合集") };
-        var collectionPanel = visualCapture == null && assets.Count > 1 ? CollectionOptions(assets, collectionMenu) : null;
+        var collectionPanel = visualCapture == null && assets.Count > 1 ? CollectionOptions(assets, collectionMenu, collection) : null;
         if (collectionPanel != null) summary.Children.Add(collectionPanel);
         var filters = new WrapPanel { ItemSpacing = 1, LineSpacing = 2 };
         var filterStrip = SegmentStrip(filters);
-        var search = new TextBox
+        var magnifier = Icon("search", Muted, 16);
+        magnifier.Margin = new Thickness(12, 0, 0, 0);
+        var search = materialSearch = new TextBox
         {
-            PlaceholderText = T("搜索名称、格式或来源"), MaxLength = 140, MinHeight = 38,
-            Width = 232, HorizontalAlignment = HorizontalAlignment.Right
+            Text = assetSearch, PlaceholderText = T("搜索名称、格式或来源"), MaxLength = 140, MinHeight = 38,
+            Width = 238, InnerLeftContent = magnifier, HorizontalAlignment = HorizontalAlignment.Right
         };
         Avalonia.Automation.AutomationProperties.SetName(search, T("搜索素材"));
+        ToolTip.SetTip(search, T("搜索素材") + (OperatingSystem.IsMacOS() ? "  ⌘F" : "  Ctrl+F"));
         var filtering = AdaptivePair(filterStrip, search, Language == DefaultLanguage ? 620 : 715);
-        bool ShowSearch(double width) => assets.Count > 3 &&
+        var originLabel = sourceLine.Text;
+        bool ShowSearch(double width) => (assets.Count > 3 || !string.IsNullOrEmpty(search.Text)) &&
             (!CompactHeight || width >= (Language == DefaultLanguage ? 620 : 715) || !string.IsNullOrEmpty(search.Text));
-        filtering.SizeChanged += (_, e) => search.IsVisible = ShowSearch(e.NewSize.Width);
+        filtering.SizeChanged += (_, e) =>
+        {
+            var width = e.NewSize.Width;
+            collection.IsVisible = collectionPanel != null && !CompactHeight && width >= 355;
+            search.IsVisible = search.IsFocused || ShowSearch(width);
+            search.Width = width < (Language == DefaultLanguage ? 620 : 715) ? double.NaN : 238;
+            search.HorizontalAlignment = double.IsNaN(search.Width) ? HorizontalAlignment.Stretch : HorizontalAlignment.Right;
+            // Keep all six filters in reach at minimum width, including longer translations.
+            bool tight = width < 490;
+            foreach (var tab in filters.Children.OfType<Button>())
+            {
+                tab.Padding = new Thickness(tight ? 5 : 12, 6);
+                tab.MinWidth = tight ? 44 : Language == DefaultLanguage ? 54 : 50;
+            }
+        };
         var rule = Divider();
         var sheet = Stack(10, summary, rule);
+        if (materialErrors.Count > 0)
+        {
+            var retry = Button(T("仅重试失败项"), () => Do(() => SubmitSelection(true)), "task");
+            sheet.Children.Add(AdaptivePair(Text(T("{0} 项未加入队列",materialErrors.Count), 13, Muted),retry,420));
+        }
         var surface = Card(sheet);
         pageContent.Children.Add(surface);
         var filterButtons = new Dictionary<string, Button>();
         var all = new MenuItem { Header = T("全选或取消当前分类") };
-        selectedButton = Button(T("下载所选"), () => Do(SubmitSelection), "primary");
+        selectedSize = Text("", 12, Muted);
+        selectedSize.MaxLines = 1;
+        selectedSize.TextTrimming = TextTrimming.CharacterEllipsis;
+        selectedButton = Button(T("下载所选"), () => Do(() => SubmitSelection()), "primary");
         UpdateSelectedButton();
         var clear = new MenuItem { Header = T("清空选择") };
         clear.Click += (_, _) => { chosen.Clear(); SyncChecks(); };
@@ -152,7 +224,13 @@ public partial class MainWindow
             ? new[] { all, clear } : new[] { all, collectionMenu, clear } };
         var fromPicture = new HashSet<int>();
         if (visualCapture != null || IsLiveMaterials) fromPicture.UnionWith(chosen);
-        Section Group(int i) => fromPicture.Contains(i) ? Section.Selected : Role(assets[i]);
+        var roles = assets.Select(Role).ToArray();
+        Section Group(int i) => fromPicture.Contains(i) ? Section.Selected : roles[i];
+        var attached = Enumerable.Range(0, assets.Count).Where(i =>
+                PlayerOf(assets[i]).Length != 0 && Str(assets[i]?["context"], "role") is "cover" or "subtitles" or "audio")
+            .GroupBy(i => PlayerOf(assets[i])).ToDictionary(g => g.Key, g => g.ToArray());
+        var covers = assets.OfType<JsonObject>().Where(a => Str(a["context"],"role") == "cover" && PlayerOf(a).Length != 0)
+            .GroupBy(PlayerOf).Where(g => g.Count() == 1).ToDictionary(g => g.Key, g => g.First());
         var sectionHeaders = new List<Control>();
         Action<int>? locatePicture = null;
         string appliedSearch = "";
@@ -161,224 +239,421 @@ public partial class MainWindow
         {
             var term = SearchTerm();
             return Enumerable.Range(0, assets.Count).Where(i =>
-                (category == "all" || Str(assets[i], "kind") == category ||
+                (category == "all" || (category == "selected" && chosen.Contains(i)) || Str(assets[i], "kind") == category ||
                     (category == "video" && Str(assets[i], "kind") == "playlist")) &&
                 MatchesMaterial(assets[i], term));
         }
-        void Refresh(int revealFrom = -1)
+        int anchor = -1;
+        void Refresh(bool animate = false)
         {
+            SetGlyph(mode, gallery ? "lines" : "tiles", gallery ? T("列表视图") : T("缩略图视图"));
             appliedSearch = SearchTerm();
             foreach (var (key, b) in filterButtons)
             {
                 SelectChoice(b, key == category);
             }
-            var indices = Visible().OrderBy(Group).ToArray();
+            var indices = OrderedMaterials(assets, Visible(), i => (int)Group(i));
+            sourceLine.Text = appliedSearch.Length == 0 && category == "all"
+                ? originLabel : originLabel + "   ·   " + T("匹配 {0} 项", indices.Length);
+            if (!indices.Contains(anchor)) anchor = -1;
+            var visiblePictures = new Dictionary<JsonNode, VisiblePicture>();
+            var players = indices.Where(i => Str(assets[i], "kind") is "video" or "playlist")
+                .GroupBy(i => PlayerOf(assets[i])).Where(g => g.Key.Length != 0 && (g.Count() > 1 || attached.ContainsKey(g.Key)))
+                .ToDictionary(g => g.First(), g => g.Count());
+            ClearRows();
+            if (assetRows == null) return;
             sectionHeaders.Clear();
             var counts = indices.CountBy(Group).ToDictionary();
-            Section? previous = null;
-            checks.Clear();
-            formatLabels.Clear();
-            assetRows!.Children.Clear();
             if (indices.Length == 0)
             {
-                var noMatches = Text(T("当前分类没有素材"), 14, Muted);
+                var noMatches = Text(T(category == "selected" && chosen.Count == 0 ? "还没有勾选素材" : "当前分类没有素材"), 14, Muted);
                 noMatches.TextAlignment = TextAlignment.Center;
                 noMatches.Margin = new Thickness(0, 28);
                 assetRows.Children.Add(noMatches);
             }
-            foreach (int i in indices.Take(visibleLimit))
+            // Create only the rows in the scroll viewport. A band contains one
+            // list entry or a full gallery line. Headers travel with its first item.
+            bool sections = category is "all" or "file" && counts.Count > 1 && assets.Count > 2;
+            bool StartsSection(int pos) => sections && (pos == 0 || Group(indices[pos - 1]) != Group(indices[pos]));
+            int columns = 1;
+            var bands = new List<MaterialBand>();
+            int Destination(int pos, Key key)
             {
-                var asset = assets[i]!;
-                var kind = Str(asset, "kind");
-                var section = Group(i);
-                bool startSection = category is "all" or "file" && counts.Count > 1 && assets.Count > 2 && previous != section;
-                previous = section;
-                if (startSection)
-                {
-                    var divider = GroupHeading(section, counts[section]);
-                    sectionHeaders.Add(divider);
-                    divider.IsVisible = !CompactHeight;
-                    assetRows.Children.Add(divider);
-                }
-                var title = Str(asset, "title");
-                var check = new CheckBox { IsChecked = chosen.Contains(i), Classes = { "surface", "asset" } };
-                Avalonia.Automation.AutomationProperties.SetName(check, title);
-                check.IsCheckedChanged += (_, _) =>
-                {
-                    if (reflectingChecks)
-                        return;
-                    bool marked = check.IsChecked == true;
-                    if (marked) chosen.Add(i); else chosen.Remove(i);
-                    UpdateSelectedButton();
-                    updateVisualFormats?.Invoke();
-                    UpdateFormatLabels();
-                    visualSurface?.InvalidateVisual();
-                };
-                checks[i] = check;
-                var name = Text(title, 14, Ink, true);
-                name.TextTrimming = TextTrimming.CharacterEllipsis;
-                name.TextWrapping = TextWrapping.NoWrap;
-                ToolTip.SetTip(check, title);
-                var detail = Str(asset["context"], "detail");
-                var label = Text((IsSidecar(asset) ? T("字幕") : Str(asset["context"], "role") == "cover" ? T("封面") : kind switch
-                {
-                    "audio" => T("音频"),
-                    "video" => T("视频"),
-                    "playlist" => T("流媒体"),
-                    "image" => T("图片"),
-                    _ => Role(asset) is Section.Files ? T("文件") : SectionName(Role(asset))
-                }) +
-                    (detail != "" ? "   ·   " + detail : "") +
-                    (asset["bytes"] is { } bytes ? "   ·   " + Bytes(bytes.GetValue<double>()) : "") +
-                    (asset["companion_audio"] != null ? T("   ·   双轨合并") : ""), 12, Muted);
-                label.MaxLines = 1;
-                label.TextTrimming = TextTrimming.CharacterEllipsis;
-                if (visualCapture != null || IsLiveMaterials)
-                    formatLabels[i] = (label, label.Text);
-                var save = Button(T("保存"), () => { }, "task");
-                var saveLabel = MenuLabel(T("保存"));
-                var smallSave = Row(4, Icon("download"), Icon("chevron", Teal, 13));
-                bool compact = false;
-                save.Content = saveLabel;
-                save.MinHeight = 40;
-                ToolTip.SetTip(save, T("保存"));
-                var glyph = kind switch
-                {
-                    "video" or "playlist" => "video",
-                    "audio" => "audio",
-                    "image" => "image",
-                    _ => "file"
-                };
-                var mark = IconWell(glyph, glyph switch {
-                    "video" => "#E2EFEC", "audio" => "#E4EFF6", "image" => "#EBF1DE", _ => "#EEF0EC"
-                }, 36);
-                var caption = Columns("Auto,*", mark, Stack(3, name, label));
-                caption.IsHitTestVisible = false;
-                check.Content = caption;
-                async Task QueueAsset(object? action = null)
-                {
-                    save.IsEnabled = false;
-                    save.Content = Waiting(T("加入中…"));
-                    try
-                    {
-                        await Download(asset, action);
-                        save.Content = T("已加入");
-                        await Task.Delay(750);
-                    }
-                    finally { save.Content = compact ? smallSave : saveLabel; save.IsEnabled = true; }
-                }
-                var items = new List<MenuItem>();
-                void Option(string text, Action act)
-                {
-                    var m = new MenuItem { Header = text };
-                    m.Click += (_, _) => act();
-                    items.Add(m);
-                }
-                Option(asset["companion_audio"] != null ? T("合并为 MP4") : T("原文件"), () => Do(() => QueueAsset()));
-                if (kind is "audio" or "video" or "playlist")
-                {
-                    if (kind is "video" or "playlist")
-                        Option(T("提取原声 M4A"), () => Do(() => QueueAsset(new { kind = "original-audio" })));
-                    Option(T("导出 MP3"), () => Do(() => QueueAsset(new { kind = "audio" })));
-                    Option(T("只留这一段"), () => OpenClip(asset));
-                }
-                if (visualCapture?["regions"] is JsonArray areas && areas.Any(r => r?["index"]?.GetValue<int>() == i))
-                    Option(T("在网页中定位"), () => locatePicture?.Invoke(i));
-                else if (OperatingSystem.IsWindows() && WebAddress(source) is { } web && WebAddress(Str(asset, "url")) is { } target)
-                    Option(T("在网页中定位"), () => Do(() => LocateLive(web, target)));
-                Option(T("加入素材篮"), () =>
-                {
-                    if (StoreMaterial(Snapshot(asset))) { Alert(T("已加入素材篮 · {0}", 1), false); Reveal(openBasket!, 3); }
-                    else Alert(T("素材已在篮中，或素材篮已满。"));
-                });
-                save.Flyout = new MenuFlyout { ItemsSource = items };
-                bool document = CanFocusDocument(asset);
-                string focusName = document ? "In Focus" : T("预览与剪辑");
-                var focus = Button(focusName, () => OpenClip(asset), "flat");
-                SetGlyph(focus, document ? "focusStill" : "focus", focusName);
-                focus.Height = focus.Width = 40;
-                var compactFocus = focus.Content;
-                var focusLabel = Row(7, Icon(document ? "focusStill" : "focus", Teal, 18), Text("In Focus", 13, Teal, true));
-                Grid row;
-                if (kind is "video" or "playlist")
-                {
-                    var preview = Button(T("预览"), () => Do(() => ShowMediaPreview(title,
-                        seconds => core.Call("preview", new { asset, local, start = seconds, opening = true }),
-                        "release_preview")), "flat");
-                    SetGlyph(preview, "preview", T("预览"));
-                    preview.Height = preview.Width = 40;
-                    ToolTip.SetTip(preview, T("下载前查看视频画面"));
-                    row = Columns("*,Auto,Auto,Auto", check, preview, focus, save);
-                }
-                else if (kind == "audio" || IsSidecar(asset))
-                    row = Columns("*,Auto,Auto", check, focus, save);
-                else if (CanSample(asset))
-                {
-                    var sample = Button(T("素材预览"), () => Do(() => PreviewAsset(Snapshot(asset))), "flat");
-                    SetGlyph(sample, "preview", T("素材预览"));
-                    sample.Width = sample.Height = 40;
-                    row = document ? Columns("*,Auto,Auto,Auto", check, sample, focus, save)
-                        : Columns("*,Auto,Auto", check, sample, save);
-                }
-                else if (document)
-                    row = Columns("*,Auto,Auto", check, focus, save);
-                else
-                    row = Columns("*,Auto", check, save);
-                row.ColumnSpacing = 6;
-                row.Margin = new Thickness(0, 1);
-                if (!startSection && assetRows.Children.Count > 0)
-                {
-                    var line = Divider();
-                    line.VerticalAlignment = VerticalAlignment.Top;
-                    line.Margin = new Thickness(6, -2, 6, 0);
-                    Grid.SetColumnSpan(line, row.ColumnDefinitions.Count);
-                    row.Children.Add(line);
-                }
-                row.SizeChanged += (_, e) =>
-                {
-                    compact = e.NewSize.Width < 490;
-                    if (focus.Parent != null)
-                    {
-                        bool wide = e.NewSize.Width >= 660;
-                        focus.Width = wide ? 108 : 40;
-                        focus.Content = wide ? focusLabel : compactFocus;
-                        focus.Classes.Set("task", wide);
-                        focus.Classes.Set("glyph", !wide);
-                        focus.Classes.Set("flat", !wide);
-                    }
-                    if (save.IsEnabled)
-                        save.Content = compact ? smallSave : saveLabel;
-                    mark.IsVisible = e.NewSize.Width >= 405;
-                    caption.ColumnSpacing = mark.IsVisible ? 12 : 0;
-                    name.MaxLines = compact ? 2 : 1;
-                    name.TextWrapping = compact ? TextWrapping.Wrap : TextWrapping.NoWrap;
-                };
-                assetRows.Children.Add(row);
+                if (key == Key.Home) return 0;
+                if (key == Key.End) return indices.Length - 1;
+                if (columns == 1 || key is Key.Left or Key.Right)
+                    return pos + (key is Key.Up or Key.Left ? -1 : 1);
+                var line = bands.FindIndex(b => pos < b.End);
+                if (line < 0) return -1;
+                var next = line + (key == Key.Up ? -1 : 1);
+                if ((uint)next >= bands.Count) return -1;
+                return Math.Min(bands[next].End - 1, bands[next].Start + pos - bands[line].Start);
             }
-            if (indices.Length > visibleLimit)
-                assetRows.Children.Add(Button(T("再显示 {0} 项", Math.Min(60, indices.Length - visibleLimit)), () =>
+            int nextIntro = 0;
+            void Enter(Control item, int index)
+            {
+                if (!animate || reduceMotion || index != nextIntro || index >= 5) return;
+                nextIntro++;
+                item.AttachedToVisualTree += (_, _) => Reveal(item, 5, .012 * index);
+            }
+            Control Band(int start, int end)
+            {
+                var rows = Stack(0);
+                Grid? tiles = null;
+                for (var pos = start; pos < end; ++pos)
                 {
-                    var firstNew = visibleLimit;
-                    visibleLimit += 60;
-                    Refresh(firstNew);
-                }));
-            UpdateFormatLabels();
-            if (revealFrom >= 0)
-                RevealRows(assetRows, revealFrom);
+                    int i = indices[pos];
+                    var asset = assets[i]!;
+                    var kind = Str(asset, "kind");
+                    var section = Group(i);
+                    bool startSection = StartsSection(pos);
+                    if (startSection && !(section == Section.Main && players.GetValueOrDefault(i) == counts[section]))
+                    {
+                        var divider = GroupHeading(section, counts[section]);
+                        divider.AttachedToVisualTree += (_, _) => sectionHeaders.Add(divider);
+                        divider.DetachedFromVisualTree += (_, _) => sectionHeaders.Remove(divider);
+                        divider.IsVisible = !CompactHeight;
+                        rows.Children.Add(divider);
+                    }
+                    if (players.TryGetValue(i, out int variants))
+                    {
+                        var linked = attached.GetValueOrDefault(PlayerOf(asset)) ?? [];
+                        var band = Text(variants > 1 ? T("同一播放器 · {0} 个版本", variants) : SectionName(section), 13, Teal, true);
+                        var companions = Button(T("选择配套文件"), () => { chosen.UnionWith(linked); SyncChecks(); }, "flat");
+                        companions.IsVisible = linked.Length > 0;
+                        var options = Columns("*,Auto", band, companions);
+                        options.Margin = new Thickness(6, 5);
+                        rows.Children.Add(options);
+                    }
+                    var title = Str(asset, "title");
+                    materialErrors.TryGetValue(i, out var reason);
+                    var check = new CheckBox { IsChecked = chosen.Contains(i), Classes = { "surface", "asset" } };
+                    Avalonia.Automation.AutomationProperties.SetName(check, title);
+                    bool extend = false;
+                    check.AddHandler(InputElement.PointerPressedEvent, (_, e) =>
+                        extend = e.KeyModifiers.HasFlag(KeyModifiers.Shift), RoutingStrategies.Tunnel);
+                    check.KeyDown += (_, e) =>
+                    {
+                        extend = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
+                        if (e.Key == Key.A && e.KeyModifiers.HasFlag(OperatingSystem.IsMacOS() ? KeyModifiers.Meta : KeyModifiers.Control))
+                        {
+                            chosen.UnionWith(indices);
+                            SyncChecks();
+                            e.Handled = true;
+                            return;
+                        }
+                        if (e.Key is not (Key.Up or Key.Down or Key.Left or Key.Right or Key.Home or Key.End)) return;
+                        int dest = Destination(Array.IndexOf(indices, i), e.Key);
+                        if (dest < 0 || dest >= indices.Length) return;
+                        if (extend)
+                        {
+                            if (anchor < 0) anchor = i;
+                            AddRange(indices, anchor, indices[dest]);
+                            SyncChecks();
+                        }
+                        else anchor = indices[dest];
+                        FocusRow(indices[dest]);
+                        e.Handled = true;
+                    };
+                    check.IsCheckedChanged += (_, _) =>
+                    {
+                        if (reflectingChecks)
+                            return;
+                        bool marked = check.IsChecked == true;
+                        if (extend && anchor >= 0)
+                        {
+                            extend = false;
+                            AddRange(indices, anchor, i);
+                            SyncChecks();
+                            return;
+                        }
+                        anchor = i;
+                        if (marked) chosen.Add(i); else chosen.Remove(i);
+                        UpdateSelectedButton();
+                        updateVisualFormats?.Invoke();
+                        UpdateFormatLabels();
+                        visualSurface?.InvalidateVisual();
+                    };
+                    var name = Text(title, 14, Ink, true);
+                    name.TextTrimming = TextTrimming.CharacterEllipsis;
+                    name.TextWrapping = TextWrapping.NoWrap;
+                    ToolTip.SetTip(check, title);
+                    var detail = Str(asset["context"], "detail");
+                    var label = Text((IsSidecar(asset) ? T("字幕") : Str(asset["context"], "role") == "cover" ? T("封面") : kind switch
+                    {
+                        "audio" => T("音频"),
+                        "video" => T("视频"),
+                        "playlist" => T("流媒体"),
+                        "image" => T("图片"),
+                        _ => Role(asset) is Section.Files ? T("文件") : SectionName(Role(asset))
+                    }) +
+                        (detail != "" ? "   ·   " + detail : "") +
+                        (asset["bytes"] is { } bytes ? "   ·   " + Bytes(bytes.GetValue<double>()) : "") +
+                        (asset["companion_audio"] != null ? T("   ·   双轨合并") : ""), 12, Muted);
+                    label.MaxLines = 1;
+                    label.TextTrimming = TextTrimming.CharacterEllipsis;
+                    var originalLabel = label.Text;
+                    check.AttachedToVisualTree += (_, _) =>
+                    {
+                        checks[i] = check;
+                        if (visualCapture != null || IsLiveMaterials)
+                        {
+                            formatLabels[i] = (label, originalLabel);
+                            UpdateFormatLabels();
+                        }
+                    };
+                    check.DetachedFromVisualTree += (_, _) =>
+                    {
+                        if (checks.GetValueOrDefault(i) != check) return;
+                        checks.Remove(i);
+                        formatLabels.Remove(i);
+                    };
+                    var save = Button(T("保存"), () => { }, "task");
+                    var saveLabel = MenuLabel(T("保存"));
+                    var smallSave = Row(4, Icon("download"), Icon("chevron", Teal, 13));
+                    bool compact = false;
+                    save.Content = saveLabel;
+                    save.MinHeight = 40;
+                    ToolTip.SetTip(save, T("保存"));
+                    var glyph = kind switch
+                    {
+                        "video" or "playlist" => "video",
+                        "audio" => "audio",
+                        "image" => "image",
+                        _ => "file"
+                    };
+                    var mark = IconWell(glyph, glyph switch {
+                        "video" => "#E2EFEC", "audio" => "#E4EFF6", "image" => "#EBF1DE", _ => "#EEF0EC"
+                    }, 36);
+                    JsonNode? picture = kind == "image" ? asset : covers.GetValueOrDefault(PlayerOf(asset));
+                    if (picture != null) BindPicture(mark, check, picture, gallery, visiblePictures);
+                    var caption = gallery ? new Grid() : Columns("Auto,*", mark, Stack(3, name, label));
+                    caption.IsHitTestVisible = false;
+                    if (!gallery) check.Content = caption;
+                    async Task QueueAsset(object? action = null)
+                    {
+                        save.IsEnabled = false;
+                        save.Content = Waiting(T("加入中…"));
+                        try
+                        {
+                            var itemOrigin = WebAddress(source)?.AbsoluteUri;
+                            var input = Expired(asset) ? Renewed(asset, await RefreshExpired(itemOrigin)) : asset;
+                            await Download(input, action, itemOrigin);
+                            save.Content = T("已加入");
+                            await Task.Delay(750);
+                        }
+                        finally { save.Content = compact ? smallSave : saveLabel; save.IsEnabled = true; }
+                    }
+                    IEnumerable<MenuItem> Options()
+                    {
+                        var items = new List<MenuItem>();
+                        void Option(string text, Action act)
+                        {
+                            var m = new MenuItem { Header = text };
+                            m.Click += (_, _) => act();
+                            items.Add(m);
+                        }
+                        Option(asset["companion_audio"] != null ? T("合并为 MP4") : T("原文件"), () => Do(() => QueueAsset()));
+                        if (kind is "audio" or "video" or "playlist")
+                        {
+                            if (kind is "video" or "playlist")
+                                Option(T("提取原声 M4A"), () => Do(() => QueueAsset(new { kind = "original-audio" })));
+                            Option(T("导出 MP3"), () => Do(async () =>
+                            {
+                                if (!Capability("processing"))
+                                {
+                                    Alert(T("导出 MP3 需要转码组件，请先安装。"));
+                                    return;
+                                }
+                                await QueueAsset(new { kind = "audio" });
+                            }));
+                            if (!Capability("processing") && Capability("installable"))
+                                Option(T("安装转码组件"), () => Do(() => InstallMedia("processing", null)));
+                            Option(T("只留这一段"), () => OpenClip(asset));
+                        }
+                        if (visualCapture?["regions"] is JsonArray areas && areas.Any(r => r?["index"]?.GetValue<int>() == i))
+                            Option(T("在网页中定位"), () => locatePicture?.Invoke(i));
+                        else if (OperatingSystem.IsWindows() && WebAddress(source) is { } web && WebAddress(Str(asset, "url")) is { } target)
+                            Option(T("在网页中定位"), () => Do(() => LocateLive(web, target)));
+                        Option(T("加入素材篮"), () =>
+                        {
+                            if (StoreMaterial(Snapshot(asset))) { Alert(T("已加入素材篮 · {0}", 1), false); Reveal(openBasket!, 3); }
+                            else Alert(T("素材已在篮中，或素材篮已满。"));
+                        });
+                        return items;
+                    }
+                    save.Flyout = new MaterialMenu(Options);
+                    bool document = CanFocusDocument(asset);
+                    string focusName = document ? "In Focus" : T("预览与剪辑");
+                    var focus = Button(focusName, () => OpenClip(asset), "flat");
+                    SetGlyph(focus, document ? "focusStill" : "focus", focusName);
+                    focus.Height = focus.Width = 40;
+                    var compactFocus = focus.Content;
+                    var focusLabel = Row(7, Icon(document ? "focusStill" : "focus", Teal, 18), Text("In Focus", 13, Teal, true));
+                    Button[] buttons;
+                    if (kind is "video" or "playlist")
+                    {
+                        var preview = Button(T("预览"), () => Do(() => ShowMediaPreview(title,
+                            seconds => core.Call("preview", new { asset, local, start = seconds, opening = true }),
+                            "release_preview")), "flat");
+                        SetGlyph(preview, "preview", T("预览"));
+                        preview.Height = preview.Width = 40;
+                        ToolTip.SetTip(preview, T("下载前查看视频画面"));
+                        buttons = [preview, focus, save];
+                    }
+                    else if (kind == "audio" || IsSidecar(asset))
+                        buttons = [focus, save];
+                    else if (CanSample(asset))
+                    {
+                        var sample = Button(T("素材预览"), () => Do(() => PreviewAsset(Snapshot(asset))), "flat");
+                        SetGlyph(sample, "preview", T("素材预览"));
+                        sample.Width = sample.Height = 40;
+                        buttons = document ? [sample, focus, save] : [sample, save];
+                    }
+                    else if (document)
+                        buttons = [focus, save];
+                    else
+                        buttons = [save];
+                    if (gallery)
+                    {
+                        if (tiles == null)
+                        {
+                            tiles = new Grid
+                            {
+                                ColumnDefinitions = new ColumnDefinitions(string.Join(",", Enumerable.Repeat("*", Math.Min(columns, Math.Max(2, end-start))))),
+                                ColumnSpacing = 10, Margin = new Thickness(0, 0, 0, 10)
+                            };
+                            rows.Children.Add(tiles);
+                        }
+                        mark.Width = double.NaN;
+                        mark.Height = 112;
+                        mark.HorizontalAlignment = HorizontalAlignment.Stretch;
+                        mark.CornerRadius = new CornerRadius(10);
+                        check.Content = Stack(5, mark, name, label);
+                        check.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+                        check.MinHeight = 174;
+                        check.Padding = new Thickness(6);
+                        focus.Content = compactFocus;
+                        save.Content = smallSave;
+                        compact = true;
+                        var actions = Row(6, buttons);
+                        actions.HorizontalAlignment = HorizontalAlignment.Right;
+                        var body = Stack(4, check, actions);
+                        if (reason != null) body.Children.Add(Failure(reason,source));
+                        var tile = Card(body, 8);
+                        tile.CornerRadius = new CornerRadius(14);
+                        Enter(tile, pos);
+                        Grid.SetColumn(tile, pos - start);
+                        tiles.Children.Add(tile);
+                        continue;
+                    }
+                    var row = Columns(buttons.Length switch { 1 => "*,Auto", 2 => "*,Auto,Auto", _ => "*,Auto,Auto,Auto" }, [check, ..buttons]);
+                    row.ColumnSpacing = 6;
+                    row.Margin = new Thickness(0, 1);
+                    if (!startSection && pos > 0 && rows.Children.Count == 0)
+                    {
+                        var line = Divider();
+                        line.VerticalAlignment = VerticalAlignment.Top;
+                        line.Margin = new Thickness(6, -2, 6, 0);
+                        Grid.SetColumnSpan(line, row.ColumnDefinitions.Count);
+                        row.Children.Add(line);
+                    }
+                    row.SizeChanged += (_, e) =>
+                    {
+                        compact = e.NewSize.Width < 490;
+                        if (focus.Parent != null)
+                        {
+                            bool wide = e.NewSize.Width >= 660;
+                            focus.Width = wide ? 108 : 40;
+                            focus.Content = wide ? focusLabel : compactFocus;
+                            focus.Classes.Set("task", wide);
+                            focus.Classes.Set("glyph", !wide);
+                            focus.Classes.Set("flat", !wide);
+                        }
+                        if (save.IsEnabled)
+                            save.Content = compact ? smallSave : saveLabel;
+                        mark.IsVisible = e.NewSize.Width >= 405;
+                        caption.ColumnSpacing = mark.IsVisible ? 12 : 0;
+                        name.MaxLines = compact ? 2 : 1;
+                        name.TextWrapping = compact ? TextWrapping.Wrap : TextWrapping.NoWrap;
+                    };
+                    Enter(row, pos);
+                    rows.Children.Add(row);
+                    if (reason != null) rows.Children.Add(Failure(reason,source));
+                }
+                return rows;
+            }
+            if (indices.Length == 0) return;
+            var view = new ItemsControl
+            {
+                ItemsPanel = new FuncTemplate<Panel?>(() => new VirtualizingStackPanel { CacheLength = .55 }),
+                ItemTemplate = new FuncDataTemplate<MaterialBand>((band, _) => band == null ? null : Band(band.Start, band.End))
+            };
+            void LayoutBands(int width)
+            {
+                columns = width;
+                if (view.ItemsSource != null)
+                    foreach (var presenter in view.GetRealizedContainers()) Scroll.UnregisterAnchorCandidate(presenter);
+                bands = new List<MaterialBand>();
+                for (int start = 0; start < indices.Length;)
+                {
+                    int end = start + 1;
+                    while (end < indices.Length && end - start < columns &&
+                           !StartsSection(end) && !players.ContainsKey(indices[end])) end++;
+                    bands.Add(new(start, end));
+                    start = end;
+                }
+                view.ItemsSource = bands;
+                revealMaterial = index =>
+                {
+                    var offset = Array.IndexOf(indices, index);
+                    if (offset >= 0) view.ScrollIntoView(bands.FindIndex(band => band.End > offset));
+                };
+            }
+            int ColumnsAt(double width) => gallery ? Math.Clamp((int)((width + 10) / 268), 1, 4) : 1;
+            LayoutBands(ColumnsAt(assetRows.Bounds.Width > 0 ? assetRows.Bounds.Width : Bounds.Width - 100));
+            if (gallery)
+            {
+                view.SizeChanged += (_, e) =>
+                {
+                    var next = ColumnsAt(e.NewSize.Width);
+                    if (columns != next && view.Parent == assetRows && assetRows != null) LayoutBands(next);
+                };
+            }
+            assetRows.Children.Add(view);
         }
-        foreach (var (key, name) in new[] { ("all", T("全部")), ("video", T("视频")), ("audio", T("音频")), ("image", T("图片")), ("file", T("文件")) })
+        foreach (var (key, name) in new[] { ("all", T("全部")), ("video", T("视频")), ("audio", T("音频")), ("image", T("图片")), ("file", T("文件")), ("selected", T("已选")) })
         {
-            var b = Button(name, () => { if (category == key) return; category = key; visibleLimit = 60; Refresh(0); }, "choice");
-            b.MinWidth = Language == DefaultLanguage ? 64 : 56;
+            var b = Button(name, () =>
+            {
+                if (category == key) return;
+                category = key;
+                if (key == "selected") search.Text = assetSearch = "";
+                Refresh(animate: true);
+            }, "choice");
             filterButtons[key] = b;
             filters.Children.Add(b);
         }
+        mode.Click += (_, _) => { gallery = !gallery; Refresh(animate: true); };
         all.Click += (_, _) => { var indices = Visible().ToArray(); var remove = indices.All(chosen.Contains); foreach (var i in indices) { if (remove) chosen.Remove(i); else chosen.Add(i); } SyncChecks(); };
         assetRows = Stack(0);
         var ownRows = assetRows;
+        bool pendingReview = false;
+        refreshSelectedRows = () =>
+        {
+            if (category != "selected" || pendingReview) return;
+            pendingReview = true;
+            Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+            {
+                pendingReview = false;
+                if (category == "selected" && ReferenceEquals(ownRows, assetRows) && !closing) Refresh();
+            });
+        };
         int lookup = 0;
         search.TextChanged += async (_, _) =>
         {
+            if (!ReferenceEquals(assetRows, ownRows)) return;
+            assetSearch = search.Text ?? "";
             var ticket = ++lookup;
             if (SearchTerm() == appliedSearch) return;
             await Task.Delay(110);
@@ -386,7 +661,6 @@ public partial class MainWindow
             // have refreshed this term. Keep the focused rows attached.
             if (lookup != ticket || !ReferenceEquals(assetRows, ownRows) || closing ||
                 appliedSearch == SearchTerm()) return;
-            visibleLimit = 60;
             Refresh();
         };
         Refresh();
@@ -394,7 +668,19 @@ public partial class MainWindow
         collectSelection.MinHeight = 42;
         ToolTip.SetTip(collectSelection, T("加入素材篮"));
         RefreshBasketControls();
-        var commands = Columns("Auto,*,Auto,Auto", selectMenu, new Border(), collectSelection, selectedButton);
+        var top = Button("", () => { Scroll.Offset = default; mode.Focus(); }, "flat");
+        SetGlyph(top, "top", T("返回顶部"));
+        top.Width = top.Height = 40;
+        top.IsVisible = false;
+        void TrackScroll(object? _, ScrollChangedEventArgs e)
+        {
+            bool show = Scroll.Offset.Y > Scroll.Viewport.Height && SelectionTray.Bounds.Width >= 640;
+            if (show && !top.IsVisible) { top.IsVisible = true; Reveal(top, 3); }
+            else top.IsVisible = show;
+        }
+        top.AttachedToVisualTree += (_, _) => Scroll.ScrollChanged += TrackScroll;
+        top.DetachedFromVisualTree += (_, _) => Scroll.ScrollChanged -= TrackScroll;
+        var commands = Columns("Auto,*,Auto,Auto,Auto", selectMenu, selectedSize, top, collectSelection, selectedButton);
         commands.ColumnSpacing = 6;
         var menuLabel = selectMenu.Content;
         var menuIcon = Row(6, Icon("checklist"), Icon("chevron", Teal, 13));
@@ -411,7 +697,7 @@ public partial class MainWindow
         {
             search.IsVisible = ShowSearch(filtering.Bounds.Width);
             intro.IsVisible = rule.IsVisible = !compact;
-            if (collectionPanel != null) collectionPanel.IsVisible = !compact || saveCollection;
+            collection.IsVisible = collectionPanel != null && !compact && pageContent.Bounds.Width >= 390;
             foreach (var divider in sectionHeaders) divider.IsVisible = !compact;
             heading.MaxLines = compact ? 1 : 2;
             surface.Padding = compact ? new Thickness(14, 9, 14, 8) : new Thickness(18, 16, 18, 12);
@@ -482,8 +768,14 @@ public partial class MainWindow
     {
         RefreshBasketControls();
         updateCollection?.Invoke();
+        refreshSelectedRows?.Invoke();
         if (selectedButton == null)
             return;
+        if (selectedSize != null && discovery?["assets"] is JsonArray assets)
+        {
+            selectedSize.Text = KnownSize(assets, chosen, visualFormats);
+            ToolTip.SetTip(selectedButton, selectedSize.Text);
+        }
         int clips = chosen.Count(i => visualFormats.GetValueOrDefault(i) == "clip");
         bool clipsOnly = clips > 0 && clips == chosen.Count;
         if (submitting)
@@ -556,11 +848,11 @@ public partial class MainWindow
         UpdateFormatLabels();
         visualSurface?.InvalidateVisual();
     }
-    private async Task SubmitSelection()
+    private async Task SubmitSelection(bool failedOnly = false)
     {
         if (submitting || discovery?["assets"] is not JsonArray assets)
             return;
-        var selected = chosen.Order().Select(i => (index: i, format: visualFormats.GetValueOrDefault(i))).ToArray();
+        var selected = chosen.Where(i => !failedOnly || materialErrors.ContainsKey(i)).Order().Select(i => (index: i, format: visualFormats.GetValueOrDefault(i))).ToArray();
         var clip = selected.Where(i => i.format == "clip").Select(i => i.index).DefaultIfEmpty(-1).First();
         var indices = selected.Where(i => i.format != "clip").ToArray();
         if (indices.Length == 0)
@@ -580,26 +872,60 @@ public partial class MainWindow
         var result = discovery;
         var failures = new List<string>();
         var finished = 0;
+        bool hadErrors = materialErrors.Count > 0;
+        var expired = indices.Where(x => Expired(assets[x.index]!)).Select(x => x.index).ToHashSet();
+        JsonArray fresh = [];
+        Dictionary<int,int> matches = [];
+        string? refreshError = null;
+        if (expired.Count > 0)
+        {
+            try
+            {
+                fresh = await RefreshExpired(origin);
+                matches = MatchMaterials(assets,fresh);
+            }
+            catch (Exception ex) { refreshError = EngineMessage(ex.Message); }
+        }
         using var slots = new SemaphoreSlim(4);
         await Task.WhenAll(indices.Select(async item =>
         {
             await slots.WaitAsync();
             try
             {
-                var response = await Download(assets[item.index]!, item.format == "original-audio" ? new { kind = item.format } : null,
+                var input = assets[item.index]!;
+                if (expired.Contains(item.index))
+                {
+                    if (!matches.TryGetValue(item.index, out int j) || fresh[j] == null || Expired(fresh[j]!))
+                        throw new IOException(refreshError ?? T("链接已过期，请返回原网页重新选择。"));
+                    input = fresh[j]!;
+                }
+                var response = await Download(input, item.format == "original-audio" ? new { kind = item.format } : null,
                     origin, collection: folder, smart: smart, ordinal: numbered ? item.index + 1 : null);
                 if (response?["skipped"]?.GetValue<bool>() == true) skipped++;
                 else finished++;
                 if (discovery == result)
+                {
+                    materialErrors.Remove(item.index);
                     chosen.Remove(item.index);
+                }
             }
-            catch (Exception e) { failures.Add(T("{0}：{1}", Str(assets[item.index], "title"), T(e.Message))); }
+            catch (Exception e)
+            {
+                var message = EngineMessage(e.Message);
+                if (discovery == result) materialErrors[item.index] = message;
+                failures.Add(T("{0}：{1}", Str(assets[item.index], "title"), message));
+            }
             finally { slots.Release(); }
         }));
         submitting = false;
         SyncChecks();
         if (page == 1 && result == discovery)
         {
+            if ((hadErrors || failures.Count > 0) && !viewingBasket && editor == null && !LiveHost.IsVisible)
+            {
+                if (failures.Count > 0) { category = "selected"; assetSearch = ""; }
+                PageHost.Content = BuildAssets();
+            }
             if (smart)
                 Alert(T("已加入 {0} 项，已校验跳过 {1} 项，失败 {2} 项。", finished, skipped, failures.Count) +
                     (failures.Count > 0 ? " " + failures[0] : ""), failures.Count > 0, finished + skipped > 0);

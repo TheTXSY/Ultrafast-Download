@@ -30,10 +30,23 @@ struct Session {
     shutdown: CancellationToken,
     bridge: tokio::sync::Mutex<Option<BrowserBridge>>,
     focus: Mutex<focus::FocusSession>,
+    thumbnail: tokio::sync::Mutex<()>,
     preview: tokio::sync::Mutex<Option<(String, Arc<MediaPreview>)>>,
     job_preview: tokio::sync::Mutex<Option<(String, MediaPreview, Option<MediaPreview>)>>,
     audition: Mutex<Option<CancellationToken>>,
     media_install: Mutex<Option<(Option<u64>, CancellationToken)>>,
+}
+
+// Annotate only the private GUI response. Do not change the public CLI export,
+// cached discovery data, download requests or persisted job identities.
+fn material_page(page: Discovery) -> Result<Value> {
+    let mut result = serde_json::to_value(&page)?;
+    for (index, asset) in page.assets.iter().enumerate() {
+        if let Some(key) = asset.refresh_key() {
+            result["assets"][index]["refresh_key"] = Value::String(key);
+        }
+    }
+    Ok(result)
 }
 
 fn send(packet: Value) {
@@ -127,6 +140,7 @@ pub async fn serve(store: Store) -> Result<()> {
         shutdown: CancellationToken::new(),
         bridge: Default::default(),
         focus: Default::default(),
+        thumbnail: Default::default(),
         preview: Default::default(),
         job_preview: Default::default(),
         audition: Default::default(),
@@ -244,9 +258,7 @@ impl Session {
                 let (page, indices) = discover_rendered_page_indexed(arg(p, "page")?)?;
                 Ok(json!({"page":page,"indices":indices}))
             }
-            "collection-check" => Ok(serde_json::to_value(
-                self.engine.check_collection(&get_url()?).await?,
-            )?),
+            "collection-check" => material_page(self.engine.check_collection(&get_url()?).await?),
             "inspect" => {
                 let url = get_url()?;
                 let found = self
@@ -259,7 +271,7 @@ impl Session {
                     )
                     .await?;
                 Ok(
-                    json!({"file":matches!(found, LinkResolution::File(_)), "page":found.into_discovery()}),
+                    json!({"file":matches!(found, LinkResolution::File(_)), "page":material_page(found.into_discovery())?}),
                 )
             }
             "crawl" | "dav" | "mirror" => {
@@ -712,6 +724,25 @@ impl Session {
                 Ok(json!(self.engine.verify_open(&id, &self.shutdown).await?))
             }
             op if op.starts_with("focus-") => self.focus_request(p, op, private).await,
+            "thumbnail" => {
+                // Never replace an active editor or let decorative work fill the job queue.
+                let _slot = self.thumbnail.try_lock().context("preview busy")?;
+                let asset: Asset = arg(p, "asset")?;
+                ensure!(asset.kind == AssetKind::Image, "image required");
+                let page = referring_page(p)?;
+                let token = self.shutdown.child_token();
+                let _guard = token.clone().drop_guard();
+                let result = tokio::time::timeout(
+                    Duration::from_secs(10),
+                    self.engine
+                        .asset_sample(&asset, page.as_ref(), private, &token),
+                )
+                .await??;
+                match result {
+                    AssetSample::Picture(data) => Ok(json!({"image":STANDARD.encode(data)})),
+                    AssetSample::Text(..) => bail!("image required"),
+                }
+            }
             "preview-job" => {
                 let id: String = arg(p, "task")?;
                 let start: f64 = arg(p, "start")?;

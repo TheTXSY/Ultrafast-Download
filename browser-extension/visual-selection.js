@@ -554,10 +554,13 @@
     const sources = ["data-video-url","data-audio-url","data-hls","data-dash","data-manifest",
       "data-hls-url","data-dash-url","data-manifest-url","data-download-url","data-download",
       "data-attachment-url","data-file-url","data-image-url","data-subtitle-url","data-file",
-      "data-href","data-url","data-original","data-original-src","data-lazy-src","data-src","data-srcset",
+      "data-href","data-url","data-original","data-original-src","data-lazy-src","data-src","data-srcset","data-lazy-srcset","data-poster","data-quality",
+      ...((globalThis.ufdSiteRules ?? []).some(rule => rule.attribute.startsWith("json:"))
+        ? ["data-setup","data-jwplayer","data-sources","data-player-config","data-plyr-config"] : []),
       ...(globalThis.ufdSiteRules ?? []).map(rule => rule.attribute).filter(a => a.startsWith("data-"))];
     const candidates = ["img","video","audio","source","track","picture","a[href]","area[href]",
-      "iframe","object","embed","link[as]","model-viewer", ...sources.map(name => "[" + name + "]")].join(",");
+      "iframe","object","embed","link[as]","model-viewer","video-js","amp-video","amp-audio","mux-player","media-player",
+      ...sources.map(name => "[" + name + "]")].join(",");
     // Keep a bounded set of the most recently changed elements. Only their current
     // URLs are used on the next scan, so a recycled feed row cannot keep a stale URL.
     const recent = new Set();
@@ -598,7 +601,7 @@
       if (!enabled) recent.clear();
       if (enabled) {
         changes.observe(document, {subtree:true, childList:true,
-          attributeFilter:["src","href","poster","srcset","download","data","data-filename","type",...sources]});
+          attributeFilter:["src","href","poster","srcset","imagesrcset","download","data","data-filename","type",...sources]});
         signal();
       }
     }

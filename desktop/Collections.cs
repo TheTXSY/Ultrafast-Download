@@ -9,13 +9,53 @@ public partial class MainWindow
 {
     private bool saveCollection, numberCollection, watchCollection;
 
+    // A match never authorizes a download. It keeps an existing checkmark on
+    // the same page. A rotated signature must identify exactly one pair of tracks.
+    internal static Dictionary<int, int> MatchMaterials(JsonArray previous, JsonArray next)
+    {
+        static Dictionary<TKey, int> Unique<TKey>(JsonArray items, Func<JsonNode?, TKey> key) where TKey : notnull
+        {
+            var result = new Dictionary<TKey, int>();
+            for (int i = 0; i < items.Count; i++)
+            {
+                var id = key(items[i]);
+                if (!result.TryAdd(id, i)) result[id] = -1;
+            }
+            return result;
+        }
+        static string Key(JsonNode? item) => Str(item, "refresh_key");
+        var previousExact = Unique(previous, MaterialIdentity);
+        var exact = Unique(next, MaterialIdentity);
+        var before = Unique(previous, Key);
+        var after = Unique(next, Key);
+        var found = new Dictionary<int, int>();
+        for (int i = 0; i < previous.Count; i++)
+        {
+            var prior = previous[i];
+            var identity = MaterialIdentity(prior);
+            if (previousExact[identity] != i) continue;
+            if (!exact.TryGetValue(identity, out int j))
+            {
+                var id = Key(prior);
+                if (id.Length == 0 || before[id] != i || !after.TryGetValue(id, out j) || j < 0 ||
+                    Str(prior, "title") != Str(next[j], "title")) continue;
+            }
+            if (j < 0 || Str(prior, "kind") != Str(next[j], "kind")) continue;
+            var digest = Str(prior, "sha256");
+            if (digest.Length > 0 && !string.Equals(digest, Str(next[j], "sha256"), StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (prior?["bytes"] != null && next[j]?["bytes"] != null && Str(prior, "bytes") != Str(next[j], "bytes"))
+                continue;
+            found[i] = j;
+        }
+        return found;
+    }
+
     internal static int CountCollectionChanges(JsonArray previous, JsonArray next)
     {
-        var seen = new Dictionary<(string Url, string Audio), JsonNode?>();
-        foreach (var item in previous) seen.TryAdd(MaterialIdentity(item), item);
-        return next.Count(item => !seen.TryGetValue(MaterialIdentity(item), out var prior) ||
-            (Str(item,"sha256") is {Length: > 0} digest && Str(prior,"sha256") != digest) ||
-            (item?["bytes"] != null && prior?["bytes"] != null && Str(item,"bytes") != Str(prior,"bytes")));
+        var paired = MatchMaterials(previous, next);
+        return next.Count - paired.Values.Distinct().Count() +
+            paired.Count(p => Str(previous[p.Key], "sha256").Length == 0 && Str(next[p.Value], "sha256").Length > 0);
     }
 
     private Control CollectionWatch(Uri url, JsonArray assets)
@@ -98,7 +138,7 @@ public partial class MainWindow
         return (groups.Values.ToList(), support);
     }
 
-    private Control CollectionOptions(JsonArray assets, MenuItem menu)
+    private Control CollectionOptions(JsonArray assets, MenuItem menu, Button toggle)
     {
         var (groups, support) = IndexModels(assets);
         var folder = new TextBox { Text = collectionName, PlaceholderText = T("合集文件夹"), MaxLength = 64, MinHeight = 38 };
@@ -144,13 +184,9 @@ public partial class MainWindow
                        : selected > 0 && selected < group.Count ? "  ·  " + T("未选齐分片") : "");
             });
         }
-        var toggle = Button(T("智能合集"), () => { }, "choice");
-        var actions = Actions(toggle);
-        if (groups.Count > 0) actions.Children.Add(Text(T("模型与配置") + "  ·  " + groups.Count, 13, Teal));
-        var panel = Stack(8, actions, detail);
+        if (groups.Count > 0) ToolTip.SetTip(toggle, T("模型与配置") + "  ·  " + groups.Count);
         void Refresh()
         {
-            panel.IsVisible = !CompactHeight || saveCollection;
             menu.Header = (saveCollection ? "✓  " : "") + T("智能合集");
             detail.IsVisible = saveCollection;
             SelectChoice(toggle, saveCollection);
@@ -176,7 +212,7 @@ public partial class MainWindow
         menu.Click += (_, _) => { Switch(); if (saveCollection) Scroll.Offset = default; };
         updateCollection = Refresh;
         Refresh();
-        return panel;
+        return detail;
     }
 
     private void ResetCollection(JsonNode result)

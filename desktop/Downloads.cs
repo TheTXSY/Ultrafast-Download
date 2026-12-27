@@ -47,7 +47,10 @@ public partial class MainWindow
         hint.Padding = new Thickness(9, 5);
         ToolTip.SetTip(hint, ToolTip.GetTip(link));
         var context = new Grid { Children = { hint, heroStatus } };
-        var entry = Columns("Auto,*,Auto,Auto", entryIcon, field, context, inspectButton);
+        var clearLink = Button("", () => { link.Text = ""; link.Focus(); }, "flat");
+        SetGlyph(clearLink, "close", T("清空链接"));
+        clearLink.Height = clearLink.Width = 36;
+        var entry = Columns("Auto,*,Auto,Auto,Auto", entryIcon, field, context, clearLink, inspectButton);
         entry.ColumnSpacing = 10;
         var input = new Border
         {
@@ -81,6 +84,7 @@ public partial class MainWindow
             bool empty = string.IsNullOrWhiteSpace(link.Text);
             hint.IsVisible = !resolving && empty && !link.IsFocused;
             heroStatus.IsVisible = resolving || !empty;
+            clearLink.IsVisible = !resolving && !empty;
             context.IsVisible = input.Bounds.Width >= 680 && (hint.IsVisible || heroStatus.IsVisible);
         }
         input.SizeChanged += (_, _) => ReflectStatus();
@@ -142,6 +146,7 @@ public partial class MainWindow
                     return;
                 CancelQueueReflow();
                 queueFilter = key;
+                queuePage = 0;
                 RefreshQueue();
                 RevealRows(taskList);
             }, "choice");
@@ -149,7 +154,12 @@ public partial class MainWindow
             queueTabs[i] = b;
         }
         var queueTitle = Text(T("任务队列"), 17, Ink, true);
-        var head = AdaptivePair(Row(9, Icon("queue", Teal, 21), queueTitle, queueCount), SegmentStrip(filters), 340);
+        var find = Button("", () => ToggleQueueSearch(!queueSearch.IsVisible), "flat");
+        SetGlyph(find, "search", T("搜索任务"));
+        find.Height = find.Width = 38;
+        var head = AdaptivePair(Row(5, Icon("queue", Teal, 21), queueTitle, queueCount, find, BatchMenu()),
+            SegmentStrip(filters), Language == DefaultLanguage ? 424 : 525);
+        var searchStrip = BuildQueueTools(find);
         head.SizeChanged += (_, e) =>
         {
             bool shortTitle = Language != DefaultLanguage && e.NewSize.Width < 505;
@@ -162,11 +172,12 @@ public partial class MainWindow
         var rule = Divider();
         var jobsPane = new Grid
         {
-            RowDefinitions = new RowDefinitions("Auto,Auto,*"),
-            Children = { head, rule, taskList }
+            RowDefinitions = new RowDefinitions("Auto,Auto,Auto,*"),
+            Children = { head, searchStrip, rule, taskList }
         };
-        Grid.SetRow(rule, 1);
-        Grid.SetRow(taskList, 2);
+        Grid.SetRow(searchStrip, 1);
+        Grid.SetRow(rule, 2);
+        Grid.SetRow(taskList, 3);
         var queue = Card(jobsPane);
         Avalonia.Automation.AutomationProperties.SetAutomationId(queue, "ufd-queue");
         taskList.DetachedFromVisualTree += (_, _) => CancelQueueReflow();
@@ -419,7 +430,7 @@ public partial class MainWindow
             local,
             peers
         });
-    private void PutJob(JsonNode n)
+    internal void PutJob(JsonNode n)
     {
         var id = Str(n, "id");
         if (id.Length == 0)
@@ -428,33 +439,36 @@ public partial class MainWindow
         if (added)
             jobs[id] = row = new JobRow(id, TaskAction);
         var old = row!.Phase;
+        var matched = !added && MatchesQueue(old, row.File);
         row.Update(n, reduceMotion);
-        bool enters = MatchesQueue(row.Phase) && (added || !MatchesQueue(old));
-        bool leaves = !added && MatchesQueue(old) && !MatchesQueue(row.Phase);
+        bool enters = !matched && MatchesQueue(row.Phase, row.File);
+        bool leaves = matched && !MatchesQueue(row.Phase, row.File);
         if (dashboard != null && (added || enters || leaves))
         {
             if (enters || leaves)
                 CaptureQueuePositions();
             RefreshQueue();
         }
-        if (page == 0 && enters && row.View.Parent == taskList)
+        if (page == 0 && enters && row.HasView && row.View.Parent == taskList)
         {
             if (oldRows == null)
                 Reveal(row.View, 7);
             else
             {
                 row.View.RenderTransform = null;
-                Motion.Play(row.View, .24, t => row.View.Opacity =
+                var entering = row.View;
+                Motion.Play(entering, .24, t => entering.Opacity =
                     MotionTimeline.Smooth(Math.Clamp((t - .38) / .62, 0, 1)));
             }
         }
-        else if (page == 0 && old != row.Phase && row.View.Parent == taskList)
+        else if (page == 0 && old != row.Phase && row.HasView && row.View.Parent == taskList)
             Reveal(row.Badge, 2);
-        if (added || old != row.Phase)
+        if (ready && (added || old != row.Phase))
             RefreshMeter();
     }
     private async Task TaskAction(JobRow row, string action)
     {
+        if (!actingOnJobs.Add(row.Id)) return;
         try
         {
             switch (action)
@@ -505,8 +519,10 @@ public partial class MainWindow
             }
         }
         catch (Exception e) { Alert(e.Message); }
+        finally { actingOnJobs.Remove(row.Id); }
     }
-    private bool MatchesQueue(string phase) => queueFilter switch
+    private bool MatchesQueue(string phase, string path) =>
+        (queueTerm.Length == 0 || Path.GetFileName(path).Contains(queueTerm, StringComparison.OrdinalIgnoreCase)) && queueFilter switch
     {
         "active" => JobRow.IsActive(phase),
         "held" => phase is "awaiting-scan" or "quarantined",
@@ -518,11 +534,11 @@ public partial class MainWindow
     private bool wideQueue;
     private JobRow? singleRow;
     private List<(Control Row, double Center)>? oldRows;
-    private void RemoveJob(string id)
+    internal void RemoveJob(string id)
     {
         if (!jobs.Remove(id, out var removed))
             return;
-        bool visible = removed.View.Parent == taskList;
+        bool visible = removed.HasView && removed.View.Parent == taskList;
         if (visible)
             CaptureQueuePositions();
         RefreshQueue();
@@ -586,7 +602,9 @@ public partial class MainWindow
     {
         if (queueTabs[0] == null)
             return;
-        queueCount.Text = jobs.Count.ToString();
+        var matches = jobs.Values.Where(j => MatchesQueue(j.Phase, j.File)).OrderByDescending(j => j.Order).ToArray();
+        var shown = QueuePage(matches);
+        queueCount.Text = matches.Length.ToString();
         queueCount.IsVisible = jobs.Count > 0;
         for (int i = 0; i < 3; i++)
         {
@@ -594,27 +612,31 @@ public partial class MainWindow
             var s = i == (queueFilter == "active" ? 1 : queueFilter == "held" ? 2 : 0);
             SelectChoice(b, s);
         }
-        var shown = jobs.Values.Where(j => MatchesQueue(j.Phase)).OrderByDescending(j => j.Order).ToArray();
         taskList.VerticalAlignment = VerticalAlignment.Center;
-        var only = shown.Length == 1 ? shown[0] : null;
+        var only = matches.Length == 1 ? shown[0] : null;
         if (only != singleRow)
         {
             singleRow?.SetFeatured(false);
             singleRow = only;
             singleRow?.SetFeatured(wideQueue);
         }
-        if (shown.Length == 0 && emptyQueue?.Parent == taskList && emptyFilter == queueFilter)
+        foreach (var row in attachedJobs)
+            if (!shown.Contains(row)) row.ReleaseView();
+        attachedJobs = shown;
+        var emptyKey = queueTerm.Length == 0 ? queueFilter : "search";
+        if (shown.Length == 0 && emptyQueue?.Parent == taskList && emptyFilter == emptyKey)
             return;
         if (shown.Length == 0)
         {
             emptyMark = new EmptyMark(false) { IsVisible = wideQueue };
-            var words = Stack(6, Text(queueFilter switch
+            var words = Stack(6, Text(emptyKey switch
             {
+                "search" => T("没有匹配的任务"),
                 "active" => T("当前没有进行中的任务"),
                 "held" => T("当前没有待确认的文件"),
                 _ => T("还没有下载任务")
             }, 16, Ink, true),
-                Text(queueFilter == "all" ? T("识别链接并选好素材后，进度会显示在这里。") : T("切换到「全部」可查看其他任务。"), 13, Muted));
+                Text(emptyKey == "search" ? T("换个文件名，或按 Esc 清除搜索。") : queueFilter == "all" ? T("识别链接并选好素材后，进度会显示在这里。") : T("切换到「全部」可查看其他任务。"), 13, Muted));
             foreach (var line in words.Children.OfType<TextBlock>())
                 line.TextAlignment = TextAlignment.Center;
             var center = Stack(7, emptyMark, words);
@@ -623,7 +645,7 @@ public partial class MainWindow
             taskList.Children.Clear();
             taskList.Children.Add(blank);
             emptyQueue = blank;
-            emptyFilter = queueFilter;
+            emptyFilter = emptyKey;
             return;
         }
         emptyQueue = emptyMark = null;
@@ -670,15 +692,87 @@ public partial class MainWindow
     }
 }
 
-internal sealed class JobRow
+internal sealed class JobRow(string id, Func<JobRow, string, Task> action)
 {
-    public readonly string Id; public readonly Border View;
+    public string Id { get; } = id;
     public long Order { get; } = Stopwatch.GetTimestamp();
-    public string Phase { get; private set; } = ""; public string File { get; private set; } = ""; public string Webpage { get; private set; } = "";
+    public string Phase { get; private set; } = "";
+    public string File { get; private set; } = "";
+    public string Webpage { get; private set; } = "";
     public static bool IsActive(string phase) => phase is "queued" or "downloading" or "processing" or "verifying" or "scanning";
     public bool Active => IsActive(Phase);
     public double Speed => Phase == "downloading" && Stopwatch.GetElapsedTime(stamp).TotalSeconds < 1.2 ? rate : 0;
     private double rate; private long stamp;
+    internal double Received { get; private set; }
+    internal double Total { get; private set; }
+    internal ulong? Remaining { get; private set; }
+    internal double? ProcessingFraction { get; private set; }
+    internal string? EngineDetail { get; private set; }
+    internal JsonNode? Measurements { get; private set; }
+    internal long DownloadMs { get; private set; }
+    internal bool? Limited { get; private set; }
+    internal string? Entries { get; private set; }
+    internal string? Samples { get; private set; }
+    private JobCard? card;
+    public bool HasView => card != null;
+    public Border View => Card.View;
+    public Border Badge => Card.Badge;
+    private JobCard Card => card ??= new JobCard(this, action);
+    public void ReleaseView() => card = null;
+    public void SetFeatured(bool value) => Card.SetFeatured(value);
+
+    // Keep state for every job, including those outside the current page.
+    // Progress updates can omit the path, size or previous HTTP observations.
+    public void Update(JsonNode n, bool reduced)
+    {
+        var old = (Phase, File, Webpage);
+        if (n["path"] is { } path) File = path.ToString();
+        if (n is JsonObject record && record.ContainsKey("webpage"))
+            Webpage = record["webpage"]?.ToString() ?? "";
+        if (n["received"] is { } bytes)
+            Received = bytes.GetValue<double>();
+        if (n is JsonObject progress && progress.ContainsKey("total"))
+            Total = progress["total"]?.GetValue<double>() ?? 0;
+        var next = n["phase"]?.ToString() ?? "failed";
+        if (next == "queued" && Phase != next) { Measurements = null; DownloadMs = 0; }
+        if (n["insights"] is JsonObject observation) Measurements = observation.DeepClone();
+        if (n["elapsed_ms"]?["downloading"] is JsonNode elapsed) DownloadMs = elapsed.GetValue<long>();
+        Phase = next;
+        rate = n["recent_bytes"]?.GetValue<double>() ?? 0;
+        stamp = Stopwatch.GetTimestamp();
+        Remaining = n["remaining_seconds"]?.GetValue<ulong>();
+        ProcessingFraction = n["processing_fraction"]?.GetValue<double>();
+        EngineDetail = n["detail"]?.ToString();
+        var report = n["archive_inspection"];
+        Limited = report?["limited"]?.GetValue<bool>();
+        Entries = report?["zip_entries"]?.ToString();
+        Samples = report?["sampled_entries"]?.ToString();
+        card?.Apply(old != (Phase, File, Webpage), reduced);
+    }
+
+    internal double Age => Stopwatch.GetElapsedTime(stamp).TotalSeconds;
+    public void ExpireRecent(bool reduced)
+    {
+        if (!Active)
+            return;
+        double age = Stopwatch.GetElapsedTime(stamp).TotalSeconds;
+        if (Phase == "downloading" && rate > 0 && age >= 1)
+        {
+            rate = 0;
+            card?.UpdateBar(0, reduced);
+        }
+        card?.UpdateEta(age);
+    }
+    public static bool Openable(string file) => new[] { ".mp4", ".mp3", ".wav", ".webm", ".m4a", ".flac", ".mkv", ".mov", ".png", ".jpg", ".jpeg", ".webp", ".pdf" }.Contains(Path.GetExtension(file), StringComparer.OrdinalIgnoreCase);
+}
+
+internal sealed class JobCard
+{
+    private readonly JobRow job;
+    private string File => job.File;
+    private string Phase => job.Phase;
+    private string Webpage => job.Webpage;
+    public readonly Border View;
     private readonly TextBlock title = Text("", 15, Ink, true), info = Text("", 12, Muted), state = Text("", 12, Teal), detail = Text("", 12, Muted);
     private readonly Button mainAction, folderAction, upscaleAction, previewAction, removeAction;
     public Border Badge { get; }
@@ -689,14 +783,11 @@ internal sealed class JobRow
         Held = Brush.Parse("#F5ECDB"), Error = Brush.Parse("#F6E6E1");
     private string actionKey = "", actionLabel = "";
     private int actionGeneration;
-    private double received, total;
-    private ulong? remaining;
-    private double? processingFraction;
     private bool isUpscaling;
     private readonly TextBlock eta = Text("", 12, Muted);
-    public JobRow(string id, Func<JobRow, string, Task> action)
+    public JobCard(JobRow job, Func<JobRow, string, Task> action)
     {
-        Id = id;
+        this.job = job;
         title.TextWrapping = TextWrapping.NoWrap;
         title.TextTrimming = TextTrimming.CharacterEllipsis;
         mainAction = Button("", () => { }, "task");
@@ -718,7 +809,7 @@ internal sealed class JobRow
             };
             try
             {
-                await action(this, key);
+                await action(job, key);
                 // An acknowledgement can arrive before the next progress event.
                 await Task.Delay(key is "pause" or "resume" ? 1200 : 160);
             }
@@ -731,9 +822,9 @@ internal sealed class JobRow
                 }
             }
         };
-        folderAction = Button(T("目录"), () => _ = action(this, "folder"), "task");
+        folderAction = Button(T("目录"), () => _ = action(job, "folder"), "task");
         SetGlyph(folderAction, "folder", T("目录"));
-        previewAction = Button(T("预览"), () => _ = action(this, "preview-job"), "task");
+        previewAction = Button(T("预览"), () => _ = action(job, "preview-job"), "task");
         SetGlyph(previewAction, "preview", T("预览"));
         previewAction.IsVisible = false;
         removeAction = Button(T("移除"), () => { }, "task");
@@ -743,7 +834,7 @@ internal sealed class JobRow
         removeAction.Click += async (_, _) =>
         {
             removeAction.IsEnabled = false;
-            try { await action(this, "remove-job"); }
+            try { await action(job, "remove-job"); }
             finally { removeAction.IsEnabled = true; }
         };
         upscaleAction = Button(T("RTX 超分"), () => { }, "task");
@@ -751,7 +842,7 @@ internal sealed class JobRow
         upscaleAction.Click += async (_, _) =>
         {
             upscaleAction.IsEnabled = false;
-            try { await action(this, "nvidia-vsr"); }
+            try { await action(job, "nvidia-vsr"); }
             finally { upscaleAction.IsEnabled = true; }
         };
         Badge = new Border { CornerRadius = new CornerRadius(7), Padding = new Thickness(9, 4), Child = state,
@@ -781,6 +872,7 @@ internal sealed class JobRow
         body = Stack(6, heading, bar, controls, detail, insightText);
         View = Card(body, 0);
         View.Classes.Add("queueEntry");
+        Apply(true, true);
         View.Padding = new Thickness(0, 8);
         View.PropertyChanged += (_, e) =>
         {
@@ -791,13 +883,11 @@ internal sealed class JobRow
 
     private readonly TextBlock insightText = Text("", 13, Teal);
     private readonly Button insightButton;
-    private JsonNode? measurements;
-    private long downloadMs;
     private void DrawInsights()
     {
         if (!insightText.IsVisible) return;
         var lines = new List<string>();
-        if (measurements is { } m)
+        if (job.Measurements is { } m)
         {
             long N(string key) => m[key]?.GetValue<long>() ?? 0;
             if (m["range_mode"]?.GetValue<bool>() == true)
@@ -813,8 +903,8 @@ internal sealed class JobRow
             }
             else lines.Add(T("HTTP 整体传输 · 本次未采用分段"));
         }
-        if (downloadMs > 0)
-            lines.Add(T("累计传输用时 {0} 秒", (downloadMs / 1000d).ToString("0.###")));
+        if (job.DownloadMs > 0)
+            lines.Add(T("累计传输用时 {0} 秒", (job.DownloadMs / 1000d).ToString("0.###")));
         insightText.Text = lines.Count == 0 ? T("暂无 HTTP 分段样本") : string.Join(Environment.NewLine, lines);
     }
 
@@ -829,44 +919,28 @@ internal sealed class JobRow
         body.Spacing = featured ? 18 : 6;
         bar.Height = featured ? 9 : 6;
     }
-    public void Update(JsonNode n, bool reduced)
+    public void Apply(bool changed, bool reduced)
     {
-        string previousFile = File, previousWebpage = Webpage;
-        if (n["path"] is { } path)
+        if (changed)
         {
-            File = path.ToString();
             title.Text = Path.GetFileName(File);
             ToolTip.SetTip(title, File);
-            if (fileIcon.Child == null || previousFile != File)
+            var kind = MaterialTypes.LocalKind(File) ?? (Path.GetExtension(File).ToLowerInvariant() switch
             {
-                var kind = MaterialTypes.LocalKind(File) ?? (Path.GetExtension(File).ToLowerInvariant() switch
-                {
-                    ".png" or ".jpg" or ".jpeg" or ".webp" or ".gif" or ".avif" => "image",
-                    _ => "file"
-                });
-                fileIcon.Child = Icon(kind, Teal, 20);
-            }
+                ".png" or ".jpg" or ".jpeg" or ".webp" or ".gif" or ".avif" => "image",
+                _ => "file"
+            });
+            fileIcon.Child = Icon(kind, Teal, 20);
         }
-        if (n is JsonObject record && record.ContainsKey("webpage"))
-            Webpage = record["webpage"]?.ToString() ?? "";
-        if (n["received"] is { } bytes)
-            received = bytes.GetValue<double>();
-        if (n is JsonObject progress && progress.ContainsKey("total"))
-            total = progress["total"]?.GetValue<double>() ?? 0;
-        var next = n["phase"]?.ToString() ?? "failed";
-        if (next == "queued" && Phase != next) { measurements = null; downloadMs = 0; }
-        if (n["insights"] is JsonObject observation) measurements = observation.DeepClone();
-        if (n["elapsed_ms"]?["downloading"] is JsonNode elapsed) downloadMs = elapsed.GetValue<long>();
-        insightButton.IsVisible = measurements != null || downloadMs > 0;
+        insightButton.IsVisible = job.Measurements != null || job.DownloadMs > 0;
         if (!insightButton.IsVisible)
         {
             insightText.IsVisible = false;
             insightButton.Content = T("下载诊断");
         }
         DrawInsights();
-        if (next != Phase || previousFile != File || previousWebpage != Webpage)
+        if (changed)
         {
-            Phase = next;
             ToolTip.SetTip(state, null);
             Badge.Background = Phase switch
             {
@@ -885,8 +959,8 @@ internal sealed class JobRow
             bar.IsVisible = Phase != "complete";
             (string key, string label) = Phase switch
             {
-                _ when Active => ("pause", T("暂停")),
-                "complete" when Openable(File) => ("open", T("打开文件")),
+                _ when job.Active => ("pause", T("暂停")),
+                "complete" when JobRow.Openable(File) => ("open", T("打开文件")),
                 "complete" => ("", ""),
                 _ when Webpage.Length > 0 => ("inspect", T("重新识别")),
                 "awaiting-scan" => ("resume", T("重新检查")),
@@ -894,7 +968,7 @@ internal sealed class JobRow
                 _ => ("", "")
             };
             folderAction.IsVisible = Phase == "complete";
-            removeAction.IsVisible = !Active;
+            removeAction.IsVisible = !job.Active;
             upscaleAction.IsVisible = Phase == "complete" && MainWindow.SupportsSuperResolution(File);
             bool document = MaterialTypes.StaticKind(File) != null;
             previewAction.IsVisible = Phase == "complete" && (document || MaterialTypes.LocalKind(File) == "video");
@@ -911,26 +985,20 @@ internal sealed class JobRow
                 Avalonia.Automation.AutomationProperties.SetName(mainAction, label);
             }
         }
-        rate = n["recent_bytes"]?.GetValue<double>() ?? 0;
-        stamp = Stopwatch.GetTimestamp();
-        remaining = n["remaining_seconds"]?.GetValue<ulong>();
-        processingFraction = n["processing_fraction"]?.GetValue<double>();
-        string? engineDetail = n["detail"]?.ToString();
-        var archive = n["archive_inspection"];
-        bool limited = Phase == "complete" && (archive?["limited"]?.GetValue<bool>()
-            ?? engineDetail?.Contains("压缩包内容未能完整检查", StringComparison.Ordinal) == true);
-        detail.Text = engineDetail == null ? null : EngineMessage(engineDetail);
+        bool limited = Phase == "complete" && (job.Limited
+            ?? job.EngineDetail?.Contains("压缩包内容未能完整检查", StringComparison.Ordinal) == true);
+        detail.Text = job.EngineDetail == null ? null : EngineMessage(job.EngineDetail);
         if (Phase == "complete")
         {
             state.Foreground = limited ? Brush.Parse("#825824") : Teal;
             Badge.Background = limited ? Held : Normal;
             string? report = detail.Text;
-            if (archive?["zip_entries"] is { } entries && archive["sampled_entries"] is { } samples)
+            if (job.Entries is { } entries && job.Samples is { } samples)
                 report += Environment.NewLine + T("ZIP 共 {0} 项，抽查了 {1} 项的文件头。", entries, samples);
             ToolTip.SetTip(state, report);
         }
         isUpscaling = Phase == "processing" &&
-            (processingFraction.HasValue || engineDetail?.StartsWith("正在运行 NVIDIA", StringComparison.Ordinal) == true);
+            (job.ProcessingFraction.HasValue || job.EngineDetail?.StartsWith("正在运行 NVIDIA", StringComparison.Ordinal) == true);
         state.Text = Phase switch
         {
             "queued" => T("等待中"),
@@ -944,32 +1012,20 @@ internal sealed class JobRow
             "quarantined" => T("已隔离"),
             _ => T("未完成")
         };
-        info.Text = Phase == "complete" ? Bytes(received) : isUpscaling
-            ? processingFraction is { } fraction ? T("超分辨率  {0:P0}", fraction) : T("正在准备 RTX 超分辨率…")
-            : total > 0 ? $"{Bytes(received)}  /  {Bytes(total)}    ·    {Math.Clamp(received / total, 0, 1):P0}" : Bytes(received);
+        info.Text = Phase == "complete" ? Bytes(job.Received) : isUpscaling
+            ? job.ProcessingFraction is { } fraction ? T("超分辨率  {0:P0}", fraction) : T("正在准备 RTX 超分辨率…")
+            : job.Total > 0 ? $"{Bytes(job.Received)}  /  {Bytes(job.Total)}    ·    {Math.Clamp(job.Received / job.Total, 0, 1):P0}" : Bytes(job.Received);
         detail.IsVisible = limited || (Phase is "failed" or "quarantined" or "awaiting-scan" && !string.IsNullOrEmpty(detail.Text));
-        UpdateBar(Phase == "downloading" ? rate : 0, reduced);
-        UpdateEta(0);
+        UpdateBar(Phase == "downloading" ? job.Speed : 0, reduced);
+        UpdateEta(job.Age);
     }
-    private void UpdateBar(double recentBytes, bool reduced) =>
-        bar.Set(Phase == "complete" ? 1 : isUpscaling ? processingFraction ?? 0 : total > 0 ? received / total : 0,
-            total > 0 ? recentBytes / total : 0, reduced);
+    internal void UpdateBar(double recentBytes, bool reduced) =>
+        bar.Set(Phase == "complete" ? 1 : isUpscaling ? job.ProcessingFraction ?? 0 : job.Total > 0 ? job.Received / job.Total : 0,
+            job.Total > 0 ? recentBytes / job.Total : 0, reduced);
 
-    public void ExpireRecent(bool reduced)
+    internal void UpdateEta(double age)
     {
-        if (!Active)
-            return;
-        double age = Stopwatch.GetElapsedTime(stamp).TotalSeconds;
-        if (Phase == "downloading" && rate > 0 && age >= 1)
-        {
-            rate = 0;
-            UpdateBar(0, reduced);
-        }
-        UpdateEta(age);
-    }
-    private void UpdateEta(double age)
-    {
-        if (remaining is not { } seconds || age >= 3 || Phase is not ("downloading" or "processing"))
+        if (job.Remaining is not { } seconds || age >= 3 || Phase is not ("downloading" or "processing"))
         {
             eta.IsVisible = false;
             return;
@@ -985,7 +1041,6 @@ internal sealed class JobRow
         };
         eta.IsVisible = true;
     }
-    public static bool Openable(string file) => new[] { ".mp4", ".mp3", ".wav", ".webm", ".m4a", ".flac", ".mkv", ".mov", ".png", ".jpg", ".jpeg", ".webp", ".pdf" }.Contains(Path.GetExtension(file), StringComparer.OrdinalIgnoreCase);
 }
 
 internal sealed class TransferBar : Control

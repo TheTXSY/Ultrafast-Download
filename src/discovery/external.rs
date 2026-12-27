@@ -42,11 +42,16 @@ impl PlayerScripts {
                         .any(|a| a.kind == super::AssetKind::Audio || a.companion_audio.is_some()))
     }
 
+    pub fn limit(&mut self, remaining: usize) -> usize {
+        self.urls.truncate(remaining);
+        self.urls.len()
+    }
+
     pub fn collect(&mut self, doc: &Document, base: &Url) {
         self.video = doc
-            .select("video,[data-video-id],meta[property='og:video']")
+            .select("video,video-js,amp-video,mux-player,media-player,[data-video-id],meta[property='og:video']")
             .exists();
-        self.audio = doc.select("audio,[data-audio-id]").exists();
+        self.audio = doc.select("audio,amp-audio,[data-audio-id]").exists();
         self.base = base.clone();
         let mut choices = Vec::new();
         for node in doc.select("script[src]").nodes().iter().take(96) {

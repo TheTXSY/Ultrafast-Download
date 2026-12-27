@@ -5,6 +5,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import re
+import time
 from subprocess import run
 from tempfile import TemporaryDirectory
 from threading import Thread
@@ -72,9 +73,57 @@ def cases():
     yield '<script type="application/ld+json">{"@type":"VideoObject","contentUrl":"/login?code=test&state=x"}</script>', set()
 
 
+    PAGES["/embed/lesson"] = '<base href="/course/"><video></video><script src="/setup.js"></script>'
+    PAGES["/embed/gate"] = '<iframe src="/embed/lesson"></iframe>'
+    PAGES["/embed/with-audio"] = '<audio src="/intro.wav"></audio><video></video><script src="/setup.js"></script>'
+    yield '<iframe src="/embed/lesson"></iframe>', {("/course/film.mp4","video")}
+    yield '<iframe src="/embed/gate"></iframe>', {("/course/film.mp4","video")}
+    yield '<iframe src="/embed/with-audio"></iframe>', {("/intro.wav","audio"),("/embed/film.mp4","video")}
+    yield '<iframe src="/embed/stream"></iframe>', {("/embed/stream","playlist")}
+    yield '<iframe src="/embed/audio"></iframe>', {("/embed/audio","audio")}
+    yield '<iframe src="/embed/document"></iframe>', set()
+    yield '<iframe data-src="/lesson.mpd"></iframe>', {("/lesson.mpd","playlist")}
+    yield '<iframe src="/video/no-fetch.mp4"></iframe>', {("/video/no-fetch.mp4","video")}
+    yield '<video data-setup="{}" data-sources=\'[{"src":"/film.mp4"}]\'></video>', {("/film.mp4","video")}
+    yield '<audio data-setup="not-json" data-player-config=\'{"audioFileUrl":"/tracks/final"}\'></audio>', {("/tracks/final","audio")}
+    yield '<video-js data-src="/film/2" poster="/poster.webp"></video-js>', {("/film/2","video"),("/poster.webp","image")}
+    yield '<amp-audio data-src="/track/3"></amp-audio>', {("/track/3","audio")}
+    yield '<link rel="preload" as="image" imagesrcset="/small.jpg 400w, /large.jpg 1200w">', {("/small.jpg","image"),("/large.jpg","image")}
+    yield '<picture><source data-src="/original.avif"></picture>', {("/original.avif","image")}
+    yield '<script src="/setup.js"></script><a download href="/page/film.mp4">Film</a>', {("/page/film.mp4","video")}
+
+    yield '<a download href="/stream/same">Film</a><video></video><script src="/player-type.js"></script>', {("/stream/same","video")}
+    for number in range(3):
+        PAGES[f"/embed/budget-{number}"] = f'<video></video><script src="/video-{number}.js"></script>'
+    yield "".join(f'<iframe src="/embed/budget-{i}"></iframe>' for i in range(3)), {
+        ("/video-0.mp4","video"),("/video-1.mp4","video")}
+    yield """<video data-setup='{"drm":true}' data-sources='[{"src":"/skip.mp4"}]'></video>""", set()
+    yield """<video data-setup='{"mp4Url":"/skip"}' data-player-config='{"isPrivate":true}'></video>""", set()
+
+    # Cross product of distinct element types, attribute syntax and URL layouts.
+    for tag in ("video","video-js","amp-video","mux-player","media-player","audio","amp-audio"):
+        kind = "audio" if tag.endswith("audio") else "video"
+        for attr in ("data-original","data-lazy-src","data-src"):
+            for form in ("direct","child","relative","poster"):
+                url = f"/stream/{tag}/{attr}/{form}"
+                ref = ".." + url if form == "relative" else url
+                html = (f'<{tag}><source {attr}="{ref}"></{tag}>' if form == "child"
+                        else f'<{tag} {attr}="{ref}"></{tag}>')
+                expected = {(url,kind)}
+                if form == "poster":
+                    if kind == "audio":
+                        html = html.replace("></",'><track data-src="/words.vtt"></')
+                        expected.add(("/words.vtt","file"))
+                    else:
+                        html = html.replace("></",' data-poster="/art.webp"></')
+                        expected.add(("/art.webp","image"))
+                yield html, expected
+
+REQUESTS = []
 class Server(BaseHTTPRequestHandler):
     def do_GET(self):
         path = urlsplit(self.path).path
+        REQUESTS.append(path)
         start, end, status = 0, len(DATA)-1, 200
         if path == "/download.bin":
             content, kind = DATA, "application/octet-stream"
@@ -83,6 +132,19 @@ class Server(BaseHTTPRequestHandler):
                 content = DATA[start:end+1]
         elif path == "/player.js":
             content, kind = b"player.src('/lesson.mp4');", "application/javascript"
+        elif path == "/player-type.js":
+            content, kind = b"videojs('film').src({src:'/stream/same',type:'video/mp4'});", "application/javascript"
+        elif re.fullmatch(r"/video-[012]\.js",path):
+            content, kind = f"player.src('{path[:-3]}.mp4');".encode(), "application/javascript"
+        elif path == "/setup.js":
+            content, kind = b"player.src('film.mp4');", "application/javascript"
+        elif path in ("/embed/audio", "/embed/stream", "/embed/document"):
+            content = b"fixture"
+            kind = {"/embed/audio":"audio/ogg","/embed/stream":"application/vnd.apple.mpegurl",
+                    "/embed/document":"application/pdf"}[path]
+        elif path == "/shared":
+            time.sleep(.5)
+            content, kind = b'<video src="/common.mp4?sig=test"></video>', "text/html"
         elif path in PAGES:
             content, kind = PAGES[path].encode(), "text/html"
         else:
@@ -128,6 +190,18 @@ def check(cli, root, origin):
         proc.call("collection-check",url="https://example.org/file?token=fixture",reject=True)
         for name in IDS[1:]:
             proc.call(action="install",plugin=name,revision=int(rev))
+        # All callers start before the fixture returns. Refreshes and ordinary
+        # reads have different identities. No caller should populate a signed cache.
+        requests = [dict(id=i,op="inspect",url=origin+"/shared",local=True,fresh=i>8) for i in range(1,17)]
+        proc.proc.stdin.write("".join(json.dumps(r)+"\n" for r in requests))
+        proc.proc.stdin.flush()
+        answers = [json.loads(proc.proc.stdout.readline()) for _ in requests]
+        assert {a["id"] for a in answers} == set(range(1,17))
+        assert all(a["value"]["page"]["assets"][0]["url"].endswith("/common.mp4?sig=test") for a in answers)
+        assert REQUESTS.count("/shared")==2, REQUESTS.count("/shared")
+        proc.call("inspect",url=origin+"/shared",local=True)
+        assert REQUESTS.count("/shared")==3
+        print("PASS 16 same-page reads, 2 fetches (normal + fresh), no retained signed result")
         failed = []
         matrix = list(cases())
         assert len(matrix) >= 100
@@ -139,6 +213,9 @@ def check(cli, root, origin):
             if got != expected or len(got) != len(page["assets"]):
                 failed.append((i,body[:100],got,expected))
         assert not failed, (len(failed),failed[:8])
+        assert sorted(p for p in REQUESTS if p.startswith("/video-") and p.endswith(".js")) == [
+            "/video-0.js", "/video-1.js"], "Exceeded or misplaced the per-tree script budget"
+        assert "/video/no-fetch.mp4" not in REQUESTS, "Discovery probed an already declared media file"
         PAGES["/paired"] = '<video src="/main.mp4"></video><iframe src="/embed/1"></iframe><iframe src="/embed/5"></iframe>'
         PAGES["/embed/5"] = '<video data-stream-mp4="/other.mp4"><track src="/other.vtt"></video>'
         paired = proc.call("inspect",url=origin+"/paired",local=True)["page"]["assets"]
