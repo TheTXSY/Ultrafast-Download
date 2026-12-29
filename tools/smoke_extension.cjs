@@ -194,7 +194,7 @@ async function visualSelection(id) {
   }
   const evaluate = async expression => {
     const {result, exceptionDetails} = await call("Runtime.evaluate", {expression, returnByValue:true}, sessionId);
-    if (exceptionDetails) throw new Error("Fixture setup: " + exceptionDetails.text);
+    if (exceptionDetails) throw new Error("Fixture setup: " + (exceptionDetails.exception?.description || exceptionDetails.text));
     return result.value;
   };
   await mouse("mouseMoved", 410, 225, 0);
@@ -235,6 +235,45 @@ async function visualSelection(id) {
     throw new Error("An opaque embed lost its outline or produced a guessed file.");
   await click("clear");
   await evaluate('document.getElementById("opaque").remove()');
+  // A large region includes the original photo, skips its decoration, and
+  // offers the visible preview and icon in manual mode.
+  await evaluate(`(() => {
+    const box = document.createElement("div");
+    box.id = "flow";
+    box.style.cssText = "position:fixed;left:541px;top:167px;display:flex";
+    for (const [src,w,h] of [["/art.svg",134,72],["/dot.svg",14,14]]) {
+      const img = document.createElement("img");
+      img.src = src;
+      img.style.cssText = "width:"+w+"px;height:"+h+"px";
+      if (w > 100) img.dataset.original = "/full.svg";
+      box.append(img);
+    }
+    document.body.append(box);
+  })()`);
+  await drag(537, 154, 712, 264);
+  if ((await node("marks")).childNodeCount !== 1) throw new Error("Smart selection included decorations.");
+  await click("clear");
+  await click("smart");
+  await drag(537, 154, 712, 264);
+  if ((await node("marks")).childNodeCount !== 2) throw new Error("Manual selection did not recover a small image.");
+  await click("clear");
+  await click("smart");
+  await evaluate(`(() => {
+    const video = document.createElement("video");
+    video.preload = "none"; video.width = 138; video.height = 80;
+    for (const name of ["sd","hd"]) {
+      const src = document.createElement("source");
+      src.src = "/" + name + ".mp4";
+      src.setAttribute("label", name);
+      video.append(src);
+    }
+    document.getElementById("flow").replaceChildren(video);
+  })()`);
+  await drag(555, 176, 656, 223);
+  if (!await visible("quality") || (await node("quality")).childNodeCount !== 2)
+    throw new Error("The boxed player did not expose its two qualities.");
+  await click("clear");
+  await evaluate('document.getElementById("flow").remove()');
   await drag(22, 54, 322, 338);
   const pressed = async name => (await node(name))?.attributes?.join(" ").includes("aria-pressed true");
   if (!await pressed("original")) throw new Error("The video did not reveal its format choices.");
@@ -250,4 +289,28 @@ async function visualSelection(id) {
     return !status;
   }, "the activeTab capture and local handoff");
   console.log("PASS packaged Chromium extension boxed rendered media and sent a clean viewport using activeTab");
+
+  // Run the shared picker in its embedded mode on this disposable page too.
+  const js = name => fs.readFileSync(path.join(extensionPath, name), "utf8");
+  await evaluate("globalThis.ufdEmbeddedPicker=true;\n" + js("page-assets.js") + "\n" + js("visual-selection.js") + "\nvoid 0");
+  await evaluate(`(() => {
+    const block = document.createElement("div");
+    block.style.cssText = "position:fixed;left:530px;top:145px;width:193px;z-index:100;background:white;color:black;font:14px/18px sans-serif";
+    for (const [tag, value, css] of [["div","Flow test 你好",""],["form","private field",""],
+        ["div","hidden words","opacity:0"],["div","covered",""],["div","outside","margin-top:55px"]]) {
+      const part = document.createElement(tag);
+      part.textContent = value;
+      part.style.cssText = css;
+      block.append(part);
+    }
+    const cover = document.createElement("span");
+    cover.style.cssText = "position:absolute;top:54px;left:0;width:100%;height:18px;background:gray";
+    block.append(cover);
+    document.body.append(block);
+  })()`);
+  await click("select");
+  await drag(525, 139, 724, 248);
+  const text = await evaluate("globalThis.ufdLivePicker.selectionText()");
+  if (text !== "Flow test 你好") throw new Error("Unexpected boxed text: " + JSON.stringify(text));
+  console.log("PASS boxed passage excludes form, hidden, covered and out-of-box text");
 }

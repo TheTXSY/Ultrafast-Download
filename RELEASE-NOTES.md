@@ -1,4 +1,13 @@
-# UFD 0.7.3 · Beyond Links
+# UFD 0.8.0 · Flow
+
+- Open In Focus during supported, original MP4-family range downloads. Seeking prioritizes missing blocks in the active job. Preview uses a checked media window. The original file still goes through final verification and inspection.
+- Prefer declared original photos, reduce decorative hits in mixed selections and choose among available player sources. Switch back to All for small items.
+- Export a passage from the Windows embedded picker to TXT or a text-only PDF, or save an offline copy of the public page.
+- Browse compatible ZIP directories by range and fetch one supported member. UFD rejects a changed archive and checks the extracted file before delivery.
+- Save named local basket snapshots and merge them later. Use the optional dark palette and draggable mini window to follow downloads.
+- Fix an extra preview frame at fractional seek positions and keep preview available for eligible tasks resumed from disk.
+
+## UFD 0.7.3 · Beyond Links
 
 - Scroll through long lists and thumbnail grids without loading every card. Selections stay with their files as you scroll, resize or change views.
 - Use **Ctrl+F** or **⌘F** to search assets and tasks. Press **Esc** to clear the search. Use **Back to top** in long asset lists.

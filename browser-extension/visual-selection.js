@@ -29,6 +29,9 @@
         white-space:nowrap; font:12px/1.5 system-ui,sans-serif; font-variant-numeric:tabular-nums; }
       #area { border:2px dashed #e0fffb; background:#bde9e412; box-shadow:0 0 0 1px #163a3ac4,inset 0 0 0 1px #163a3a88; }
       #hover { border-color:#d0f9ee; background:#bef9ec18; }
+      #hover[data-label]::after {content:attr(data-label); position:absolute; left:5px; top:5px;
+        border-radius:12px; padding:4px 10px; color:#e8fff7; background:#173e3ddd; font:600 12px/16px system-ui;}
+      #quality { max-width:140px; padding:6px 8px; background:#e2efea; color:#1a504b; border:0; border-radius:13px; font:inherit; }
       #pending { border:2px solid #c6e6ff; background:#94ccff18; box-shadow:0 0 0 1px #183e55c4,inset 0 0 0 1px #183e5588; }
       #pending::after { content:"…"; position:absolute; top:5px; right:5px; padding:0 6px 4px;
         background:#234b61; color:#effaff; font:bold 14px/15px system-ui; border-radius:11px; }
@@ -106,9 +109,12 @@
   button(media, "original", tr("fullVideo", "完整视频"), {"aria-pressed":"true"});
   button(media, "original-audio", tr("originalAudio", "原声"), {"aria-pressed":"false"});
   button(media, "clip", tr("videoClip", "截取片段"), {"aria-pressed":"false", title:tr("clipInUfd", "在 UFD 中选择片段起止时间")});
+  const quality = make("select","quality",media,{"aria-label":tr("flowQuality","画质"),hidden:""});
   const modes = make("div", "switch", dock);
   button(modes, "browse", tr("browse", "浏览"), {"aria-pressed":"false"});
   button(modes, "select", tr("selectArea", "框选"), {"aria-pressed":"true"});
+  const smartButton = button(dock,"smart",tr("flowSmart","智能框选"),{"aria-pressed":"true"});
+  let smart = true;
   const status = make("span", "status", dock, {role:"status"}, tr("dragBox", "在页面拖出选框"));
   button(dock, "clear", tr("clear", "清空"));
   if (!embedded) {
@@ -204,7 +210,17 @@
     }, undefined, (owner,item) => {
       if (!sidecars.has(owner)) sidecars.set(owner, []);
       sidecars.get(owner).push(item);
-    });
+    }, smart);
+    // Keep the outline pinned to the chosen rendition on scroll or resize.
+    for (const r of priority.concat(others)) {
+      if (!isPlayer(r) || selected.has(r.url)) continue;
+      const picked = sidecars.get(r.element)?.find(a => ["video","playlist"].includes(a.kind) && selected.has(a.url));
+      if (picked) {
+        sidecars.get(r.element).push(r.asset);
+        r.asset = picked;
+        r.url = picked.url;
+      }
+    }
     const regions = priority.concat(others).slice(0, regionLimit);
     const assets = new Map(regions.map(r => [r.url, r.asset]));
     page.assets = [...assets.values()];
@@ -305,7 +321,7 @@
     const selector = "[data-gallery], .gallery, [role=list], [class*=gallery i], [class*=album i]";
     const group = pictures && hit.element.closest(selector);
     const candidates = group ? scan.regions.filter(r => r.asset.kind === "image" &&
-        r.element.closest(selector) === group).map(r => r.asset) : scan.sidecars.get(hit.element) || [];
+        r.element.closest(selector) === group).map(r => r.asset) : (scan.sidecars.get(hit.element) || []).filter(a => !["video","playlist"].includes(a.kind));
     const unique = new Map(candidates.filter(a => !selected.has(a.url)).map(a => [a.url,a]));
     companions = [...unique.values()];
     if (!companions.length || companions.length + selected.size > limit) return;
@@ -327,6 +343,41 @@
     paint(picked);
     report();
   }, options);
+  let versions = [];
+  function showVersions(asset) {
+    const hit = scan?.regions.find(r => r.url === asset.url);
+    const others = (hit && scan.sidecars.get(hit.element)) || [];
+    versions = [...new Map([asset,...others].filter(a => ["video","playlist"].includes(a.kind))
+      .map(a => [a.url,a])).values()];
+    quality.hidden = versions.length < 2;
+    if (quality.hidden) return;
+    quality.replaceChildren(...versions.map((a,i) => {
+      const option = document.createElement("option");
+      option.textContent = a.context?.detail || new URL(a.url).pathname.split("/").pop() || String(i+1);
+      option.value = String(i);
+      return option;
+    }));
+  }
+  quality.addEventListener("change", event => {
+    if (!event.isTrusted || sending || browsing || !selected.has(mediaFocus)) return;
+    const next = versions[quality.selectedIndex];
+    if (!next || next.url === mediaFocus) return;
+    const format = formats.get(mediaFocus);
+    selected.delete(mediaFocus);
+    formats.delete(mediaFocus);
+    choose(next);
+    if (format) formats.set(next.url,format);
+    refresh();
+    report();
+  },options);
+  smartButton.addEventListener("click",event => {
+    if (!event.isTrusted || sending) return;
+    smart = !smart;
+    smartButton.setAttribute("aria-pressed",smart);
+    smartButton.textContent = smart ? tr("flowSmart","智能框选") : tr("flowAll","全部");
+    refresh();
+    report();
+  },options);
   function report(message, error = false) {
     groupPick.hidden = true;
     companions = [];
@@ -342,6 +393,7 @@
     const asset = !pending && selected.get(mediaFocus);
     get("media").hidden = !asset;
     if (asset) {
+      showVersions(asset);
       const title = asset.name || tr("selectedVideo", "选中视频");
       get("media-title").textContent = title;
       get("media-title").title = title;
@@ -387,7 +439,7 @@
     cancelDrag();
     browsing = browse;
     mount();
-    surface.hidden = browse;
+    surface.hidden = smartButton.hidden = browse;
     get("browse").setAttribute("aria-pressed", browse);
     get("select").setAttribute("aria-pressed", !browse);
     refresh();
@@ -416,7 +468,16 @@
       const hit = smallest(hits);
       return hit ? [hit] : [];
     }
-    return hits;
+    if (!smart) return hits;
+    const relevant = hits.filter(r => {
+      if (isPlayer(r) || r.asset?.kind === "file") return true;
+      if (r.asset?.kind === "image" && (Math.min(r.width,r.height) < 22 ||
+          r.element.closest?.('[aria-hidden="true"],[role="presentation"],[role="none"],button'))) return false;
+      const w = Math.min(r.x+r.width,box.x+box.width) - Math.max(r.x,box.x);
+      const h = Math.min(r.y+r.height,box.y+box.height) - Math.max(r.y,box.y);
+      return w*h >= .25 * Math.min(r.width*r.height,box.width*box.height);
+    });
+    return relevant.length ? relevant : hits;
   }
   const capture = {...options, capture:true};
   // The closed shadow tree retargets both toolbar and surface events to host.
@@ -440,7 +501,13 @@
       const [hit] = scan && !event.buttons && onSurface(event)
         ? pick({x:event.clientX, y:event.clientY, width:0, height:0}, true) : [];
       hover.hidden = !hit || selected.has(hit.url) || hit.element === pending?.element;
-      if (!hover.hidden) place(hover, hit);
+      if (!hover.hidden) {
+        place(hover, hit);
+        const image = hit.asset?.kind === "image" && hit.element.localName === "img";
+        if (image && smart && hit.width > 92 && hit.height > 42 && hit.url !== hit.element.currentSrc)
+          hover.dataset.label = tr("flowOriginal","原图");
+        else delete hover.dataset.label;
+      }
       return;
     }
     if (drag.id !== event.pointerId) return;
@@ -452,7 +519,9 @@
       place(frame, {x:drag.x-4, y:drag.y-4, width:8, height:8});
       return;
     }
-    frame.dataset.size = Math.round(box.width) + " × " + Math.round(box.height);
+    const n = scan && new Set(pick(box,false).map(hit => hit.url).filter(Boolean)).size;
+    frame.dataset.size = Math.round(box.width) + " × " + Math.round(box.height) +
+      (n ? "   ·   " + n + " " + tr("flowCount","项") : "");
     place(frame, box);
     frame.hidden = false;
   }, capture);
@@ -610,6 +679,45 @@
     observe(true);
     globalThis.ufdLivePicker = {
       read,
+      // Explicit local export only. Never add article text to live(), read()
+      // or any other observer/extension message.
+      selectionText() {
+        if (!area || browsing || sending || !document.body) return "";
+        const rect = {x:area.x*innerWidth,y:area.y*innerHeight,width:area.width*innerWidth,height:area.height*innerHeight};
+        const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+        const range = new Range(), lines = [];
+        let length = 0, visited = 0, probes = 0, last;
+        for (let node; ++visited <= 12000 && (node = walk.nextNode());) {
+          const el = node.parentElement;
+          if (!el || el.isContentEditable || !node.length || el.closest(
+            "input,textarea,form,select,button,script,style,noscript,template,[hidden],[aria-hidden=true],[role=textbox]")) continue;
+          if (!overlaps(el.getBoundingClientRect(), rect) ||
+              el.checkVisibility && !el.checkVisibility({opacityProperty:true,visibilityProperty:true})) continue;
+          range.selectNodeContents(node);
+          if (![...range.getClientRects()].some(r => overlaps(r,rect))) continue;
+          const parent = el.closest("p,li,h1,h2,h3,h4,h5,h6,blockquote,div,pre,section,article,tr") || el;
+          let line = "";
+          for (const m of node.data.matchAll(/[a-zA-Z0-9_]+|\s+|./gu)) {
+            if (++probes > 28000) return "";
+            if (/^\s/u.test(m[0])) { if (line) line += " "; continue; }
+            range.setStart(node,m.index);
+            range.setEnd(node,m.index+m[0].length);
+            const box = range.getBoundingClientRect();
+            const x = box.x+box.width/2, y = box.y+box.height/2;
+            if (box.width <= 0 || box.height <= 0 || !contains(rect,x,y)) continue;
+            // Ignore our own overlay and skip text behind another page element.
+            const hit = document.elementsFromPoint(x,y).find(item => item !== host);
+            if (hit === el) line += m[0];
+          }
+          if (!line.trim()) continue;
+          length += line.length+1;
+          if (length > 24000) return "";
+          if (last === parent) lines[lines.length-1] += " " + line.trim();
+          else lines.push(line.trim());
+          last = parent;
+        }
+        return lines.join("\n");
+      },
       signal, observe,
       live(additional = []) {
         for (const node of recent) if (!node.isConnected) recent.delete(node);

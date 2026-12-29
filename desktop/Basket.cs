@@ -25,7 +25,7 @@ public partial class MainWindow
         public TimeCut[] Cuts = [];
         public Selection? Excerpt;
         public string PartName = "";
-        public string? SourceJob;
+        public string? SourceJob, LiveTask;
         public bool Selected = true;
         public string? Failure;
         public MaterialSet Copy()
@@ -166,7 +166,7 @@ public partial class MainWindow
         }
         Count();
         var intro = Stack(5, AdaptivePair(heading, back, 370),
-            Text(T("跨网页收集，退出 UFD 后清空。移除素材不会删除文件。"), 13, Muted));
+            Text(T("退出前可保存到工作空间。移除素材不会删除文件。"), 13, Muted), WorkspaceTools());
         if (basket.Any(item => item.Failure != null))
             intro.Children.Add(Button(T("仅重试失败项"), () => Do(() => SubmitBasket(true)), "task"));
         if (basket.Any(item => item.Format == "audio" || item.Cuts.Length > 0) && !Capability("processing"))
@@ -267,6 +267,7 @@ public partial class MainWindow
         finally
         {
             savingBasket = false;
+            if (viewingBasket) QueueFlight(SelectionTray, done);
             if (page == 1 && viewingBasket && editor == null) ShowBasket(true);
             RefreshBasketControls();
         }

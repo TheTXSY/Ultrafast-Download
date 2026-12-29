@@ -14,7 +14,7 @@ internal sealed class FocusCrop : Control
 {
     [Flags]
     private enum Drag { None = 0, Left = 1, Top = 2, Right = 4, Bottom = 8, Draw = 16, Move = 32, Pan = 64 }
-    private static readonly IBrush Bed = Brush.Parse("#EDF3F0"), Dim = Brush.Parse("#8A112B2D");
+    private static readonly IBrush Bed = Palette.Brush("#EDF3F0"), Dim = Brush.Parse("#8A112B2D");
     private static readonly Pen Paper = new(Brushes.White, 1.2), Rim = new(Teal, 2.5),
         Handle = new(Brushes.White, 3.4, lineCap: PenLineCap.Round),
         Shadow = new(Brush.Parse("#A01B4540"), 5.6, lineCap: PenLineCap.Round),

@@ -1,5 +1,5 @@
 // Chrome runs this function in the active tab's isolated world.
-function collectPageAssets(visual, nativeMedia, target, prioritize, attach) {
+function collectPageAssets(visual, nativeMedia, target, prioritize, attach, original = true) {
   const assets = new Map();
   // Keep the picker and Rust discovery suffixes in sync (checked in formats.rs).
   const kinds = {
@@ -60,7 +60,8 @@ function collectPageAssets(visual, nativeMedia, target, prioritize, attach) {
     if (/^(?:font\/|model\/|application\/(?:pdf|zip|gzip|x-tar|x-7z-compressed|msword|x-subrip|ttml\+xml|epub\+zip|vnd\.(?:ms-|openxmlformats-|oasis\.opendocument|apache\.parquet))|text\/(?:csv|vtt|markdown|tab-separated-values|calendar))/.test(mime)) return "file";
   }
   function add(raw, hint, name, element, mark = true) {
-    const sidecar = visual && !mark && attach && (element?.localName === "track" ||
+    const variant = element?.localName === "source" && ["video", "playlist"].includes(hint);
+    const sidecar = visual && !mark && attach && (variant || element?.localName === "track" ||
       (element?.localName === "video" && hint === "image"));
     if (visual && (!element || !mark && !sidecar)) return false;
     const url = address(raw, element?.baseURI || document.baseURI);
@@ -230,7 +231,7 @@ function collectPageAssets(visual, nativeMedia, target, prioritize, attach) {
         const raw = source.getAttribute(attr);
         if (!raw) continue;
         // In visual mode a <source> has no geometry. Attach it to its rendered player.
-        const added = add(raw, mimeKind(source.type) ?? kind, name, visual ? element : source, !readable);
+        const added = add(raw, mimeKind(source.type) ?? kind, name, visual && !readable ? element : source, !readable);
         readable ||= added;
       }
     }
@@ -333,6 +334,28 @@ function collectPageAssets(visual, nativeMedia, target, prioritize, attach) {
   }
   for (const image of elements("img,input[type=image]", 1000)) {
     const name = image.alt || undefined;
+    // Prefer the publisher's original or a larger candidate from this
+    // exact image. Never guess a URL by stripping resize/signature fields.
+    if (visual && original) {
+      const linked = address(image.closest("a[href]")?.getAttribute("href"), image.baseURI);
+      const candidates = [linked && kinds.image.test(linked.pathname) ? linked.href : null,
+        ...["data-original-src","data-zoom-image","data-full-src","data-hires","data-large","data-original"]
+          .map(key => image.getAttribute(key))];
+      let best = 0, largest;
+      for (const key of ["srcset","data-srcset","data-lazy-srcset"]) {
+        const set = image.getAttribute(key) || "";
+        if (set.length > 8192 || /data:/i.test(set)) continue;
+        for (const m of set.matchAll(/(?:^|,)\s*([^\s,]+)\s+(\d+(?:\.\d+)?)([wx])\s*(?=,|$)/g)) {
+          const score = Number(m[2]) * (m[3] === "w" ? 1 : Math.max(1,image.width));
+          if (score > best && Number.isFinite(score)) { largest = m[1]; best = score; }
+        }
+      }
+      candidates.push(largest);
+      const preferred = candidates.map(raw => address(raw, image.baseURI)).find(url =>
+        url && !kinds.file.test(url.pathname) && !kinds.video.test(url.pathname) &&
+        !kinds.audio.test(url.pathname) && !kinds.playlist.test(url.pathname));
+      if (preferred && add(preferred.href, "image", name, image)) continue;
+    }
     let readable = add(image.currentSrc, "image", name, image);
     for (const key of ["src","data-src","data-original","data-original-src","data-lazy-src",
       "data-zoom-image","data-full-src","data-large","data-hires","data-actualsrc","data-lazy"]) {

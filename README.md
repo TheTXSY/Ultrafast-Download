@@ -44,7 +44,15 @@ The integrated live webpage requires Microsoft Edge WebView2 on Windows. On macO
 
 The picker can only offer assets the page makes accessible. Use **Show on page** in a result’s menu to find it again.
 
-## Beyond Links in UFD 0.7.3
+## Flow in UFD 0.8.0
+
+- **Watch a scene while the file downloads.** Use Preview on a supported MP4 download and drag the In Focus timeline. UFD prioritizes the part you want and keeps it for the full download. Preview needs the optional media tools.
+- **Pick the right asset.** Draw a box with Smart selection on. Switch to All to include tiny icons. On Windows, use Export in the embedded page to save boxed text as TXT or a text-only PDF.
+- **Need one file inside a ZIP?** In Assets, choose **Browse remote ZIP**. If the server and archive support it, search the directory and download just that file.
+- **Continue tomorrow.** Save selected basket items in **Workspace**. Use public, permanent HTTPS links. Snapshots are plain local files, and links containing query parameters are skipped.
+- **Keep an eye on the queue.** Open **Batch actions → Mini window**. Turn on **Ink teal dark mode** in Settings.
+
+## More ways to use UFD
 
 **Looking for one file?** Press **Ctrl+F** (**⌘F** on Mac) in Downloads to search the queue by file name. In Assets, use the same shortcut to find a name, format or source. Press **Esc** to clear your search.
 

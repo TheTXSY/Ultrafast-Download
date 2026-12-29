@@ -136,11 +136,18 @@ impl Session {
         if op == "focus-open" {
             let asset: Asset = arg(p, "asset")?;
             let start = from()?;
-            let media = Arc::new(
+            let media = Arc::new(if let Some(id) = p["liveTask"].as_str() {
+                ensure!(
+                    asset.companion_audio.is_none()
+                        && !self.engine.store().desktop_job_hidden(id)?,
+                    "任务不可用"
+                );
+                self.engine.live_preview(id, start, cancel).await?
+            } else {
                 self.engine
                     .focus_preview(&asset, page.as_ref(), private, start, cancel)
-                    .await?,
-            );
+                    .await?
+            });
             let mut secondary = None;
             let mut warning = None;
             if let Some(url) = asset.companion_audio {

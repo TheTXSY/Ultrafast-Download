@@ -101,6 +101,7 @@ public partial class MainWindow
             Do(Go);
         };
         var list = BusyButton(T("素材列表"), T("正在收集…"), () => ReadLiveMaterials(web), "primary");
+        var exports = PageExports(web);
         var save = BusyButton(T("保存框内画面"), T("正在保存…"), () => SaveLiveCrop(web), "surface");
         var close = Button(T("关闭网页"), CloseLivePage, "flat");
         SetGlyph(close, "close", T("关闭网页"));
@@ -122,7 +123,7 @@ public partial class MainWindow
                 SetGlyph(refresh, web.Busy ? "close" : "refresh", web.Busy ? T("停止载入") : T("刷新"));
             }
             list.IsEnabled = web.PickerReady && !web.SigningIn;
-            save.IsEnabled = web.PickerReady;
+            save.IsEnabled = exports.IsEnabled = web.PickerReady && !web.SigningIn;
             if (message != null)
                 status.Text = message;
         }
@@ -133,8 +134,8 @@ public partial class MainWindow
         var bar = Columns("Auto,*,Auto,Auto,Auto", Row(1, back, forward, refresh), address, copy, go, close);
         bar.ColumnSpacing = 7;
         var note = new ScrollViewer { Content = status, MaxHeight = 50, VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center };
-        var commands = AdaptivePair(note, Actions(save, list), Language == DefaultLanguage ? 580 : 740);
-        var frame = new Border { Background = Avalonia.Media.Brush.Parse("#EAF1F0"), BorderBrush = Edge,
+        var commands = AdaptivePair(note, Actions(exports, save, list), Language == DefaultLanguage ? 665 : 815);
+        var frame = new Border { Background = Palette.Brush("#EAF1F0"), BorderBrush = Edge,
             BorderThickness = new Thickness(1), Child = web };
         var workspace = WebWorkspace(web, profiles, frame, out var ribbon);
         var content = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,*,Auto"), RowSpacing = 6 };

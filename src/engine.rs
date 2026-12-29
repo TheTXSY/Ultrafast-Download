@@ -69,6 +69,10 @@ impl Engine {
         self
     }
 
+    pub(crate) fn zip_transfer(&self) -> &Transfer {
+        &self.transfer
+    }
+
     pub fn store(&self) -> &Store {
         &self.store
     }

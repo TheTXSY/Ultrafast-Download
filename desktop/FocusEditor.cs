@@ -122,7 +122,11 @@ public partial class MainWindow
             };
             Tray = Card(tray, 9);
 
-            var back = Glyph(T("关闭裁剪"), "back", () => host.ShowBasket(previous != null));
+            var back = Glyph(T("关闭裁剪"), "back", () =>
+            {
+                if (item.LiveTask != null) host.Navigate(0);
+                else host.ShowBasket(previous != null);
+            });
             var name = Text(item.Title, 14, Muted);
             name.TextTrimming = TextTrimming.CharacterEllipsis;
             name.MaxLines = 1;
@@ -177,7 +181,7 @@ public partial class MainWindow
             monitor = new Border
             {
                 CornerRadius = new CornerRadius(13), ClipToBounds = true,
-                Background = Brush.Parse("#EAF1ED"), BoxShadow = BoxShadows.Parse("inset 0 2 6 0 #18223937"),
+                Background = Palette.Brush("#EAF1ED"), BoxShadow = BoxShadows.Parse("inset 0 2 6 0 #18223937"),
                 Child = new Grid { Children = { frame, slate } }, Height = 244
             };
 
@@ -441,13 +445,16 @@ public partial class MainWindow
                 host.chosen.Remove(index);
                 host.visualFormats.Remove(index);
             }
-            host.ShowBasket(toBasket || previous != null);
+            if (!toBasket && item.LiveTask != null) host.Navigate(0);
+            else host.ShowBasket(toBasket || previous != null);
         }
 
         private void Store()
         {
             if (!Prepare()) return;
-            if (!host.StoreMaterial(item, previous)) { Status(T("素材已在篮中，或素材篮已满。")); return; }
+            var saved = item.Copy();
+            saved.LiveTask = null;
+            if (!host.StoreMaterial(saved, previous)) { Status(T("素材已在篮中，或素材篮已满。")); return; }
             Finish(true);
         }
 

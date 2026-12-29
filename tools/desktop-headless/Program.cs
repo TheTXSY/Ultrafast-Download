@@ -57,7 +57,9 @@ public sealed partial class SmokeApp : App
                     await CheckPolicyDecline(window, data);
                     return;
                 }
-                if (args.Contains("--footprint"))
+                if (args.Contains("--flow"))
+                    await CheckFlow(desktop,(MainWindow)window,data,fixture);
+                else if (args.Contains("--footprint"))
                     await Footprint(window,fixture);
                 else if (args.Contains("--review"))
                     await CheckReview(window,fixture,data);
@@ -356,6 +358,12 @@ public sealed partial class SmokeApp : App
         await Find<Button>("保存片段");
         await Until(() => File.Exists(Path.Combine(data, "Downloads", "outside.pdf")) ? new object() : null,
             "an ordinary file queued alongside a clip");
+        // Parallel downloads finish independently. Closing the whole desktop as
+        // soon as outside.pdf arrives can cancel the nested file mid-scan.
+        await Until(() => Directory.EnumerateFiles(Path.Combine(data, "Downloads"))
+            .Any(f => new FileInfo(f).Length == "A file selected inside the nested document.\n"u8.Length &&
+                File.ReadAllText(f) == "A file selected inside the nested document.\n") ? window : null,
+            "delivery of the nested file alongside the clip", 25);
         Console.WriteLine("PASS browser and desktop boxes, native format fallback, deduplication, crop export and preserved media choices.");
     }
 

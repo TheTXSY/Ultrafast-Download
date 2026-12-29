@@ -31,11 +31,13 @@ use url::Url;
 mod encoded;
 mod focus;
 mod history;
+mod live;
 mod origin;
 mod ranges;
 #[cfg(test)]
 mod tests;
 mod tuning;
+mod zip;
 pub(crate) use tuning::LaneTuning;
 
 const DEFAULT_LIMIT: u64 = 4 * 1024 * 1024 * 1024 * 1024;
@@ -123,6 +125,8 @@ pub(crate) struct Transfer {
     slots: Arc<Semaphore>,
     warm_starts: Arc<Mutex<tuning::WarmStarts>>,
     origins: origin::Origins,
+    streams: live::Streams,
+    pub(crate) live_task: Option<(String, crate::ScanPolicy)>,
     pub(crate) history: Option<crate::Store>,
     pub(crate) insights: Option<Arc<Mutex<Option<crate::TransferInsights>>>>,
 }
@@ -134,6 +138,8 @@ impl Transfer {
             slots: Arc::new(Semaphore::new(ULTRA_RANGE_LIMIT)),
             warm_starts: Arc::default(),
             origins: origin::Origins::default(),
+            streams: Default::default(),
+            live_task: None,
             insights: None,
             history: None,
         }
@@ -151,6 +157,8 @@ impl Transfer {
             slots: self.slots.clone(),
             warm_starts: self.warm_starts.clone(),
             origins: self.origins.clone(),
+            streams: self.streams.clone(),
+            live_task: self.live_task.clone(),
             insights: self.insights.clone(),
             history: self.history.clone(),
         }

@@ -340,6 +340,9 @@ impl Session {
                     if let Some(v) = p.get("route_history") {
                         s.route_history = serde_json::from_value(v.clone())?;
                     }
+                    if p.get("dark_theme").is_some() {
+                        s.dark_theme = flag(p, "dark_theme");
+                    }
                     if p.get("reduced_motion").is_some() {
                         s.reduced_motion = flag(p, "reduced_motion");
                     }
@@ -498,6 +501,14 @@ impl Session {
                 }
                 Ok(json!(bridge.as_ref().map(|b| &b.token)))
             }
+            "zip-list" => {
+                let asset: Asset = arg(p, "asset")?;
+                tokio::time::timeout(
+                    Duration::from_secs(25),
+                    self.engine.zip_list(&asset, private, &self.shutdown),
+                )
+                .await?
+            }
             "download" => {
                 let asset: Asset = arg(p, "asset")?;
                 ensure!(
@@ -560,7 +571,16 @@ impl Session {
                     }
                     (_, action) => (asset.url, action, asset.sha256),
                 };
-                let mut dest = destination_for(store, &source, &asset.title, &action)?;
+                let member = p["zipMember"].as_str();
+                let mut dest = if member.is_some() {
+                    ensure!(
+                        asset.title == safe_filename(&asset.title) && !asset.title.is_empty(),
+                        "文件名含有无效字符或过长"
+                    );
+                    store.output_directory()?.join(&asset.title)
+                } else {
+                    destination_for(store, &source, &asset.title, &action)?
+                };
                 if manifest && action == MediaAction::Original {
                     dest.set_extension("mp4");
                 }
@@ -601,6 +621,7 @@ impl Session {
                 if matches!(req.source.scheme(), "http" | "https") {
                     req.referring_page = referring_page(p)?.filter(|page| *page != req.source);
                 }
+                req.zip_member = member.map(str::to_owned);
                 req.manifest = manifest;
                 req.media = action;
                 req.performance = settings.performance;
@@ -742,6 +763,31 @@ impl Session {
                     AssetSample::Picture(data) => Ok(json!({"image":STANDARD.encode(data)})),
                     AssetSample::Text(..) => bail!("image required"),
                 }
+            }
+            "live-source" => {
+                let id: String = arg(p, "task")?;
+                let request = {
+                    let jobs = self.jobs.lock().unwrap();
+                    let entry = jobs.get(&id).context("找不到任务")?;
+                    ensure!(
+                        entry.token.is_some(),
+                        "实时预览已结束，请在任务列表重新打开。"
+                    );
+                    entry.request.clone()
+                };
+                // Tasks restored after a restart resume from the persisted request.
+                let req = match request {
+                    Some(req) => req,
+                    None => store.job(&id)?.request.context("找不到任务")?,
+                };
+                ensure!(
+                    req.media == MediaAction::Original
+                        && req.zip_member.is_none()
+                        && req.expected_sha256.is_none()
+                        && matches!(req.source.scheme(), "http" | "https"),
+                    "实时预览已结束，请在任务列表重新打开。"
+                );
+                Ok(json!({"url":req.source, "page":req.referring_page}))
             }
             "preview-job" => {
                 let id: String = arg(p, "task")?;

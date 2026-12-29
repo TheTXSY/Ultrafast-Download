@@ -5,12 +5,12 @@ use crate::{FocusFormat, media::Window, native_mp4};
 use std::ops::Range;
 const MAX_INDEX: u64 = 12 * 1024 * 1024;
 static INDEX_SLOT: Semaphore = Semaphore::const_new(1);
-struct SourceView<'a> {
+pub(super) struct SourceView<'a> {
     http: &'a Http,
-    url: Url,
+    pub(super) url: Url,
     private: bool,
-    etag: String,
-    total: u64,
+    pub(super) etag: String,
+    pub(super) total: u64,
     cancel: &'a CancellationToken,
 }
 impl SourceView<'_> {
@@ -50,7 +50,7 @@ impl SourceView<'_> {
         .await
     }
 
-    async fn read(&self, range: Range<u64>) -> Result<Vec<u8>> {
+    pub(super) async fn read(&self, range: Range<u64>) -> Result<Vec<u8>> {
         let size = range.end - range.start;
         ensure!(size <= MAX_INDEX, "MP4 index exceeds its byte limit");
         let (response, _permit) = self.open(&range).await?;
@@ -64,7 +64,77 @@ impl SourceView<'_> {
     }
 }
 
+enum IndexedSource<'a> {
+    Remote(SourceView<'a>),
+    Live(super::live::Reader),
+}
+impl IndexedSource<'_> {
+    async fn read(&self, range: Range<u64>) -> Result<Vec<u8>> {
+        match self {
+            Self::Remote(view) => view.read(range).await,
+            Self::Live(reader) => reader.read(range).await,
+        }
+    }
+}
+
 impl Transfer {
+    pub(super) async fn indexed<'a>(
+        &'a self,
+        url: &Url,
+        private: bool,
+        cancel: &'a CancellationToken,
+    ) -> Result<Option<(SourceView<'a>, Vec<u8>)>> {
+        let (response, permit) = retry_read(cancel, || async {
+            let permit = self.http.admit(url, Traffic::Interactive).await?;
+            let response = send(
+                identity_request(self.http.client(url, private)?, url)
+                    .header(header::RANGE, "bytes=0-15"),
+            )
+            .await?;
+            permit.observe(&response);
+            if matches!(
+                response.status(),
+                StatusCode::BAD_REQUEST
+                    | StatusCode::RANGE_NOT_SATISFIABLE
+                    | StatusCode::METHOD_NOT_ALLOWED
+                    | StatusCode::NOT_IMPLEMENTED
+            ) {
+                return Ok((response, permit));
+            }
+            Ok((checked(response)?, permit))
+        })
+        .await?;
+        if response.status() != StatusCode::PARTIAL_CONTENT || !identity_encoded(response.headers())
+        {
+            return Ok(None);
+        }
+        let Some(ContentRange {
+            start: 0,
+            end: 15,
+            total: Some(total),
+        }) = ContentRange::read(&response)
+        else {
+            return Ok(None);
+        };
+        let Some(etag) = strong_etag(response.headers()) else {
+            return Ok(None);
+        };
+        if !(64 * 1024..=256 * 1024 * 1024 * 1024).contains(&total) {
+            return Ok(None);
+        }
+        let view = SourceView {
+            http: &self.http,
+            private,
+            url: response.url().clone(),
+            etag: etag.to_owned(),
+            total,
+            cancel,
+        };
+        let head = operation(cancel, crate::net::bounded_body(response, 16)).await??;
+        drop(permit);
+        Ok(Some((view, head)))
+    }
+
     pub(crate) async fn focus_range(
         &self,
         request: &DownloadRequest,
@@ -102,55 +172,62 @@ impl Transfer {
         } else {
             end
         };
-        let url = &request.source;
-        let (response, permit) = retry_read(cancel, || async {
-            let permit = self.http.admit(url, Traffic::Interactive).await?;
-            let response = send(
-                identity_request(self.http.client(url, request.allow_private)?, url)
-                    .header(header::RANGE, "bytes=0-15"),
-            )
-            .await?;
-            permit.observe(&response);
-            if matches!(
-                response.status(),
-                StatusCode::BAD_REQUEST
-                    | StatusCode::RANGE_NOT_SATISFIABLE
-                    | StatusCode::METHOD_NOT_ALLOWED
-                    | StatusCode::NOT_IMPLEMENTED
-            ) {
-                return Ok((response, permit));
-            }
-            Ok((checked(response)?, permit))
-        })
-        .await?;
-        if response.status() != StatusCode::PARTIAL_CONTENT || !identity_encoded(response.headers())
-        {
-            return Ok(None);
-        }
-        let Some(ContentRange {
-            start: 0,
-            end: 15,
-            total: Some(total),
-        }) = ContentRange::read(&response)
+        let Some((view, head)) = self
+            .indexed(&request.source, request.allow_private, cancel)
+            .await?
         else {
             return Ok(None);
         };
-        let Some(etag) = strong_etag(response.headers()) else {
-            return Ok(None);
+        self.build_window(
+            IndexedSource::Remote(view),
+            head,
+            path,
+            start..end,
+            request.max_bytes.unwrap_or(super::DEFAULT_LIMIT),
+            report,
+        )
+        .await
+    }
+
+    pub(crate) async fn live_window(
+        &self,
+        id: &str,
+        path: &Path,
+        start: f64,
+    ) -> Result<(Window, crate::ScanPolicy)> {
+        let reader = self
+            .streams
+            .reader(id)
+            .context("实时预览已结束，请在任务列表重新打开。")?;
+        let policy = reader.policy;
+        let head = reader.read(0..16).await?;
+        let window = self
+            .build_window(
+                IndexedSource::Live(reader),
+                head,
+                path,
+                start..(start + 30.0).min(86400.),
+                96 * 1024 * 1024,
+                &mut |_, _| {},
+            )
+            .await?
+            .context("暂不支持这个文件的实时预览，请在下载完成后打开。")?;
+        Ok((window, policy))
+    }
+    async fn build_window(
+        &self,
+        view: IndexedSource<'_>,
+        mut head: Vec<u8>,
+        path: &Path,
+        time: Range<f64>,
+        budget: u64,
+        report: &mut (dyn FnMut(u64, Option<u64>) + Send),
+    ) -> Result<Option<Window>> {
+        let total = match &view {
+            IndexedSource::Remote(v) => v.total,
+            IndexedSource::Live(v) => v.total,
         };
-        if !(64 * 1024..=256 * 1024 * 1024 * 1024).contains(&total) {
-            return Ok(None);
-        }
-        let view = SourceView {
-            http: &self.http,
-            private: request.allow_private,
-            url: response.url().clone(),
-            etag: etag.to_owned(),
-            total,
-            cancel,
-        };
-        let mut head = operation(cancel, crate::net::bounded_body(response, 16)).await??;
-        drop(permit);
+        let Range { start, end } = time;
         if head.get(4..8) != Some(b"ftyp") {
             return Ok(None);
         }
@@ -158,7 +235,6 @@ impl Transfer {
         let mut mdat = None;
         let mut moov = None;
         let mut used = 16;
-        let budget = request.max_bytes.unwrap_or(super::DEFAULT_LIMIT);
         for _ in 0..12 {
             let Ok((len, header)) = native_mp4::span(&head, total - pos) else {
                 return Ok(None);
@@ -189,8 +265,11 @@ impl Transfer {
         if pos != total || used >= budget {
             return Ok(None);
         }
-        let slot = operation(cancel, INDEX_SLOT.acquire()).await??;
         let moov = view.read(index).await?;
+        let slot = match &view {
+            IndexedSource::Remote(v) => operation(v.cancel, INDEX_SLOT.acquire()).await??,
+            IndexedSource::Live(_) => INDEX_SLOT.acquire().await?,
+        };
         let plan = tokio::task::spawn_blocking(move || {
             let _slot = slot;
             native_mp4::index::select(&moov, data, start, end)
@@ -202,16 +281,21 @@ impl Transfer {
         let work = tempfile::tempdir_in(path.parent().context("missing media staging folder")?)?;
         let partial = work.path().join("payload");
         let mut output = File::create_new(&partial).await?;
-        let (mut response, permit) = view.open(&plan.range).await?;
-        report(used, Some(need));
-        while let Some(bytes) = next_chunk(cancel, &mut response).await? {
-            used += bytes.len() as u64;
-            ensure!(used <= need, "unexpected MP4 sample range length");
-            write_chunk(&self.http, &mut output, &bytes, cancel).await?;
+        if let IndexedSource::Remote(view) = &view {
+            let cancel = view.cancel;
+            let (mut response, permit) = view.open(&plan.range).await?;
             report(used, Some(need));
+            while let Some(bytes) = next_chunk(cancel, &mut response).await? {
+                used += bytes.len() as u64;
+                ensure!(used <= need, "unexpected MP4 sample range length");
+                write_chunk(&self.http, &mut output, &bytes, cancel).await?;
+                report(used, Some(need));
+            }
+            ensure!(used == need, "truncated MP4 sample range");
+            drop(permit);
+        } else if let IndexedSource::Live(reader) = &view {
+            reader.copy(plan.range.clone(), &mut output).await?;
         }
-        ensure!(used == need, "truncated MP4 sample range");
-        drop(permit);
         output.flush().await?;
         drop(output);
         let (work, compact, window) = tokio::task::spawn_blocking(move || -> Result<_> {
@@ -220,7 +304,9 @@ impl Transfer {
             Ok((work, compact, window))
         })
         .await??;
-        ensure!(!cancel.is_cancelled(), "operation paused");
+        if let IndexedSource::Remote(view) = &view {
+            ensure!(!view.cancel.is_cancelled(), "operation paused");
+        }
         if path.exists() {
             ensure_regular_file(path)?;
         }

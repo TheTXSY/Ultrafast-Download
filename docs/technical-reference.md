@@ -1,6 +1,16 @@
 # UFD technical reference
 
-This guide covers UFD 0.7.3. For the desktop quick start, see the [project README](../README.md).
+This guide covers UFD 0.8.0. For the desktop quick start, see the [project README](../README.md).
+
+## Flow
+
+**In-progress previews.** The queue can offer In Focus for an original single-source HTTP(S) range transfer with a supported MP4-family file extension and index. Jobs with a pinned full-file SHA-256 wait for completion. A seek moves missing ranges ahead of ordinary pending work without preempting active writes. Reads wait for the covered blocks to be flushed and hashed. A temporary window of up to 30 seconds is checked before decoding. This is a sampled preview with separate audio audition, not continuous streaming. FFmpeg and ffprobe are optional dependencies. A pause, fallback or invalid index can end the session. Reopen the file after completion.
+
+**Remote ZIP.** The desktop requests a directory by byte range with a strong ETag and rechecks the selection when downloading. Remote browsing requires a ZIP of at least 64 KiB and less than 4 GiB. Supported ZIP32 directories have at most 2,048 entries and occupy at most 2 MiB. Single-file extraction accepts regular, unencrypted stored or deflated entries of up to 12 MiB compressed and 32 MiB expanded, with a maximum expansion ratio of 128. UFD checks the local header and CRC before normal file inspection. Only the leaf name is used for output. Use the ordinary archive download for unsupported entries. Rust callers that construct `DownloadRequest` by struct literal should set `zip_member` to `None` for ordinary downloads.
+
+**Workspace.** Explicit saves create versioned JSON snapshots in `UFD Files/Workspaces`. They contain HTTPS references, titles, output names and supported edit choices. Local paths, browser sessions and links with credentials, queries or fragments are excluded. A private token embedded in an otherwise ordinary URL path may be indistinguishable from a file name. Save only public references. Restoring merges items into the basket without starting transfers.
+
+**Selected text.** The Windows embedded picker exports selectable page text in the rectangle on request. Generated PDFs contain text only. Canvas drawings and text baked into images require another source. The offline page command uses the public mirror path with one page and no linked-page traversal.
 
 ## Downloads and protocols
 
@@ -163,6 +173,12 @@ dotnet restore desktop/Ufd.Desktop.csproj --locked-mode -r win-x64 -p:SelfContai
 - [Headless desktop smoke tests](../tools/smoke_headless.py) exercise the real Avalonia controls and packaged core without using the foreground desktop.
 - [Delivery checks](../tools/smoke_security.py) test release, quarantine, scanner failure, archive limits and restart using disposable files.
 - [Windows inspection benchmark](../tools/benchmark_inspection.py) measures worker startup, process-tree CPU time, memory and I/O.
+
+### Exercise Flow locally
+
+Run `python3 -B tools/smoke_flow.py "$CLI"` with FFmpeg and ffprobe on PATH. This generates a disposable video and archive on loopback. It tests seeking during transfer, byte coverage, final SHA-256, recovery of the preview source across a restart, partial ZIP extraction and rejection of an archive that changed after selection.
+
+After restoring the headless project, run `python3 -B tools/smoke_headless.py "$CLI" --flow` to exercise workspace restore, both themes, the mini window and the ZIP menu. For the real extension and the shared picker script use `--visual-browser "$CHROME" --node "$NODE"` with a packaged CLI and the matching extension. Run desktop builds serially when sharing an Avalonia intermediate directory.
 
 ### Exercise In Focus locally
 

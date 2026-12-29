@@ -56,8 +56,8 @@ public partial class MainWindow
         {
             CornerRadius = new CornerRadius(16),
             BorderThickness = new Thickness(1),
-            BorderBrush = Brush.Parse("#C9DBD4"),
-            Background = Brush.Parse("#F2F7F3"),
+            BorderBrush = Palette.Brush("#C9DBD4"),
+            Background = Palette.Brush("#F2F7F3"),
             BoxShadow = BoxShadows.Parse("inset 0 2 5 0 #1F244D40, 0 1 0 0 #FFFFFFFF"),
             Child = entry
         };
@@ -68,7 +68,7 @@ public partial class MainWindow
         };
         void FocusField(bool focused)
         {
-            input.BorderBrush = focused ? Teal : Brush.Parse("#C9DBD4");
+            input.BorderBrush = focused ? Teal : Palette.Brush("#C9DBD4");
             input.BoxShadow = BoxShadows.Parse(focused ? "inset 0 2 4 0 #17223029, 0 0 0 3 #223A8E78"
                 : "inset 0 2 5 0 #1F244D40, 0 1 0 0 #FFFFFFFF");
             double from = focusScale.ScaleX;
@@ -130,7 +130,7 @@ public partial class MainWindow
             Grid.SetColumn(seam, i);
             quick.Children.Add(seam);
         }
-        var sheet = new Border { Classes = { "sheet" }, Opacity = .35, IsHitTestVisible = false };
+        var sheet = new Border { Classes = { "sheet" }, IsHitTestVisible = false };
         var entries = Stack(10, intro, input, quick);
         var composer = new Border { Child = entries };
         var hero = Card(new Grid { Children = { sheet, composer } }, 0);
@@ -497,6 +497,14 @@ public partial class MainWindow
                 case "nvidia-vsr":
                     await SuperResolve(row);
                     break;
+                case "preview-job" when row.Live:
+                    var entry = await core.Call("live-source", new { task = row.Id });
+                    if (page != 0 || closing || !jobs.ContainsKey(row.Id)) break;
+                    var sourceAsset = new JsonObject { ["kind"] = MaterialTypes.LocalKind(row.File),
+                        ["title"] = Path.GetFileName(row.File), ["url"] = Str(entry, "url") };
+                    Navigate(1, false);
+                    OpenEditor(new MaterialSet(sourceAsset, entry?["page"]?.ToString(), []) { LiveTask = row.Id }, null, null);
+                    break;
                 case "preview-job":
                     if (MaterialTypes.StaticKind(row.File) != null && LocalAsset(row.File) is { } file)
                     {
@@ -664,7 +672,8 @@ public partial class MainWindow
     {
         bool active = false;
         int downloading = 0;
-        double speed = 0;
+        double speed = 0, received = 0, total = 0;
+        bool known = true;
         foreach (var job in jobs.Values)
         {
             job.ExpireRecent(reduceMotion);
@@ -675,8 +684,15 @@ public partial class MainWindow
             {
                 downloading++;
                 speed += job.Speed;
+                if (updateMini != null)
+                {
+                    known &= job.Total > 0;
+                    received += job.Received;
+                    total += job.Total;
+                }
             }
         }
+        updateMini?.Invoke(speed, downloading, received, known ? total : 0);
         bool history = network.Update(speed, downloading, ready,
             page == 0 && !reduceMotion && WindowState != WindowState.Minimized);
         if (!active && !history)
@@ -709,6 +725,7 @@ internal sealed class JobRow(string id, Func<JobRow, string, Task> action)
     internal double? ProcessingFraction { get; private set; }
     internal string? EngineDetail { get; private set; }
     internal JsonNode? Measurements { get; private set; }
+    internal bool Live => Phase == "downloading" && Measurements?["live_preview"]?.GetValue<bool>() == true;
     internal long DownloadMs { get; private set; }
     internal bool? Limited { get; private set; }
     internal string? Entries { get; private set; }
@@ -725,7 +742,7 @@ internal sealed class JobRow(string id, Func<JobRow, string, Task> action)
     // Progress updates can omit the path, size or previous HTTP observations.
     public void Update(JsonNode n, bool reduced)
     {
-        var old = (Phase, File, Webpage);
+        var old = (Phase, File, Webpage, Live);
         if (n["path"] is { } path) File = path.ToString();
         if (n is JsonObject record && record.ContainsKey("webpage"))
             Webpage = record["webpage"]?.ToString() ?? "";
@@ -747,7 +764,7 @@ internal sealed class JobRow(string id, Func<JobRow, string, Task> action)
         Limited = report?["limited"]?.GetValue<bool>();
         Entries = report?["zip_entries"]?.ToString();
         Samples = report?["sampled_entries"]?.ToString();
-        card?.Apply(old != (Phase, File, Webpage), reduced);
+        card?.Apply(old != (Phase, File, Webpage, Live), reduced);
     }
 
     internal double Age => Stopwatch.GetElapsedTime(stamp).TotalSeconds;
@@ -779,8 +796,8 @@ internal sealed class JobCard
     private readonly TransferBar bar = new() { Height = 6 };
     private readonly Border fileIcon = new() { VerticalAlignment = VerticalAlignment.Center, CornerRadius = new CornerRadius(12) };
     private readonly StackPanel body;
-    private static readonly IBrush Normal = Brush.Parse("#E4F1EC"), Busy = Brush.Parse("#E5EFF6"),
-        Held = Brush.Parse("#F5ECDB"), Error = Brush.Parse("#F6E6E1");
+    private static readonly IBrush Normal = Palette.Brush("#E4F1EC"), Busy = Palette.Brush("#E5EFF6"),
+        Held = Palette.Brush("#F5ECDB"), Error = Palette.Brush("#F6E6E1");
     private string actionKey = "", actionLabel = "";
     private int actionGeneration;
     private bool isUpscaling;
@@ -951,9 +968,9 @@ internal sealed class JobCard
             };
             state.Foreground = Phase switch
             {
-                "failed" or "quarantined" => Brush.Parse("#8C4637"),
-                "paused" or "awaiting-scan" => Brush.Parse("#825824"),
-                "downloading" or "processing" or "verifying" or "scanning" => Brush.Parse("#31667F"),
+                "failed" or "quarantined" => Palette.Brush("#8C4637"),
+                "paused" or "awaiting-scan" => Palette.Brush("#825824"),
+                "downloading" or "processing" or "verifying" or "scanning" => Palette.Brush("#31667F"),
                 _ => Teal
             };
             bar.IsVisible = Phase != "complete";
@@ -971,9 +988,11 @@ internal sealed class JobCard
             removeAction.IsVisible = !job.Active;
             upscaleAction.IsVisible = Phase == "complete" && MainWindow.SupportsSuperResolution(File);
             bool document = MaterialTypes.StaticKind(File) != null;
-            previewAction.IsVisible = Phase == "complete" && (document || MaterialTypes.LocalKind(File) == "video");
+            previewAction.IsVisible = job.Live || Phase == "complete" && (document || MaterialTypes.LocalKind(File) == "video");
             if (previewAction.IsVisible)
-                SetGlyph(previewAction, document ? "focusStill" : "preview", document ? "In Focus" : T("预览"));
+                SetGlyph(previewAction, job.Live ? "play" : document ? "focusStill" : "preview",
+                    job.Live ? MaterialTypes.LocalKind(File) == "audio" ? T("边下边听") : T("边下边看")
+                    : document ? "In Focus" : T("预览"));
             if (key != actionKey || label != actionLabel)
             {
                 ++actionGeneration;
@@ -990,7 +1009,7 @@ internal sealed class JobCard
         detail.Text = job.EngineDetail == null ? null : EngineMessage(job.EngineDetail);
         if (Phase == "complete")
         {
-            state.Foreground = limited ? Brush.Parse("#825824") : Teal;
+            state.Foreground = limited ? Palette.Brush("#825824") : Teal;
             Badge.Background = limited ? Held : Normal;
             string? report = detail.Text;
             if (job.Entries is { } entries && job.Samples is { } samples)

@@ -84,7 +84,9 @@ public partial class MainWindow
             var title = Text(T("先识别一个链接"), 19, Ink, true);
             var hint = Text(T("网页里的视频、音频、图片和文件会汇集在这里。"), 14, Muted);
             title.TextAlignment = hint.TextAlignment = TextAlignment.Center;
-            var empty = Stack(8, new EmptyMark(true), title, hint, start);
+            var workspace = Button(T("素材篮") + "  ·  " + T("工作空间"), () => ShowBasket(true), "flat");
+            workspace.HorizontalAlignment = HorizontalAlignment.Center;
+            var empty = Stack(8, new EmptyMark(true), title, hint, start, workspace);
             empty.Margin = new Thickness(0, 44);
             pageContent.Children.Add(Card(empty));
             return pageContent;
@@ -453,6 +455,10 @@ public partial class MainWindow
                             m.Click += (_, _) => act();
                             items.Add(m);
                         }
+                        if (kind == "file" && asset["sha256"] == null &&
+                            WebAddress(Str(asset, "url")) is { } archive &&
+                            Path.GetExtension(archive.AbsolutePath).ToLowerInvariant() is ".zip" or ".cbz")
+                            Option(T("按需读取 ZIP"), () => Do(() => BrowseZip(asset)));
                         Option(asset["companion_audio"] != null ? T("合并为 MP4") : T("原文件"), () => Do(() => QueueAsset()));
                         if (kind is "audio" or "video" or "playlist")
                         {
@@ -921,6 +927,7 @@ public partial class MainWindow
         SyncChecks();
         if (page == 1 && result == discovery)
         {
+            QueueFlight(selectedButton, finished);
             if ((hadErrors || failures.Count > 0) && !viewingBasket && editor == null && !LiveHost.IsVisible)
             {
                 if (failures.Count > 0) { category = "selected"; assetSearch = ""; }

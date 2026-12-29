@@ -18,7 +18,7 @@ internal sealed class NetworkDashboard : Border
     private readonly TextBlock countLabel = Text(T("下载中的任务"), 13, Muted);
     private readonly TextBlock state = Text(T("当前空闲"), 13, Muted);
     private readonly SpeedDial dial = new() { Width = 94, Height = 62 };
-    private static readonly IBrush Quiet = Brush.Parse("#EDF3EF"), Receiving = Brush.Parse("#DBF2E9");
+    private static readonly IBrush Quiet = Palette.Brush("#EDF3EF"), Receiving = Palette.Brush("#DBF2E9");
     private readonly Border activity;
     private readonly Border indicator = new() { Width = 6, Height = 6, CornerRadius = new(3) };
     private readonly NetworkTrend trend = new() { IsHitTestVisible = false };
@@ -134,10 +134,10 @@ internal sealed class NetworkDashboard : Border
 
 internal sealed class SpeedDial : Control
 {
-    private static readonly Pen Tick = new(Brush.Parse("#BED4CE"), 1.55, lineCap: PenLineCap.Round);
+    private static readonly Pen Tick = new(Palette.Brush("#BED4CE"), 1.55, lineCap: PenLineCap.Round);
     private static readonly Pen Lit = new(Teal, 1.75, lineCap: PenLineCap.Round);
     private static readonly Pen Hand = new(Teal, 2.2, lineCap: PenLineCap.Round);
-    private static readonly Pen Ring = new(Brush.Parse("#DAEAE3"), 3, lineCap: PenLineCap.Round);
+    private static readonly Pen Ring = new(Palette.Brush("#DAEAE3"), 3, lineCap: PenLineCap.Round);
     private MeterResponse needle;
     private double target;
 
@@ -192,7 +192,7 @@ internal sealed class NetworkTrend : Control
     private double peak, plottedCeiling = 1, shift, departing;
     private readonly double[] plotted = new double[Seconds + 1];
     private readonly double[] origins = new double[Seconds + 1];
-    private static readonly IBrush Well = Brush.Parse("#F0F7F3");
+    private static readonly IBrush Well = Palette.Brush("#F0F7F3");
     private static readonly Pen GridLine = new(Brush.Parse("#21548074"), 1);
     private static readonly Pen Zero = new(Brush.Parse("#78A9A0"), 1.45, lineCap: PenLineCap.Round);
     private static readonly Pen Trace = new(

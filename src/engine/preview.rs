@@ -75,6 +75,46 @@ impl Engine {
         Ok(preview)
     }
 
+    /// Reuse validated ranges. Never give a decoder the mutable job file.
+    pub async fn live_preview(
+        &self,
+        id: &str,
+        position: f64,
+        cancel: &CancellationToken,
+    ) -> Result<media::MediaPreview> {
+        self.store.require_consent()?;
+        ensure!(
+            position.is_finite() && (0.0..86400.0).contains(&position),
+            "预览时间无效"
+        );
+        let job = self.store.job(id)?;
+        let settings = self.store.settings()?;
+        let current = ScanPolicy::for_level(settings.security, &settings);
+        if job.phase == Phase::Complete {
+            return self.preview_released(&job, current, cancel).await;
+        }
+        crate::components::executable(&self.store, "ffprobe").await?;
+        let dir = tempfile::tempdir_in(self.store.root().join("staging"))?;
+        let path = dir.path().join("preview.mp4");
+        let (window, policy) = operation(
+            cancel,
+            tokio::time::timeout(
+                Duration::from_secs(60),
+                self.transfer.live_window(id, &path, position),
+            ),
+        )
+        .await?
+        .context("获取预览超时，请稍后重试")??;
+        let policy = current.combined(policy);
+        let input = self
+            .check_media_input(&path, "preview.mp4", policy, cancel)
+            .await?;
+        let mut preview =
+            media::MediaPreview::open(self.store.clone(), Some(dir), input, policy, false).await?;
+        preview.window = window;
+        Ok(preview)
+    }
+
     pub async fn focus_captions(
         &self,
         asset: &Asset,

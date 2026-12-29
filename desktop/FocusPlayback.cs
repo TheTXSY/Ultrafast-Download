@@ -114,11 +114,11 @@ public partial class MainWindow
                     SetTransport();
                     ClearStrip(force);
                     if (!rescale) ShowFrame(null);
-                    slate.Text = T("正在读取选区…");
-                    if (!rescale) Status(T("正在读取选区…"));
+                    slate.Text = item.LiveTask != null ? T("正在优先下载选区…") : T("正在读取选区…");
+                    if (!rescale) Status(slate.Text);
                     var meta = await host.core.Call("focus-open", new
                     {
-                        visit = v, asset = item.Asset, start = Requested().Start, local = host.local, page = item.Origin
+                        visit = v, liveTask = item.LiveTask, asset = item.Asset, start = Requested().Start, local = host.local, page = item.Origin
                     });
                     if (!Current() || meta == null) return;
                     double duration = meta["duration"]!.GetValue<double>();
@@ -178,7 +178,7 @@ public partial class MainWindow
                     if (!rescale && !playbackSeek) host.Reveal(timeline, 2);
                 }
                 else if (needsFrame) await Still(ticket);
-                if (Current()) Status("");
+                if (Current()) Status(item.LiveTask == null ? "" : T("已检查片段 · 完整文件仍需验证"));
             }
             catch (Exception error)
             {

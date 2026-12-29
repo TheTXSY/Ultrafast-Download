@@ -16,6 +16,14 @@ impl Engine {
         cancel: &CancellationToken,
         mut report: impl FnMut(u64, Option<u64>) + Send,
     ) -> Result<media::Window> {
+        if let Some(key) = &request.zip_member {
+            let size = self
+                .transfer
+                .zip_extract(request, key, path, cancel)
+                .await?;
+            report(size, Some(size));
+            return Ok(media::Window::default());
+        }
         // An immediate crop can reuse the bytes inspected for this editor.
         // Basket / resumed jobs fall back to the normal SHA-pinned transfer.
         if let Some(document) = &self.document

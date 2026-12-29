@@ -140,7 +140,7 @@ public partial class MainWindow
         {
             int count = BatchLinks().Length;
             tally.Text = T("{0} / 128 个链接", count);
-            tally.Foreground = count > 128 ? Brush.Parse("#995028") : Muted;
+            tally.Foreground = count > 128 ? Palette.Brush("#995028") : Muted;
         }
         CountLinks();
         batchText.TextChanged += (_, _) => CountLinks();
@@ -269,6 +269,7 @@ public partial class MainWindow
         {
             var r = await core.Call("settings", changes);
             settings = r?["settings"];
+            ApplyTheme();
             scannerSupport = r?["scannerSupport"];
             folder = ShellPath(Str(r, "folder"));
             RefreshMotion();
@@ -423,7 +424,7 @@ public partial class MainWindow
             Content = scanners
         };
         scannerSection.Expanded += (_, _) => Reveal(scanners, 2);
-        var scanNotice = Text("", 13, Brush.Parse("#825824"));
+        var scanNotice = Text("", 13, Palette.Brush("#825824"));
         Avalonia.Automation.AutomationProperties.SetLiveSetting(scanNotice, Avalonia.Automation.AutomationLiveSetting.Polite);
         var protectionCard = Card(Stack(14, SectionTitle(T("性能与安全"), "shield"), Divider(),
             Preference(Text(T("传输模式"), 15), SegmentStrip(modes)),
@@ -456,7 +457,10 @@ public partial class MainWindow
             Button(T("打开 UFD Files"), () => Do(() => OpenFolder(root)), "surface"),
             BusyButton(T("清理缓存"), T("清理中…"), async () =>
                 Alert(T("已清理 ") + Bytes((await core.Call("cache", new { clear = true }))!.GetValue<double>()), false), "flat"));
-        var appearance = Stack(14, Card(Stack(15, language, Divider(), motion)),
+        var dark = Toggle(T("墨青深色模式"), settings?["dark_theme"]?.GetValue<bool>() == true,
+            value => Do(() => Save(new { dark_theme = value })));
+        dark.Margin = new Thickness(-10, 0);
+        var appearance = Stack(14, Card(Stack(15, language, Divider(), dark, Divider(), motion)),
             Card(Stack(14, Preference(Stack(7, SectionTitle(T("保存位置"), "folder"), storage), changeFolder, 390),
                 Divider(), folderActions)));
 

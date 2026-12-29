@@ -119,6 +119,26 @@ impl Checkpoint {
         Ok((complete, pending))
     }
 
+    pub(super) fn covers(&self, span: &std::ops::Range<u64>) -> bool {
+        if span.start >= span.end || span.end > self.total {
+            return false;
+        }
+        let Some((&first, _)) = self.ranges.range(..=span.start).next_back() else {
+            return false;
+        };
+        let mut next = span.start;
+        for (&start, block) in self.ranges.range(first..) {
+            if start > next {
+                return false;
+            }
+            next = block.end + 1;
+            if next >= span.end {
+                return true;
+            }
+        }
+        false
+    }
+
     pub(super) fn count(&self) -> usize {
         self.ranges.len()
     }
@@ -180,6 +200,12 @@ mod tests {
             .await?;
         let (restored, complete, pending) =
             Checkpoint::restore(&job, &mut file, &CancellationToken::new()).await?;
+        assert!(restored.covers(&(0..4)));
+        assert!(restored.covers(&(9..12)));
+        assert!(!restored.covers(&(0..9)));
+        assert!(!restored.covers(&(4..5)));
+        assert!(!restored.covers(&(3..8)));
+        assert!(!restored.covers(&(11..13)));
         assert_eq!(restored.block_size, 4);
         assert_eq!(complete, 8);
         assert_eq!(pending.len(), 1);

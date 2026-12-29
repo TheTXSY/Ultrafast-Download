@@ -1,4 +1,9 @@
 {
+  "flowAll": {"message":"全部"},
+  "flowSmart": {"message":"智能框选"},
+  "flowQuality": {"message":"画质"},
+  "flowOriginal": {"message":"原图"},
+  "flowCount": {"message":"项"},
   "selectAlbum": {"message":"同组图片 +{0}"},
   "selectSidecars": {"message":"字幕与封面 +{0}"},
   "uiLocale": {"message":"zh-CN"},

@@ -9,8 +9,8 @@ namespace Ufd.Desktop;
 
 internal static class Design
 {
-    public static readonly IBrush Ink = Brush.Parse("#203739"), Muted = Brush.Parse("#58706F"),
-        Edge = Brush.Parse("#DBE7E2"), Teal = Brush.Parse("#206D63"), Mist = Brush.Parse("#E5F2ED");
+    public static readonly IBrush Ink = Palette.Brush("#203739"), Muted = Palette.Brush("#58706F"),
+        Edge = Palette.Brush("#DBE7E2"), Teal = Palette.Brush("#206D63"), Mist = Palette.Brush("#E5F2ED");
     internal static LinearGradientBrush Glaze(string upper, string middle, string lower) => new()
     {
         StartPoint = new RelativePoint(.5, 0, RelativeUnit.Relative),
@@ -257,7 +257,7 @@ internal static class Design
         Width = size,
         Height = size,
         CornerRadius = new CornerRadius(size * .32),
-        Background = Brush.Parse(fill),
+        Background = Palette.Brush(fill),
         Child = Icon(icon, Teal, size * .55)
     };
     public static string Bytes(double bytes)

@@ -203,8 +203,11 @@ impl MediaPreview {
             self.has_video && (!playing || end - start <= 3.001),
             "预览时间无效"
         );
+        // A non-integral keyframe offset plus fps=round=up can add a
+        // thirteenth frame to a one-second packet. Limit the output itself.
+        let frame_limit = ((end - start) * 12.).ceil().clamp(1., 36.).to_string();
         let (width, height, count, rate) = if playing {
-            (416, 234, "36", 12.)
+            (416, 234, frame_limit.as_str(), 12.)
         } else {
             (176, 99, "8", (8. / (end - start)).min(120.))
         };

@@ -202,7 +202,7 @@ internal sealed class FocusTimeline : Control
     private enum Mode { None, In, Out, Seek, Overview, Slide, Pan }
     private readonly CutList model;
     private readonly Action<bool> changed;
-    private static readonly IBrush Porcelain = Brush.Parse("#E8F2EE"), Glass = Brush.Parse("#9FDCE3DE"),
+    private static readonly IBrush Porcelain = Palette.Brush("#E8F2EE"), Glass = Brush.Parse("#9FDCE3DE"),
         Grip = Brush.Parse("#206D63"), Active = Brush.Parse("#144C4B"), Wave = Brush.Parse("#388D86"),
         Distant = Brush.Parse("#92B8CD"), Shade = Brush.Parse("#85152D31"), Light = Brush.Parse("#E8FFF6");
     private static readonly IPen Guide = new Pen(Brush.Parse("#BAD1CC")), Hairline = new Pen(Brushes.White, 1.5),

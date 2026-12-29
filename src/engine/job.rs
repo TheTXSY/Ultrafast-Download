@@ -33,6 +33,10 @@ impl Engine {
         if request.manifest && !media::is_manifest(&request.source) {
             identifier.extend_from_slice(b"/manifest");
         }
+        if let Some(key) = &request.zip_member {
+            identifier.extend_from_slice(b"/zip/");
+            identifier.extend_from_slice(key.as_bytes());
+        }
         Ok(sha256(&identifier))
     }
 
@@ -209,6 +213,25 @@ impl Engine {
         let mut worker = self.clone();
         worker.transfer.insights = Some(progress.insights.clone());
         worker.transfer.history = settings.route_history.then(|| self.store.clone());
+        if request.media == MediaAction::Original
+            && !request.manifest
+            && request.zip_member.is_none()
+            && request.expected_sha256.is_none()
+            && request.mirrors.is_empty()
+            && matches!(request.source.scheme(), "http" | "https")
+            && !media::is_manifest(&request.source)
+            && final_path
+                .extension()
+                .and_then(|s| s.to_str())
+                .is_some_and(|ext| {
+                    matches!(
+                        ext.to_ascii_lowercase().as_str(),
+                        "mp4" | "m4a" | "mov" | "m4v" | "m4b" | "3gp" | "3g2" | "f4v"
+                    )
+                })
+        {
+            worker.transfer.live_task = Some((record.id.clone(), policy));
+        }
         let outcome = worker
             .run_job(
                 &request,
@@ -528,6 +551,22 @@ pub(super) fn matches_trusted_output(request: &DownloadRequest, hash: &str) -> b
 }
 
 fn validate(request: &DownloadRequest) -> Result<()> {
+    if let Some(key) = &request.zip_member {
+        ensure!(
+            key.len() == 64
+                && key.bytes().all(|b| b.is_ascii_hexdigit())
+                && matches!(request.source.scheme(), "http" | "https")
+                && !request.manifest
+                && !media::is_manifest(&request.source)
+                && !protocols::is_torrent(&request.source)
+                && request.media == MediaAction::Original
+                && request.expected_sha256.is_none()
+                && request.mirrors.is_empty()
+                && request.bind_addresses.is_empty()
+                && !request.http3,
+            "invalid ZIP selection"
+        );
+    }
     discovery::require_file_url(&request.source)?;
     for url in std::iter::once(&request.source)
         .chain(request.mirrors.iter())

@@ -1,4 +1,9 @@
 {
+  "flowAll": {"message":"Show all"},
+  "flowSmart": {"message":"Smart selection"},
+  "flowQuality": {"message":"Quality"},
+  "flowOriginal": {"message":"Original image"},
+  "flowCount": {"message":"items"},
   "selectAlbum": {"message":"More in gallery +{0}"},
   "selectSidecars": {"message":"Captions / cover +{0}"},
   "uiLocale": {"message":"en"},

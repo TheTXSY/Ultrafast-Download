@@ -58,6 +58,9 @@ public partial class MainWindow
             });
             choices.Add(item);
         }
+        var miniItem = new MenuItem { Header = T("迷你悬浮窗") };
+        miniItem.Click += (_,_) => ShowMini();
+        choices.Add(miniItem);
         menu.Flyout = new MenuFlyout { ItemsSource = choices };
         return menu;
     }
@@ -106,12 +109,12 @@ public partial class MainWindow
 
     private Control Failure(string description, string? origin)
     {
-        var message = Text(description,13,Brush.Parse("#914C34"));
+        var message = Text(description,13,Palette.Brush("#914C34"));
         message.TextWrapping = TextWrapping.Wrap;
         var open = Button(T("打开原网页"), () => OpenWeb(origin!), "flat");
         open.IsVisible = WebAddress(origin) != null;
         var box = Card(AdaptivePair(message,open,445),9);
-        box.Background = Brush.Parse("#FAEFE5");
+        box.Background = Palette.Brush("#FAEFE5");
         return box;
     }
 }

@@ -25,6 +25,7 @@ def main():
     parser.add_argument("--stream-video", type=Path, help="fragmented H.264 MP4 for the embedded HLS fixture")
     parser.add_argument("--node", default="node")
     parser.add_argument("--footprint",action="store_true",help="profile memory for repeated gallery and page navigation")
+    parser.add_argument("--flow", action="store_true", help="exercise workspace, mini window and both themes")
     parser.add_argument("--review", action="store_true", help="check a long gallery and a partially expired batch")
     parser.add_argument("--languages", action="store_true", help="exercise both translations and language persistence")
     parser.add_argument("--patch-locales", action="store_true", help="restart in installed patch languages and exercise compact layouts")
@@ -197,6 +198,14 @@ def main():
         responses["/index.html"] = (media_type, page)
 
     rotate_links = not (args.languages or args.patch_locales or args.live_video or args.visual_browser or args.video)
+    if args.flow:
+        import io
+        import zipfile
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.writestr("padding.bin", bytes(128 * 1024))
+            archive.writestr("book/flow-notes.txt", b"Flow archive fixture\n", zipfile.ZIP_DEFLATED)
+        responses["/flow.zip"] = ("application/zip", buffer.getvalue())
     revision = 0
     received = []
     review_requests = []
@@ -252,7 +261,7 @@ def main():
                 return
             if self.path == "/trailing.ts":
                 trailing_segment.set()
-            match = re.fullmatch(r"bytes=(\d+)-(\d+)", self.headers.get("Range", "")) if self.path == "/slow.bin" else None
+            match = re.fullmatch(r"bytes=(\d+)-(\d+)", self.headers.get("Range", "")) if self.path in ("/slow.bin", "/flow.zip") else None
             start, end = (int(match[1]), int(match[2])) if match else (0, len(body) - 1)
             if not 0 <= start <= end < len(body):
                 self.send_error(416)
@@ -265,6 +274,8 @@ def main():
             if self.path == "/visual.html":
                 self.send_header("Content-Security-Policy",
                                  "require-trusted-types-for 'script'; script-src 'nonce-fixture'; style-src 'nonce-fixture'")
+            if self.path == "/flow.zip":
+                self.send_header("ETag", '"flow-zip-v1"')
             if self.path == "/slow.bin":
                 self.send_header("ETag", '"offscreen-bin-v1"')
             if match:
@@ -284,7 +295,7 @@ def main():
                     self.wfile.write(body[offset:min(offset + 16384, end + 1)])
                     time.sleep(.035)
             else:
-                self.wfile.write(body)
+                self.wfile.write(body[start:end + 1])
 
     with tempfile.TemporaryDirectory(prefix="ufd-offscreen-") as tmp:
         root = Path(tmp)
@@ -336,6 +347,12 @@ def main():
             try:
                 command = [args.dotnet, str(output / "Ufd.Desktop.Headless.dll"), "--data-dir", str(root / "data"),
                            "--fixture-url", f"http://127.0.0.1:{server.server_port}/index.html"]
+                if args.flow:
+                    subprocess.run([*command,"--flow"],check=True,timeout=100)
+                    saved = root / "data" / "Downloads"
+                    assert {p.name:p.read_bytes() for p in saved.iterdir()} == {"flow-notes.txt": b"Flow archive fixture\n"}
+                    print("PASS ZIP menu, filter and single-member delivery")
+                    return
                 if args.footprint:
                     subprocess.run([*command,"--footprint"],check=True,timeout=140)
                     return

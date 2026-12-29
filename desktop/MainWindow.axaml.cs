@@ -75,7 +75,7 @@ public partial class MainWindow : Window
             int index = i;
             var b = Button("", () => Navigate(index), "nav");
             var light = NavigationLabel(icons[i], IslandText, out var name);
-            var dark = NavigationLabel(icons[i], Ink, out var inkName);
+            var dark = NavigationLabel(icons[i], Brush.Parse("#203739"), out var inkName);
             Avalonia.Automation.AutomationProperties.SetAccessibilityView(inkName, Avalonia.Automation.AccessibilityView.Raw);
             b.Content = light;
             b.Width = LensBase;
@@ -157,6 +157,7 @@ public partial class MainWindow : Window
             if (closing)
                 return;
             closing = true;
+            mini?.Close();
             ReleaseClip();
             Motion.SetReduced(true);
             meter.Stop();
@@ -279,6 +280,7 @@ public partial class MainWindow : Window
         root = Str(init, "root");
         folder = ShellPath(Str(init, "folder"));
         settings = init["settings"];
+        ApplyTheme();
         scannerSupport = init["scannerSupport"];
         RegisterPacks(null);
         if (init["accepted"]?.GetValue<bool>() == true && Directory.Exists(Path.Combine(root, "web-plugins")))
@@ -477,7 +479,7 @@ public partial class MainWindow : Window
                 break;
         }
     }
-    private void SetDiscovery(JsonNode? result, string? url, JsonNode? visual = null)
+    internal void SetDiscovery(JsonNode? result, string? url, JsonNode? visual = null)
     {
         if (result == null)
             return;
@@ -535,8 +537,8 @@ public partial class MainWindow : Window
             return;
         NoticeText.Text = EngineMessage(message);
         ShowQueue.IsVisible = queue;
-        Notice.Background = Brush.Parse(error ? "#F7EAE0" : "#E2EFEB");
-        NoticeIcon.Content = Icon(error ? "alert" : "check", error ? Brush.Parse("#895631") : Teal, 18);
+        Notice.Background = Palette.Brush(error ? "#F7EAE0" : "#E2EFEB");
+        NoticeIcon.Content = Icon(error ? "alert" : "check", error ? Palette.Brush("#895631") : Teal, 18);
         SetNotice(true);
     }
     private void DismissNotice() => SetNotice(false);

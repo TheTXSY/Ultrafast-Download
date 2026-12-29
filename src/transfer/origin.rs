@@ -47,6 +47,16 @@ impl OriginJob {
         }
     }
 
+    pub(super) fn prioritize(&self, preview: bool, tail: bool) {
+        self.origin
+            .lock()
+            .unwrap()
+            .jobs
+            .get_mut(&self.id)
+            .unwrap()
+            .priority = if preview { 2 } else { u8::from(tail) };
+    }
+
     pub(super) fn demand(&self, lanes: usize) {
         self.origin
             .lock()
@@ -122,6 +132,7 @@ impl Drop for OriginLane {
 
 #[derive(Default)]
 struct Job {
+    priority: u8,
     demand: usize,
     held: usize,
     receiving: usize,
@@ -184,12 +195,18 @@ impl Origin {
         let mut available = self.budget;
         let mut share = 0;
         for level in 1..=self.budget {
-            for (other, job) in &self.jobs {
-                if job.demand >= level {
-                    share += usize::from(*other == id);
-                    available -= 1;
-                    if available == 0 {
-                        return share;
+            // Everyone gets a first lane. Assign spare capacity in priority
+            // order on subsequent rounds without starving background jobs.
+            for priority in (0..=2).rev() {
+                for (other, job) in &self.jobs {
+                    if (if level == 1 { 0 } else { job.priority }) == priority
+                        && job.demand >= level
+                    {
+                        share += usize::from(*other == id);
+                        available -= 1;
+                        if available == 0 {
+                            return share;
+                        }
                     }
                 }
             }
@@ -260,6 +277,23 @@ impl Origin {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn priority_only_borrows_spare_lanes() {
+        let origins = Origins::default();
+        let now = Instant::now();
+        let a = origins.join("http://origin".into(), 5, 64, None, now);
+        let b = origins.join("http://origin".into(), 5, 64, None, now);
+        a.demand(8);
+        b.demand(8);
+        b.prioritize(false, true);
+        let share = |job: &OriginJob| job.origin.lock().unwrap().share(job.id);
+        assert_eq!((share(&a), share(&b)), (2, 3));
+        a.prioritize(true, false);
+        assert_eq!((share(&a), share(&b)), (3, 2));
+        a.origin.lock().unwrap().budget = 2;
+        assert_eq!((share(&a), share(&b)), (1, 1));
+    }
 
     #[test]
     fn active_jobs_share_lanes_and_reuse_capacity_after_completion() {

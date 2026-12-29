@@ -278,6 +278,9 @@ pub struct DownloadRequest {
     #[serde(default, skip_serializing_if = "is_false")]
     pub manifest: bool,
     pub max_bytes: Option<u64>,
+    /// Opaque key bound to an immutable ZIP directory. Omitted for ordinary jobs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zip_member: Option<String>,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -301,6 +304,7 @@ impl DownloadRequest {
             bind_addresses: Vec::new(),
             manifest: false,
             max_bytes: None,
+            zip_member: None,
         }
     }
 }
@@ -325,6 +329,8 @@ pub enum Phase {
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
 pub struct TransferInsights {
     pub range_mode: bool,
+    #[serde(default)]
+    pub live_preview: bool,
     pub whole_fallback: bool,
     pub warm_start: bool,
     pub sources: usize,

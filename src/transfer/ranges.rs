@@ -77,7 +77,14 @@ impl Transfer {
         if let Some(origin) = &origin {
             origin.start(complete, Instant::now());
         }
+        // A failed preview registration must not interfere with delivery.
+        let mut stream = if let Some((id, policy)) = &self.live_task {
+            self.streams.register(id, *policy, &job).await.ok()
+        } else {
+            None
+        };
         let mut stats = crate::TransferInsights {
+            live_preview: stream.is_some(),
             range_mode: true,
             warm_start: warm.is_some(),
             sources: job.sources.len(),
@@ -122,6 +129,9 @@ impl Transfer {
         let mut warming = job.sources.len() == 1 && pending.len() > 1;
         let deadline = tokio::time::Instant::now() + Duration::from_millis(30);
         loop {
+            let urgent = stream
+                .as_mut()
+                .and_then(|s| s.poll(|span| checkpoint.covers(span)));
             let worker_limit = if warming {
                 1
             } else {
@@ -133,6 +143,7 @@ impl Transfer {
                     && tail_splits < MAX_TAIL_SPLITS
                     && resized + retired + tail_splits < split_budget
                     && active.values().any(|work| work.tail(now).is_some());
+                origin.prioritize(urgent.is_some(), job.total - complete <= job.total / 20);
                 origin.demand(tasks.len() + pending.len() + usize::from(can_split));
             }
             while tasks.len() < worker_limit && failure.is_none() && !child_cancel.is_cancelled() {
@@ -143,53 +154,60 @@ impl Transfer {
                     },
                     None => None,
                 };
-                let (bounds, spare) = if let Some(mut bounds) = pending.pop_front() {
-                    if resized < 64
-                        && resized + retired + tail_splits < split_budget
-                        && bounds.len() >= target_size + MIN_TAIL_BYTES
-                        && complete != 0
-                    {
-                        let next = bounds.start + target_size;
-                        pending.push_front(Bounds {
-                            start: next,
-                            end: bounds.end,
-                        });
-                        bounds.end = next - 1;
-                        resized += 1;
-                    }
-                    (bounds, None)
-                } else {
-                    if tail_splits == MAX_TAIL_SPLITS
-                        || resized + retired + tail_splits == split_budget
-                    {
-                        break;
-                    }
-                    let now = Instant::now();
-                    let Some((donor, estimate)) = active
-                        .values()
-                        .filter_map(|work| work.tail(now).map(|estimate| (work, estimate)))
-                        .max_by(|(_, left), (_, right)| left.seconds.total_cmp(&right.seconds))
-                    else {
-                        break;
-                    };
-                    let Some(spare) = self.try_tail_permit(&job) else {
-                        break;
-                    };
-                    let helper = &job.sources[spare.route].stats;
-                    let helper_rate = helper.throughput.load(Ordering::Relaxed);
-                    let helper_rate = if helper_rate > 0 {
-                        helper_rate as f64
+                // Preserve the exact partition and the order of unrelated work.
+                let preferred = urgent.as_ref().and_then(|span| {
+                    pending
+                        .iter()
+                        .position(|b| b.start < span.end && b.end >= span.start)
+                });
+                let (bounds, spare) =
+                    if let Some(mut bounds) = pending.remove(preferred.unwrap_or(0)) {
+                        if resized < 64
+                            && resized + retired + tail_splits < split_budget
+                            && bounds.len() >= target_size + MIN_TAIL_BYTES
+                            && complete != 0
+                        {
+                            let next = bounds.start + target_size;
+                            pending.push_front(Bounds {
+                                start: next,
+                                end: bounds.end,
+                            });
+                            bounds.end = next - 1;
+                            resized += 1;
+                        }
+                        (bounds, None)
                     } else {
-                        estimate.rate
+                        if tail_splits == MAX_TAIL_SPLITS
+                            || resized + retired + tail_splits == split_budget
+                        {
+                            break;
+                        }
+                        let now = Instant::now();
+                        let Some((donor, estimate)) = active
+                            .values()
+                            .filter_map(|work| work.tail(now).map(|estimate| (work, estimate)))
+                            .max_by(|(_, left), (_, right)| left.seconds.total_cmp(&right.seconds))
+                        else {
+                            break;
+                        };
+                        let Some(spare) = self.try_tail_permit(&job) else {
+                            break;
+                        };
+                        let helper = &job.sources[spare.route].stats;
+                        let helper_rate = helper.throughput.load(Ordering::Relaxed);
+                        let helper_rate = if helper_rate > 0 {
+                            helper_rate as f64
+                        } else {
+                            estimate.rate
+                        };
+                        let setup =
+                            (helper.latency_ms.load(Ordering::Relaxed) as f64 / 1000.0).max(0.08);
+                        let Some(bounds) = donor.split(now, helper_rate, setup) else {
+                            break;
+                        };
+                        tail_splits += 1;
+                        (bounds, Some(spare))
                     };
-                    let setup =
-                        (helper.latency_ms.load(Ordering::Relaxed) as f64 / 1000.0).max(0.08);
-                    let Some(bounds) = donor.split(now, helper_rate, setup) else {
-                        break;
-                    };
-                    tail_splits += 1;
-                    (bounds, Some(spare))
-                };
                 let work = Arc::new(RangeWork::new(bounds, warming.then(|| headers.clone())));
                 active.insert(bounds.start, work.clone());
                 let worker = self.clone();
@@ -208,6 +226,7 @@ impl Transfer {
                 break;
             }
             tokio::select! {
+                _ = async { if let Some(s) = &mut stream { s.requested().await; } }, if stream.is_some() => {},
                 _ = headers.cancelled(), if warming => warming = false,
                 _ = tokio::time::sleep_until(deadline), if warming => warming = false,
                 _ = child_cancel.cancelled(), if tasks.is_empty() => break,
@@ -321,6 +340,7 @@ impl Transfer {
         }
         let limited = take_limit();
         stats.limit_events += usize::from(limited);
+        stats.live_preview = false;
         stats.whole_fallback = whole.is_some();
         if stats.whole_fallback || stats.limit_events > 0 {
             super::history::save(self.history.as_ref(), &job, None);

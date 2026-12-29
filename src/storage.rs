@@ -74,6 +74,7 @@ pub struct Settings {
     pub eset_scan: bool,
     pub defender_scan: bool,
     pub reduced_motion: bool,
+    pub dark_theme: bool,
     pub route_history: bool,
     pub auto_site_support: bool,
     pub nvidia_vsr: NvidiaSettings,
